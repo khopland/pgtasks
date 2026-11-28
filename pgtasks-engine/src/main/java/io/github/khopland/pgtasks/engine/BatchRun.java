@@ -68,7 +68,8 @@ final class BatchRun<T> {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(BatchRun.class);
 
-    private static final Resolution RELEASE = new Resolution.Waiting(WaitState.RETRYING, Duration.ZERO, false, null);
+    /** A task handed back unrun: ready again at once, without an attempt counted. */
+    static final Resolution RELEASE = new Resolution.Waiting(WaitState.RETRYING, Duration.ZERO, false, null);
 
     private final TopicWorker<T> worker;
     private final EngineCore core;
@@ -111,8 +112,8 @@ final class BatchRun<T> {
         try {
             prepare(topic, runnable, all, early);
         } catch (RuntimeException e) {
-            // Before anything ran: without this the claims stayed held here, out of the orphan
-            // sweep's reach, until the node restarted.
+            // Nothing ran yet: fail the claims and let them go, or they stay held here, out of the
+            // orphan sweep's reach, until the node restarts.
             failUnexpectedly(topic, claims, e);
             claimed.forEach(claim -> core.held().remove(claim.id(), claim.attempt()));
             return;
@@ -261,8 +262,6 @@ final class BatchRun<T> {
         claimed.forEach(claim -> core.held().remove(claim.id(), claim.attempt()));
     }
 
-    static final Resolution RELEASED = RELEASE;
-
     private Task<T> task(ClaimedTask claim, @Nullable T payload) {
         return new Task<>(worker.topic().ref(), claim.id(), claim.identifier(), payload, claim.attempt(), claim.reference(),
             claim.parentId(), claim.rootId(), claim.createdAt(), claim.claimedAt(), SafeObserver.storable(claim.headers()));
@@ -362,8 +361,8 @@ final class BatchRun<T> {
             observation.error(e);
             return Decisions.all(runnable, Decision.failed(e));
         } catch (Error e) {
-            // Without this, an Error left the claims to the orphan sweep, which hands them back
-            // without counting the attempt: retried forever, no error stored.
+            // An Error fails the tasks too: the orphan sweep would hand them back without counting
+            // the attempt, so they would be retried forever with no error stored.
             if (e instanceof VirtualMachineError vm) {
                 fatal = vm;
             }
@@ -377,14 +376,13 @@ final class BatchRun<T> {
     }
 
     /**
-     * The decisions of a batch whose handler ran out of time. Before, every task failed, its
-     * attempt counted: with {@code decideConcurrently}, one remote call that hung failed the tasks
-     * already done, which then ran again. Now a task whose decider returned before the deadline
-     * keeps its decision, and one whose decider was still running fails. A task whose decider
-     * never started didn't run, so it goes back without counting an attempt (see
-     * {@link #unstarted}), unless no decider started at all: then the handler itself ran out of time
-     * before deciding, and every task fails as before, so a handler that always does can't hand
-     * its tasks back forever.
+     * The decisions of a batch whose handler ran out of time. A task whose decider returned before
+     * the deadline keeps its decision, so one remote call that hangs under
+     * {@code decideConcurrently} doesn't fail the tasks already done, and one whose decider was still
+     * running fails. A task whose decider never started didn't run, so it goes back without
+     * counting an attempt (see {@link #unstarted}), unless no decider started at all: then the
+     * handler itself ran out of time before deciding, and every task fails, so a handler that
+     * always does can't hand its tasks back forever.
      */
     private Decisions pastDeadline(Topic<T> topic, List<Task<T>> runnable, DefaultBatch.Progress progress) {
         Decision exceeded = Decision.failed("Batch deadline of " + topic.settings().batchDeadline() + " exceeded");
@@ -551,8 +549,8 @@ final class BatchRun<T> {
             if (fatal == null) {
                 Decisions isolated = withoutUnwritableDownstream(decisions, encoded);
                 if (isolated != decisions) {
-                    // One task's downstream work could fail the whole batch, and every task in it
-                    // was retried with that one until all of them were dead-lettered.
+                    // One task's downstream work mustn't fail the whole batch: every task in it would
+                    // be retried with that one until all of them were dead-lettered.
                     LOGGER.warn("The completion of a batch in {} failed; the tasks whose downstream work can't be written fail on their "
                         + "own, and the others complete again", topic.ref(), e);
                     completeWithin(topic, claims, isolated, early, opened, observation, encoded);

@@ -32,9 +32,9 @@ Behaviour that changes:
   repeats runs on a cron schedule with `pgtasks-recurring`, or pushes its next run itself, with a
   delay and `SUPERSEDE`.
 - Identifier conditions look only at the same topic. In 1.x, a task in another topic with the same
-  identifier could block one (finding #6 of the plan).
+  identifier could block one.
 - Children are never committed for a parent that didn't continue, whichever context or resource
-  stopped it (finding #8).
+  stopped it.
 
 ## Moving queued tasks
 

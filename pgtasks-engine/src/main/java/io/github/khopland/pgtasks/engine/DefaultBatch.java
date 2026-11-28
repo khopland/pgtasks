@@ -171,7 +171,7 @@ final class DefaultBatch<T> implements Batch<T> {
         } finally {
             // Cancels what still runs when the batch is cancelled, and waits until it has ended:
             // a decider that ignores cancellation keeps the batch, and so its claims, until it
-            // returns. Without the wait the task was retried while the old decider still ran.
+            // returns, so the task isn't retried while the old decider still runs.
             executor.shutdownNow();
             executor.close();
         }

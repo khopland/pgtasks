@@ -89,18 +89,13 @@ final class Housekeeper {
         void lifted();
     }
 
-    /** Kept for the engine's own callbacks. */
-    @FunctionalInterface
-    interface Job extends HousekeepingJob.Action {
-    }
-
     private final TaskStore store;
     private final EngineSettings settings;
     private final IntSupplier nodeId;
-    private final Job rejoin;
+    private final HousekeepingJob.Action rejoin;
     private final IntConsumer wake;
-    private final Job sweepOrphans;
-    private final Job reconcile;
+    private final HousekeepingJob.Action sweepOrphans;
+    private final HousekeepingJob.Action reconcile;
     private final HeartbeatFence fence;
     private final Fencing fencing;
     /** What the watchdog last saw; only its thread touches it. */
@@ -154,7 +149,8 @@ final class Housekeeper {
      * @param fence        tells when the heartbeat is too late; its clock started when the node registered
      * @param fencing      stops this node's work while it is fenced, and resumes it after
      */
-    Housekeeper(TaskStore store, EngineSettings settings, IntSupplier nodeId, Job rejoin, IntConsumer wake, Job sweepOrphans, Job reconcile,
+    Housekeeper(TaskStore store, EngineSettings settings, IntSupplier nodeId, HousekeepingJob.Action rejoin, IntConsumer wake,
+                HousekeepingJob.Action sweepOrphans, HousekeepingJob.Action reconcile,
                 Duration purgeBudget, List<ExtensionJob> extensionJobs, HeartbeatFence fence, Fencing fencing) {
         this.fence = fence;
         this.fencing = fencing;

@@ -26,7 +26,7 @@ import org.slf4j.LoggerFactory;
  * The poll loop of one topic on this node. Takes a topic permit and a node permit, claims at
  * most a batch, and runs the batch on its own virtual
  * thread. Waits for a wake-up or the poll interval when the topic is empty, and backs off when
- * polling fails (finding #3).
+ * polling fails, so a database that is down isn't asked again at once.
  */
 final class TopicWorker<T> {
 

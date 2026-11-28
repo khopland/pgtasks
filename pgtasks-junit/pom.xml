@@ -10,7 +10,7 @@
 
   <artifactId>pgtasks-junit</artifactId>
   <name>pgtasks JUnit extension</name>
-  <description>pgtasks for JUnit 5 tests without Spring: an engine on the in-memory store with a manual clock, per test.</description>
+  <description>pgtasks for JUnit Jupiter tests without Spring: an engine on the in-memory store with a manual clock, per test.</description>
 
   <properties>
     <module.name>io.github.khopland.pgtasks.junit</module.name>

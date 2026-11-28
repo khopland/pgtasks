@@ -1,5 +1,5 @@
 /**
- * JUnit 5 support: an engine per test on the in-memory store with a manual clock, and
+ * JUnit Jupiter support: an engine per test on the in-memory store with a manual clock, and
  * {@code @EveryStore} for a test that runs on every store, Postgres included when it is on the
  * test class path.
  */

@@ -3,6 +3,8 @@ package io.github.khopland.pgtasks.engine;
 import java.time.Duration;
 import java.util.function.Supplier;
 
+import io.github.khopland.pgtasks.engine.extension.HousekeepingJob;
+
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -19,7 +21,7 @@ final class Coalesced {
 
     private final String thread;
     private final String what;
-    private final Housekeeper.Job job;
+    private final HousekeepingJob.Action job;
     private final Supplier<Thread.Builder> threads;
     /** Guarded by this: a run was asked for that hasn't started yet. */
     private boolean requested;
@@ -31,12 +33,12 @@ final class Coalesced {
      * @param thread names the thread, after "pgtasks-"
      * @param what   what the job reloads, for the log
      */
-    Coalesced(String thread, String what, Housekeeper.Job job) {
+    Coalesced(String thread, String what, HousekeepingJob.Action job) {
         this(thread, what, job, Thread::ofVirtual);
     }
 
     /** With threads of the given kind: the Fray tests need platform threads. */
-    Coalesced(String thread, String what, Housekeeper.Job job, Supplier<Thread.Builder> threads) {
+    Coalesced(String thread, String what, HousekeepingJob.Action job, Supplier<Thread.Builder> threads) {
         this.thread = "pgtasks-" + thread;
         this.what = what;
         this.job = job;

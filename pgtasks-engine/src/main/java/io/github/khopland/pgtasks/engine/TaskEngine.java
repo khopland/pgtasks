@@ -192,8 +192,8 @@ public final class TaskEngine implements AutoCloseable {
 
     /**
      * Readies the store for this engine without processing anything: applies the schema (as the
-     * store's schema mode says), registers the configured topics with their retention and
-     * and the topics its modules push to. Enough for a node that only pushes, such as the
+     * store's schema mode says), and registers the configured topics, with their retention, and
+     * the topics its modules push to. Enough for a node that only pushes, such as the
      * Spring starter's {@code pgtasks.enabled=false}: its pushes work whichever node starts first,
      * and the nodes that process the topics pick them up. {@link #start()} does this first.
      */
@@ -458,7 +458,7 @@ public final class TaskEngine implements AutoCloseable {
         for (TaskStore.ActiveClaim claim : EngineCore.transact(store, transaction -> store.activeClaims(transaction, nodeId))) {
             TopicWorker<?> worker = workersById.get(claim.topicId());
             Duration allowed = (worker == null ? term : worker.topic().settings().batchDeadline()).plus(settings.heartbeat());
-            Duration running = claim.claimedAt() == null ? Duration.ZERO : Duration.between(claim.claimedAt(), now);
+            Duration running = Duration.between(claim.claimedAt(), now);
             if (running.compareTo(allowed) > 0) {
                 stuck.add(new EngineHealth.StuckClaim(worker == null ? directory.name(claim.topicId()) : worker.topic().ref().name(),
                     claim.taskId(), claim.attempt(), claim.claimedAt(), running));
@@ -578,7 +578,7 @@ public final class TaskEngine implements AutoCloseable {
         for (TaskStore.ActiveClaim claim : EngineCore.transact(store, transaction -> store.activeClaims(transaction, node, grace))) {
             if (!held.containsKey(claim.taskId())) {
                 orphans.computeIfAbsent(claim.topicId(), ignored -> new ArrayList<>())
-                    .add(new TaskStore.Completion(claim.taskId(), claim.attempt(), claim.claimedAt(), BatchRun.RELEASED));
+                    .add(new TaskStore.Completion(claim.taskId(), claim.attempt(), claim.claimedAt(), BatchRun.RELEASE));
             }
         }
         for (Map.Entry<Integer, List<TaskStore.Completion>> entry : orphans.entrySet()) {
