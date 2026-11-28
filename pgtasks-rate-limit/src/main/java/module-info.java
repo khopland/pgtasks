@@ -2,6 +2,7 @@
 module io.github.khopland.pgtasks.ratelimit {
     requires transitive io.github.khopland.pgtasks.engine;
     requires org.jspecify;
+    requires org.slf4j;
 
     exports io.github.khopland.pgtasks.ratelimit;
 }

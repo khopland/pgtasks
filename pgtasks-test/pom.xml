@@ -40,6 +40,16 @@
     <dependency>
       <groupId>io.zonky.test</groupId>
       <artifactId>embedded-postgres</artifactId>
+      <exclusions>
+        <!--
+          Its own binaries are Postgres 14, older than the store runs on, for four platforms. The
+          profiles below add the default supported version for the machine running the build.
+        -->
+        <exclusion>
+          <groupId>io.zonky.test.postgres</groupId>
+          <artifactId>*</artifactId>
+        </exclusion>
+      </exclusions>
     </dependency>
     <dependency>
       <groupId>org.postgresql</groupId>

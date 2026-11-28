@@ -58,7 +58,7 @@ class TaskObservationsTest {
                 new PropagatingSenderTracingObservationHandler<>(tracer, propagator),
                 new PropagatingReceiverTracingObservationHandler<>(tracer, propagator),
                 new DefaultTracingObservationHandler(tracer)))
-            .observationHandler(new DefaultMeterObservationHandler(meters));
+            .observationHandler(DefaultMeterObservationHandler.builder(meters).build());
     }
 
     @AfterEach
