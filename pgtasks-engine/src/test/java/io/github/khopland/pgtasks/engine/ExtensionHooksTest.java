@@ -229,10 +229,12 @@ class ExtensionHooksTest {
         java.util.function.Function<String, Extension> sweeper = node -> Extension.of("sweeper", context -> jobs.put(node,
             context.job(HousekeepingJob.leader("sweep", Duration.ofHours(1), () -> runs.computeIfAbsent(node, ignored -> new AtomicInteger()).incrementAndGet()))));
         try (TaskEngine a = builder(store).node("a").extension(sweeper.apply("a")).build().start()) {
-            EngineFixture.await("a to take the job's lease", Duration.ofSeconds(5), () -> jobs.get("a").runsHere());
+            EngineFixture.await("the run when a takes the job's lease", Duration.ofSeconds(5), () -> runs.containsKey("a"));
+            assertThat(jobs.get("a").runsHere()).isTrue();
             try (TaskEngine b = builder(store).node("b").extension(sweeper.apply("b")).build().start()) {
                 assertThat(jobs.get("b").runsHere()).isFalse();
-                int before = runs.computeIfAbsent("a", ignored -> new AtomicInteger()).get();
+                int before = runs.get("a").get();
+                assertThat(before).as("one run for taking the lease, the next an hour later").isEqualTo(1);
 
                 jobs.get("b").runSoon();
                 EngineFixture.await("the run on the node holding the lease", Duration.ofSeconds(5), () -> runs.get("a").get() == before + 1);
@@ -241,6 +243,27 @@ class ExtensionHooksTest {
                 assertThat(runs.get("b")).as("never on the node without the lease").isNull();
                 assertThat(a.running() && b.running()).isTrue();
             }
+        }
+    }
+
+    @Test
+    @DisplayName("A leader job runs when its node takes the lease, at start and on the node that takes over, not an interval later")
+    void a_leader_job_runs_when_its_node_takes_the_lease() throws Exception {
+        InMemoryTaskStore store = new InMemoryTaskStore();
+        Map<String, AtomicInteger> runs = new ConcurrentHashMap<>();
+        java.util.function.Function<String, Extension> daily = node -> Extension.of("report", context ->
+            context.job(HousekeepingJob.leader("daily", Duration.ofDays(1), () -> runs.computeIfAbsent(node, ignored -> new AtomicInteger()).incrementAndGet())));
+        try (TaskEngine b = builder(store).node("b").extension(daily.apply("b")).build()) {
+            try (TaskEngine a = builder(store).node("a").extension(daily.apply("a")).build().start()) {
+                EngineFixture.await("the run on a, which takes the lease at start", Duration.ofSeconds(5), () -> runs.containsKey("a"));
+                b.start();
+                b.heartbeatNow();
+                assertThat(runs).as("b doesn't hold the lease").doesNotContainKey("b");
+            }
+            // a resigned the lease as it stopped; b takes it at its next heartbeat.
+            b.heartbeatNow();
+            EngineFixture.await("the run on b, which took the lease over", Duration.ofSeconds(5), () -> runs.containsKey("b"));
+            assertThat(runs.get("a")).as("once, a day being far off").hasValue(1);
         }
     }
 

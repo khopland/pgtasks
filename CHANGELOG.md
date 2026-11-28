@@ -102,6 +102,8 @@ break the API; the schema only ever moves forward, with migrations the store app
   constructor that took a store is gone: engines on one store share the counters.
 - The store's own transactions that write extension data are bound like its other locking
   transactions: a node that goes silent in one is cut off after `STUCK_TRANSACTION_TIMEOUT`.
+- `ClusterRateLimit` logs through SLF4J like the rest of pgtasks, so its warning about a counter
+  that failed reaches the application's logging without a bridge for `java.util.logging`.
 
 - An extension's `onStart` actions run before its engine's channel reloads, jobs and topics do, so
   nothing is claimed before it is ready, and one that fails the start leaves no node behind. A
@@ -156,6 +158,10 @@ break the API; the schema only ever moves forward, with migrations the store app
 - One `Recurring` or `CircuitBreaker` instance installed in engine after engine, as in tests, kept
   every engine it had ever been in: `Recurring.status()` and `runNow` asked the first, even once it
   had stopped. They follow the engines that run.
+- An extension's leader job runs as soon as its node takes the job's lease, at start or when it
+  takes over from a node that stopped. Its first run could come a whole interval after its node
+  started, so a job with a long interval, such as a daily one, might never run on nodes that
+  restart more often than that.
 
 ## [0.1.0] - 2026-11-27
 

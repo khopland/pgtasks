@@ -149,14 +149,14 @@ in the same transaction and do the rest in a batch listener.
 
 ## Jobs
 
-`HousekeepingJob.everyNode(name, interval, action)` runs on every node that has it;
-`HousekeepingJob.leader(...)` on one node at a time, the one holding the job's own lease. That
-lease is named after the extension and the job, `<extension>/<job>` such as `Audit/cleanup`,
-and only nodes with the job ask for it: a leader job runs even when another application, without
-the extension, shares the schema and runs the engine's housekeeping, and two extensions' jobs of
-one name don't share a lease. Leases show with each node in the endpoint and the dashboard.
-Leader jobs must be safe to run twice at once for up to a heartbeat, while a hung leader finds
-out it lost the lease.
+`HousekeepingJob.everyNode(name, interval, action)` runs on every node that has it, at start and
+then after each interval; `HousekeepingJob.leader(...)` on one node at a time, the one holding the
+job's own lease, as soon as that node takes the lease and then after each interval. That lease is
+named after the extension and the job, `<extension>/<job>` such as `Audit/cleanup`, and only nodes
+with the job ask for it: a leader job runs even when another application, without the extension,
+shares the schema and runs the engine's housekeeping, and two extensions' jobs of one name don't
+share a lease. Leases show with each node in the endpoint and the dashboard. Leader jobs must be
+safe to run twice at once for up to a heartbeat, while a hung leader finds out it lost the lease.
 
 `context.job(...)` returns the `Job`. `runsHere()` says whether this node runs it now (always for
 an every-node job while the engine runs, for a leader job while this node holds the lease); a
