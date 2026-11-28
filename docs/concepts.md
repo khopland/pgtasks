@@ -46,10 +46,9 @@ tasks.push(ASSESSMENT, Insertion.SUPERSEDE, Creation.of(returnId, request)
 Headers are names and values stored with the task and given back on `task.headers()` and
 `task.header(name)`. Observers add their own when the task is pushed: the tracer's propagation
 headers, and the MDC keys named in `pgtasks.mdc-headers`, such as a correlation id (see
-[operations](operations.md#tracing-and-correlation)). A creation's own headers win over theirs.
-The reference is one indexed value to look a task up by; headers are context that travels with
-it.
-The store indexes identifiers, references and dedup keys, so each is at most 2,048 bytes of UTF-8
+[operations](operations.md#tracing-and-correlation)). A creation's own headers win over theirs. The
+reference is one indexed value to look a task up by; headers are context that travels with it. The
+store indexes identifiers, references and dedup keys, so each is at most 2,048 bytes of UTF-8
 (`Creation.MAX_KEY_BYTES`); a creation with a longer one fails where it is made. Key a task by a
 hash of anything longer.
 
@@ -192,8 +191,8 @@ Retry.standard()
 
 The time budget, and the growing backoff, count from the first of the task's failures in a row. A
 run that ends in `later(...)` or `suspended()` didn't fail, so the next failure starts afresh.
-Backoffs have 20 % jitter. A payload the
-codec can't decode is always dead-lettered at once, since retrying won't change it.
+Backoffs have 20 % jitter. A payload the codec can't decode is always dead-lettered at once, since
+retrying won't change it.
 
 Retries slow a failing topic down, but each task still retries on its own backoff. To stop
 claiming from a topic while most of its tasks fail, and probe it with one task at a time, add the

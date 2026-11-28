@@ -229,10 +229,10 @@ starter knowing the extension. It has two parts, each optional:
 
 - **a table**: `columns()` and `rows()`, each row with a key and the actions it offers, such as
   recurring tasks with "Run now";
-- **what it says about a topic**: `topic(name)` returns a short status and the actions it offers
-  on that topic, such as "breaker open" with "Close". The endpoint
-  asks `topics(names)` once per request for every topic it shows; it calls `topic` for each by
-  default, so a view that reads its state from the store overrides it to read them all in one go.
+- **what it says about a topic**: `topic(name)` returns a short status and the actions it offers on
+  that topic, such as "breaker open" with "Close". The endpoint asks `topics(names)` once per
+  request for every topic it shows; it calls `topic` for each by default, so a view that reads its
+  state from the store overrides it to read them all in one go.
 
 ```java
 context.operatorView(new OperatorView() {
@@ -255,12 +255,12 @@ context.operatorView(new OperatorView() {
 
 The overview, `GET /actuator/tasks`, lists the views without their rows and adds what each view
 says to every topic, with the label of each action it offers there. `GET
-/actuator/tasks/extensions/{name}` serves a view with its rows, and
-`POST /actuator/tasks/extensions/{view}/{action}` runs an action with `{"key": "..."}` for a row or
+/actuator/tasks/extensions/{name}` serves a view with its rows, and `POST
+/actuator/tasks/extensions/{view}/{action}` runs an action with `{"key": "..."}` for a row or
 `{"topic": "orders"}` for a topic, only where the row or topic offers it. A view that throws shows
-its `"error"` in its place, and the rest of the response as usual. The dashboard draws the table
-as a panel on the overview, the status next to the topic, and the topic's actions on its page;
-an action with `confirm` text asks the operator first, and one without runs at once.
+its `"error"` in its place, and the rest of the response as usual. The dashboard draws the table as
+a panel on the overview, the status next to the topic, and the topic's actions on its page; an
+action with `confirm` text asks the operator first, and one without runs at once.
 
 ## Extension data
 

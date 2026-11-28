@@ -65,9 +65,8 @@ before deciding.
 In short:
 
 - **db-scheduler** is the closest relative: a Java library that keeps its work in your database.
-  Choose it if you aren't on Postgres. Choose pgtasks for transactional
-  pushes as the default, completions that commit the run's effects, per-key ordering and the
-  operator tooling.
+  Choose it if you aren't on Postgres. Choose pgtasks for transactional pushes as the default,
+  completions that commit the run's effects, per-key ordering and the operator tooling.
 - **JobRunr** schedules Java lambdas, with a polished dashboard and many storage backends. Several
   features that pgtasks has in its open-source core (rate limits, transactional enqueueing,
   custom retry policies) are in JobRunr's commercial Pro edition.

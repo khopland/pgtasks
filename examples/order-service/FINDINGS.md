@@ -6,8 +6,10 @@ is ranked by severity within each section. Library commits referred to are in `m
 
 > **A record of the run on 2026-11-22, before the core was trimmed.** Several features it used
 > were removed afterwards: cluster-wide rate limits, circuit breakers, pausing topics, recurring
-> tasks, junctions, and `Decision.throttled`/`unavailable`. The app now does without them (see
-> the README). Where each finding stands today:
+> tasks, junctions, and `Decision.throttled`/`unavailable`. Some came back later, rebuilt: pausing
+> is in the core again, and rate limits, the circuit breaker and recurring tasks are extensions
+> (`pgtasks-rate-limit`, `pgtasks-circuit-breaker`, `pgtasks-recurring`). The app does without
+> them (see the README). Where each finding stands today:
 >
 > | Finding | Now |
 > |---|---|

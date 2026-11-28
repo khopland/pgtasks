@@ -16,22 +16,22 @@ Everything lives in one schema, `pgtasks` unless you name another, as plain SQL 
 Changing a trigger or table takes a lock that waits behind every open transaction that touched the
 table, and every push and claim then queues behind the waiting change. So the built-in runner lets
 each statement wait at most 5 seconds for a lock (`TaskSchema.migrate(dataSource, schema,
-lockTimeout)` takes another limit). When one times out, it rolls the file back and tries again up to
-five times, pausing 1, 2, 4 and 8 seconds in between. Then startup fails with a message that lists
-the open transactions holding locks on the schema's tables, oldest first, such as an application
-transaction that pushed and stayed open. With Flyway or Liquibase, set `lock_timeout` for the
-migration's user yourself, for instance with `ALTER ROLE migrator SET lock_timeout = '5s'`.
+lockTimeout)` takes another limit). When one times out, it rolls the file back and tries again,
+five tries in all, pausing 1, 2, 4 and 8 seconds in between. Then startup fails with a message that
+lists the open transactions holding locks on the schema's tables, oldest first, such as an
+application transaction that pushed and stayed open. With Flyway or Liquibase, set `lock_timeout`
+for the migration's user yourself, for instance with `ALTER ROLE migrator SET lock_timeout = '5s'`.
 
 `pgtasks.task_view` shows each task with its current state, for looking around in SQL.
 
 ### Naming the schema
 
 `pgtasks.schema` (or `TaskEngineBuilder.schema(...)`, or the `PostgresTaskStore` constructor) names
-the schema. Use it when `pgtasks` clashes with a schema of your own, or when two applications share a
-database: each needs its own schema. The name must be a plain lowercase identifier
+the schema. Use it when `pgtasks` clashes with a schema of your own, or when two applications share
+a database: each needs its own schema. The name must be a plain lowercase identifier
 (`[a-z_][a-z0-9_]*`), at most 50 characters, not starting with `pg_` and not an SQL keyword. The
-notification channels follow it (`<schema>_ready`, `<schema>_topic`), so
-applications in one database don't wake each other's workers.
+notification channels follow it (`<schema>_ready`, `<schema>_topic`), so applications in one
+database don't wake each other's workers.
 
 The SQL files write the name as the placeholder `${pgtasks_schema}`. The built-in runner fills it
 in. With another tool, pass the same name the engine uses:
@@ -81,14 +81,15 @@ in. With another tool, pass the same name the engine uses:
 
 ### Changing the schema
 
-A versioned file is frozen once a release ships it: `V001__tasks_schema.sql` since 0.1.0.
-**Never edit a released versioned file**: databases
-that applied it would no longer match it. The built-in runner refuses to start when an applied
-file's checksum changed, and Flyway and Liquibase do the same. Add the next file instead:
+A versioned file is frozen once a release ships it: `V001__tasks_schema.sql` since 0.1.0. **Never
+edit a released versioned file**: databases that applied it would no longer match it. The built-in
+runner refuses to start when an applied file's checksum changed, and Flyway and Liquibase do the
+same. Add the next file instead:
 
-1. The next `V<version>__<what>.sql`: the change, written so that the previous release's nodes still run against it during a rolling
-   deploy, or with `compatible_from` raised if they can't. It ends by recording its version in the
-   meta table, like V001. Use `${pgtasks_schema}` for every name.
+1. The next `V<version>__<what>.sql`: the change, written so that the previous release's nodes
+   still run against it during a rolling deploy, or with `compatible_from` raised if they can't. It
+   ends by recording its version in the meta table, like V001. Use `${pgtasks_schema}` for every
+   name.
 2. Add it to `TaskSchema.FILES`, as a `changeSet` in `changelog.xml`, and raise `TaskSchema.VERSION`.
 3. Functions, views and triggers stay in the `R__` files, which may change at any time: every path
    applies them again when their content changes. Dropping or changing a view's column needs a
@@ -607,8 +608,8 @@ push with `tasks.push(...)` in a bound transaction instead.
   as long.
 - Rolling deploys are safe: nodes of old and new versions share the schema, which records the
   oldest library version it stays compatible with.
-- A deleted topic stops on every node
-  within about a second through LISTEN/NOTIFY, and within one heartbeat (15 s) otherwise.
+- A deleted topic stops on every node within about a second through LISTEN/NOTIFY, and within one
+  heartbeat (15 s) otherwise.
 - One node at a time holds the housekeeping lease (four heartbeats long), which moves to another
   node if it stops renewing it.
 - A node that dies without stopping (`kill -9`, an OOM kill, a lost VM) keeps its claims until it
