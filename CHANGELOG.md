@@ -108,7 +108,6 @@ break the API; the schema only ever moves forward, with migrations the store app
   transactions: a node that goes silent in one is cut off after `STUCK_TRANSACTION_TIMEOUT`.
 - `ClusterRateLimit` logs through SLF4J like the rest of pgtasks, so its warning about a counter
   that failed reaches the application's logging without a bridge for `java.util.logging`.
-
 - An extension's `onStart` actions run before its engine's channel reloads, jobs and topics do, so
   nothing is claimed before it is ready, and one that fails the start leaves no node behind. A
   message on a channel that arrives meanwhile waits for them. They take a `Callback`, which may
