@@ -131,7 +131,7 @@ final class StoredData implements ExtensionData {
     /** Tells every node's data reloads of this extension, once the transaction commits. */
     private void changed(StoreTransaction transaction, String key) throws SQLException {
         if (announced.getAsBoolean()) {
-            store.notify(transaction, CHANNEL, payload(extension, key));
+            store.send(transaction, CHANNEL, payload(extension, key));
         }
     }
 

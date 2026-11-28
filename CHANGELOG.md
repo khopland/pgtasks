@@ -139,12 +139,29 @@ break the API; the schema only ever moves forward, with migrations the store app
 - Hooks are taken only while an extension installs, and two extensions with the same `name()`
   can't be installed in one engine.
 - Channel reloads are told the messages' payloads: `channel(name, payloads -> ...)`.
+- `PayloadCodec.binary` takes a decoder that may throw, so a Protobuf codec is
+  `binary(Invoice::toByteArray, Invoice::parseFrom)`, as the README always said, though
+  `parseFrom` throws a checked exception. A parser that throws makes the task a dead letter.
+- For stores, `TaskStore.notify` is `send`, which no longer reads as an overload of
+  `Object.notify()`, and `release` is `completeMatching`, which says what it does and does not
+  clash with `TaskAdmin.release`. `TaskStore.Outcome` is gone: `Resolution.Finished` takes the API's
+  `Outcome`, `SUCCEEDED` or `FILTERED`.
 - `TaskStore` has new methods: `cancel`, `runNow`, `pauseTopic` and `resumeTopic` (a `claim` on a
   paused topic gets nothing, and `TopicInfo` has `pausedAt`), and `extensionEntry`,
   `extensionEntries`, `putExtensionEntry` and `deleteExtensionEntry` for extension data. A store of
   your own must implement them, and pass the `OperatorTck`, `TopicTck` and `ExtensionDataTck` cases
   for them.
 - `TaskStore` has a new method, `shared`, and `StoreTransaction` a new default one, `onRollback`.
+
+### Removed
+
+- `GlobalOptions.node`: the builder's `node(...)` (in Spring, `pgtasks.node`) names the node. A
+  `TaskGlobals` that set it won over the builder, the other way round from the heartbeat's
+  settings.
+- `TaskStorageException(String, SQLException)`, which the `(String, Throwable)` constructor covers,
+  and `Decisions.Builder.decided()` and `TaskQuery.filtered()`, which nothing used.
+- `TaskStore.Outcome`, `TaskStore.notify` and `TaskStore.release`: use the public `Outcome`,
+  `send` and `completeMatching` instead.
 
 ### Fixed
 

@@ -73,12 +73,12 @@ class PostgresNotifierTest {
         start(new PostgresNotifier(database::connect));
         PostgresTaskStore store = new PostgresTaskStore(database.dataSource());
         try (StoreTransaction transaction = store.begin()) {
-            store.notify(transaction, "custom", "rolled back");
+            store.send(transaction, "custom", "rolled back");
             transaction.rollback();
         }
         try (StoreTransaction transaction = store.begin()) {
-            store.notify(transaction, "other", "not listened to");
-            store.notify(transaction, "custom", "hello");
+            store.send(transaction, "other", "not listened to");
+            store.send(transaction, "custom", "hello");
             transaction.commit();
         }
 

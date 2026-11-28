@@ -39,6 +39,23 @@ class PayloadCodecTest {
         assertThat(PayloadCodec.bytes().encode("hi".getBytes(StandardCharsets.UTF_8))).isEqualTo("aGk=");
     }
 
+    /** As Protobuf's generated parseFrom(byte[]) does. */
+    private static Point parseChecked(byte[] bytes) throws java.io.IOException {
+        if (bytes.length < 2) {
+            throw new java.io.IOException("truncated");
+        }
+        return new Point(bytes[0], bytes[1]);
+    }
+
+    @Test
+    void a_parser_may_throw_checked_exceptions_like_protobufs() {
+        PayloadCodec<Point> codec = PayloadCodec.binary(Point::toBytes, PayloadCodecTest::parseChecked);
+
+        assertThat(codec.decode(codec.encode(new Point(3, 4)))).isEqualTo(new Point(3, 4));
+        assertThatThrownBy(() -> codec.decode("AQ==")).isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("truncated").hasCauseInstanceOf(java.io.IOException.class);
+    }
+
     @Test
     void text_that_isnt_base64_fails_to_decode() {
         assertThatThrownBy(() -> PayloadCodec.bytes().decode("not base64!")).isInstanceOf(IllegalArgumentException.class);

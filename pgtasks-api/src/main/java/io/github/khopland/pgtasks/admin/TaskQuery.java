@@ -89,11 +89,6 @@ public record TaskQuery(@Nullable Collection<Long> taskIds, long afterId, @Nulla
         return new TaskQuery(taskIds, afterId, identifier, reference, states, headerName, headerValue, from, until);
     }
 
-    /** Whether anything narrows the query besides the ids and the paging. */
-    public boolean filtered() {
-        return identifier != null || reference != null || !states.isEmpty() || headerName != null || createdFrom != null || createdUntil != null;
-    }
-
     /** Whether a task in this state, with these values, matches the query, ids and paging included. */
     public boolean matches(long id, String identifier, @Nullable String reference, QueueState state, Map<String, String> headers,
                            Instant createdAt) {

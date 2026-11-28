@@ -100,7 +100,7 @@ public abstract class CompletionTck extends StoreTck {
         assertThat(fixture.state(claimed.getFirst().id())).isEqualTo("active");
         assertThat(fixture.state(claimed.get(1).id())).isEqualTo("succeeded");
 
-        int released = fixture.inTransaction(transaction -> fixture.store().release(transaction, topic, node,
+        int released = fixture.inTransaction(transaction -> fixture.store().completeMatching(transaction, topic, node,
             claimed.stream().map(c -> completion(c, StoreFixture.retrying(Duration.ofSeconds(1)))).toList()));
         assertThat(released).isEqualTo(1);
         assertThat(fixture.state(claimed.getFirst().id())).isEqualTo("retrying");

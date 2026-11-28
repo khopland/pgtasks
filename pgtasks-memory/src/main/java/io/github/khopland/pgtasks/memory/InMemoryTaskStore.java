@@ -165,7 +165,7 @@ public final class InMemoryTaskStore implements TaskStore {
     }
 
     @Override
-    public void notify(StoreTransaction transaction, String channel, String payload) {
+    public void send(StoreTransaction transaction, String channel, String payload) {
         if (!Notifier.CHANNEL.matcher(channel).matches() || channel.equals("ready")) {
             throw new IllegalArgumentException("Invalid channel '" + channel + "': a lowercase word other than ready");
         }
@@ -364,7 +364,7 @@ public final class InMemoryTaskStore implements TaskStore {
     }
 
     @Override
-    public int release(StoreTransaction transaction, int topicId, int nodeId, List<Completion> completions) {
+    public int completeMatching(StoreTransaction transaction, int topicId, int nodeId, List<Completion> completions) {
         return apply(memory(transaction), topicId, nodeId, completions).size();
     }
 
@@ -410,7 +410,7 @@ public final class InMemoryTaskStore implements TaskStore {
                 switch (completion.resolution()) {
                     case Resolution.Finished finished -> {
                         memory.remove(queue, row.taskId());
-                        String outcome = finished.outcome() == Outcome.SUCCEEDED ? "succeeded" : "filtered";
+                        String outcome = finished.outcome().label();
                         memory.put(tasks, task.id(), task.finish(outcome, finished.output(), row.attempt(), now));
                     }
                     case Resolution.Waiting waiting -> {
