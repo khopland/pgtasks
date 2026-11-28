@@ -107,27 +107,32 @@ file's checksum changed, and Flyway and Liquibase do the same. Add the next file
 5. `SchemaUpgradeTest` upgrades from every released schema: it applies that release's files, loads
    the rows its code left with tasks in every state (ready, scheduled, retrying, suspended, a dead
    letter, a claim held by a node that died, finished and superseded ones), applies the current
-   files, and runs them with the current store. A release adds its snapshot (RELEASING.md); the
-   cluster rate limit's table has the same in `RateLimitSchemaUpgradeTest`.
+   files, and runs them with the current store. A release adds its snapshot (RELEASING.md), and an
+   extension with tables of its own has the same with `ExtensionSchemaReleases`.
 
 ### Extension data
 
 Most extensions keep their state in the engine's own `extension_data` table (schema version 3):
 one row per extension and key, written through `ExtensionContext.data()`, so they bring no table
 or migration of their own. `SELECT extension, key, value, version, updated_at FROM
-pgtasks.extension_data` shows what each extension keeps; the rows are the extension's, so change
-them through the extension rather than by hand.
+pgtasks.extension_data` shows what each extension keeps, such as the cluster rate limit's counters
+(`extension = 'ClusterRateLimit'`, one row per topic); the rows are the extension's, so change them
+through the extension rather than by hand. A write holds its row's lock until its transaction ends,
+so the store's own transactions that write extension data are bound like its other locking ones: a
+node that goes silent in one is cut off after a minute.
 
 ### Tables an extension owns
 
-An extension that needs real SQL, such as a counter every node locks a row of, can keep tables
-beside the engine's without changing these files. `ExtensionSchema`
+An extension that needs real SQL, such as queries its data can't answer by key or prefix, can keep
+tables beside the engine's without changing these files; none of the shipped ones does. `ExtensionSchema`
 points at versioned and repeatable SQL files in the extension's own jar and gives the extension a
 name; the built-in runner applies them under a lock on `<schema>.<name>_schema_history`, a different
-lock and a different history table from the engine's and from every other extension's. That is
-where the cluster rate limit's `rate_limit_window` lives: in
-`io/github/khopland/pgtasks/ratelimit/postgres/db/V001__rate_limit_window.sql` in
-`pgtasks-rate-limit-postgres`, applied with the schema mode of its store.
+lock and a different history table from the engine's and from every other extension's, with the
+schema mode of its store.
+
+A database that ran the 0.1.0 cluster rate limit still has its `rate_limit_window` and
+`rate_limit_schema_history` tables. Nothing reads them since 0.2.0, which counts in
+`extension_data`; drop them once every node runs 0.2.0.
 
 The extension's files use the same `${pgtasks_schema}` placeholder and the same freeze rules as the
 engine's. With `migrate`, the module's runner applies them for you. With `validate`, point Flyway

@@ -63,6 +63,6 @@ final class ExtensionSchemaTest {
 
     @Test
     void the_engine_files_stay_free_of_extension_tables() {
-        assertThat(TaskSchema.scripts()).noneMatch(script -> script.content().contains("rate_limit_window"));
+        assertThat(TaskSchema.scripts()).noneMatch(script -> script.content().contains("widget"));
     }
 }

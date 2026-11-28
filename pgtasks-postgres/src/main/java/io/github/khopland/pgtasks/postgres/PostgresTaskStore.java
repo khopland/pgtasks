@@ -91,8 +91,25 @@ public final class PostgresTaskStore implements TaskStore {
     private final NamedSql searchTasks, makeReady, cancel;
     private final NamedSql deleteDeadNodes, deregisterNode, listNodes;
     private final NamedSql lead, resign, setRetention, retention;
-    private final NamedSql extensionEntry, extensionEntries, putExtensionEntry, insertExtensionEntry, updateExtensionEntry,
-        deleteExtensionEntry, deleteExtensionEntryAt;
+    private final NamedSql extensionEntry, extensionEntries;
+    private final Guarded putExtensionEntry, insertExtensionEntry, updateExtensionEntry, deleteExtensionEntry, deleteExtensionEntryAt;
+
+    /**
+     * A statement in two forms: with the guard that bounds how long the transaction may then sit
+     * idle, for the store's own transactions, and without it, for one the store joined, whose
+     * settings are its owner's.
+     */
+    private record Guarded(NamedSql owned, NamedSql joined) {
+
+        NamedSql in(StoreTransaction transaction) {
+            return transaction instanceof PostgresTransaction own && own.owned() ? owned : joined;
+        }
+    }
+
+    /** {@code text} with {@code %s} as the guard, or as a plain {@code 1} for transactions the store joined. */
+    private Guarded guarded(String text, String guard) {
+        return new Guarded(sql(text.formatted(guard)), sql(text.formatted("1")));
+    }
     private final NamedSql singularClaimLock, identifierLocks, identifierLocksGuarded, topicLock, topicLockGuarded;
     private final Map<Insertion, NamedSql> pushes = new EnumMap<>(Insertion.class);
     private final Map<Insertion, NamedSql> pushesWokenByCaller = new EnumMap<>(Insertion.class);
@@ -666,27 +683,36 @@ public final class PostgresTaskStore implements TaskStore {
             ORDER BY key
             LIMIT :limit::integer
             """);
-        putExtensionEntry = sql("""
+        // A write locks its row until the transaction ends, and other nodes' writes to it wait, such
+        // as the cluster rate limit's on every claim: guarded like the store's other locking statements.
+        putExtensionEntry = guarded("""
             INSERT INTO pgtasks.extension_data AS d (extension, key, value, version, updated_at)
-            VALUES (:extension, :key, :value, 1, now())
+            SELECT :extension, :key, :value, 1, now() FROM (SELECT %s) AS guard
             ON CONFLICT (extension, key) DO UPDATE SET value = excluded.value, version = d.version + 1, updated_at = excluded.updated_at
             RETURNING key, value, version, updated_at
-            """);
-        insertExtensionEntry = sql("""
+            """, guard);
+        insertExtensionEntry = guarded("""
             INSERT INTO pgtasks.extension_data (extension, key, value, version, updated_at)
-            VALUES (:extension, :key, :value, 1, now())
+            SELECT :extension, :key, :value, 1, now() FROM (SELECT %s) AS guard
             ON CONFLICT (extension, key) DO NOTHING
             RETURNING key, value, version, updated_at
-            """);
+            """, guard);
         // Under READ COMMITTED a concurrent write that commits first leaves the version unmatched here.
-        updateExtensionEntry = sql("""
-            UPDATE pgtasks.extension_data
-            SET value = :value, version = version + 1, updated_at = now()
-            WHERE extension = :extension AND key = :key AND version = :version::bigint
-            RETURNING key, value, version, updated_at
-            """);
-        deleteExtensionEntry = sql("DELETE FROM pgtasks.extension_data WHERE extension = :extension AND key = :key");
-        deleteExtensionEntryAt = sql("DELETE FROM pgtasks.extension_data WHERE extension = :extension AND key = :key AND version = :version::bigint");
+        updateExtensionEntry = guarded("""
+            UPDATE pgtasks.extension_data AS d
+            SET value = :value, version = d.version + 1, updated_at = now()
+            FROM (SELECT %s) AS guard
+            WHERE d.extension = :extension AND d.key = :key AND d.version = :version::bigint
+            RETURNING d.key, d.value, d.version, d.updated_at
+            """, guard);
+        deleteExtensionEntry = guarded("""
+            DELETE FROM pgtasks.extension_data AS d USING (SELECT %s) AS guard
+            WHERE d.extension = :extension AND d.key = :key
+            """, guard);
+        deleteExtensionEntryAt = guarded("""
+            DELETE FROM pgtasks.extension_data AS d USING (SELECT %s) AS guard
+            WHERE d.extension = :extension AND d.key = :key AND d.version = :version::bigint
+            """, guard);
         snapshots = sql("""
             SELECT tp.name, c.scheduled, c.retrying, c.ready, c.active, c.suspended, c.dead_letters, c.due, c.next_run_at, c.taken_at,
                    c.oldest_ready_at, c.failing, c.oldest_failing_at
@@ -1380,11 +1406,11 @@ public final class PostgresTaskStore implements TaskStore {
         NamedSql.Parameters parameters = NamedSql.parameters().set("extension", extension).set("key", key).set("value", value);
         NamedSql statementSql;
         if (version == null) {
-            statementSql = putExtensionEntry;
+            statementSql = putExtensionEntry.in(transaction);
         } else if (version == 0) {
-            statementSql = insertExtensionEntry;
+            statementSql = insertExtensionEntry.in(transaction);
         } else {
-            statementSql = updateExtensionEntry;
+            statementSql = updateExtensionEntry.in(transaction);
             parameters.set("version", version);
         }
         try (PreparedStatement statement = statementSql.prepare(transaction.connection(), parameters);
@@ -1399,7 +1425,8 @@ public final class PostgresTaskStore implements TaskStore {
         if (version != null) {
             parameters.set("version", version);
         }
-        try (PreparedStatement statement = (version == null ? deleteExtensionEntry : deleteExtensionEntryAt).prepare(transaction.connection(), parameters)) {
+        try (PreparedStatement statement = (version == null ? deleteExtensionEntry : deleteExtensionEntryAt).in(transaction)
+            .prepare(transaction.connection(), parameters)) {
             return statement.executeUpdate() > 0;
         }
     }

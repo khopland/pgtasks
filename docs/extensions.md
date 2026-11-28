@@ -294,9 +294,9 @@ capability or second module.
 
 ## Store capabilities
 
-An extension whose state needs real SQL, such as a counter every node locks a row of on each
-claim, needs store-specific code: statements on Postgres, maps in memory. It ships an interface,
-say `WindowStore`, and a `StoreCapability` per store it supports, registered in
+An extension whose state needs real SQL, such as queries its data can't answer by key or prefix,
+needs store-specific code: statements on Postgres, maps in memory. None of the shipped extensions
+does. It ships an interface, say `WindowStore`, and a `StoreCapability` per store it supports, registered in
 `META-INF/services/io.github.khopland.pgtasks.spi.StoreCapability`:
 
 ```java
@@ -392,14 +392,14 @@ The limit is per node, not per cluster: each node keeps its own bucket, so three
 to three times the configured rate. It limits claims, not completions, and a topic still claims no
 more often than its poll interval.
 
-`ClusterRateLimit` shares a sliding-window counter across every node. Add
-`pgtasks-rate-limit-postgres` alongside `pgtasks-rate-limit` when the store is Postgres; it provides
-the `SlidingWindowStore` capability from a `rate_limit_window` table in the pgtasks schema, locked
-a row at a time so nodes spend the same allowance in turn. That table comes from the module's own
-`V001__rate_limit_window.sql`, recorded in `rate_limit_schema_history`; the engine's V001 knows
-nothing about it. In `validate` mode, apply that file with your own migration tool first: without
-the table, the engine doesn't start. If the counter fails once the engine runs, the topic waits and
-asks again rather than claiming without a limit.
+`ClusterRateLimit` shares a sliding-window counter across every node, on any store. The counters
+are entries of its [data](#extension-data), one per topic: each claim reads its topic's, counts and
+writes it back at the version it read, in a short transaction of its own, so nodes take turns
+spending one allowance, and a node whose write finds another came first counts again from what
+that one left. It counts by the store's clock, the database's on Postgres, so nodes agree on where
+the window is. There is no table, migration or module of its own. If the counter fails, such as
+when the database can't be reached, the topic waits and asks again rather than claiming without a
+limit.
 
 ```java
 TaskEngine engine = TaskEngine.builder()

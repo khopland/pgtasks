@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 
 import io.github.khopland.pgtasks.TopicRef;
 import io.github.khopland.pgtasks.engine.extension.ClaimGate;
@@ -12,19 +13,19 @@ import io.github.khopland.pgtasks.engine.extension.Extension;
 import io.github.khopland.pgtasks.engine.extension.ExtensionContext;
 import io.github.khopland.pgtasks.engine.extension.SettingKey;
 
-import org.jspecify.annotations.Nullable;
 
 /**
  * A sliding-window rate limit shared by every node on the store. A topic with a positive
  * {@link #PER_WINDOW} may claim that many tasks per {@link #WINDOW} across the cluster. An idle
  * topic can spend a whole window's allowance at once; a busy one gets claims back one at a time as
  * the previous window counts for less, instead of a fresh allowance at each window boundary.
- * Register one with {@code TaskEngine.builder().extension(new ClusterRateLimit())}; the store needs
- * a {@link SlidingWindowStore} capability, from the module that provides it for that store.
+ * Register one with {@code TaskEngine.builder().extension(new ClusterRateLimit())}.
  *
- * <p>The engine doesn't start when the counter can't be readied, such as when its table is missing
- * in schema mode {@code VALIDATE}. A counter that fails later holds the topic back instead of
- * letting it claim without a limit.
+ * <p>The counters are entries of the extension's {@linkplain ExtensionContext#data data}, one per
+ * topic, the same on every store: no table, migration or module of its own. Each claim counts in
+ * a short transaction of its own, and nodes take turns on a topic's counter. A counter that fails,
+ * such as when the database can't be reached, holds the topic back instead of letting it claim
+ * without a limit.
  */
 public final class ClusterRateLimit implements Extension {
 
@@ -41,16 +42,28 @@ public final class ClusterRateLimit implements Extension {
 
     private static final System.Logger LOGGER = System.getLogger(ClusterRateLimit.class.getName());
 
-    private final @Nullable SlidingWindowStore store;
-
-    /** Finds the shared counter from the engine's store when the extension is installed. */
-    public ClusterRateLimit() {
-        store = null;
+    /** Each topic's counter, shared by every node; see {@link SharedWindows}. */
+    interface Counters {
+        /** Applies {@code action} to the topic's counter at the shared time {@code now} (epoch milliseconds), and keeps what it changed. */
+        <R> R update(String topic, Update<R> action);
     }
 
-    /** Uses an explicit counter; useful when several engines in one process share it. */
-    public ClusterRateLimit(SlidingWindowStore store) {
-        this.store = Objects.requireNonNull(store, "store");
+    /** A change to one topic's counter. */
+    @FunctionalInterface
+    interface Update<R> {
+        R apply(SlidingCounter counter, long now);
+    }
+
+    private final Function<ExtensionContext, Counters> counters;
+
+    /** Counts in the extension's data in the engine's store. */
+    public ClusterRateLimit() {
+        this(SharedWindows::new);
+    }
+
+    /** With other counters, for tests. */
+    ClusterRateLimit(Function<ExtensionContext, Counters> counters) {
+        this.counters = Objects.requireNonNull(counters, "counters");
     }
 
     @Override
@@ -60,12 +73,10 @@ public final class ClusterRateLimit implements Extension {
 
     @Override
     public void install(ExtensionContext context) {
-        SlidingWindowStore counter = store != null ? store : context.capability(SlidingWindowStore.class);
+        Counters counter = counters.apply(context);
         // One map per installed gate: one extension instance may serve several engines. A topic
         // polls on one thread per engine, so it holds at most one reservation at a time.
         Map<TopicRef<?>, SlidingCounter.Admission> reservations = new ConcurrentHashMap<>();
-        // Fails the start, not the first claim, when the counter can't be used.
-        context.onStart(counter::prepare);
         context.claimGate(new ClaimGate() {
             @Override
             public Permit permit(TopicRef<?> topic, int wanted) {
