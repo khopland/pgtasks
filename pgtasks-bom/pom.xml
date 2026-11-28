@@ -72,6 +72,7 @@
       <dependency>
         <groupId>io.github.khopland.pgtasks</groupId>
         <artifactId>pgtasks-recurring</artifactId>
+        <artifactId>pgtasks-circuit-breaker</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
