@@ -17,6 +17,8 @@ import javax.sql.DataSource;
 import io.github.khopland.pgtasks.spi.StoreTransaction;
 
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * A transaction in the in-memory store. It holds the store's lock from begin to commit or
@@ -28,6 +30,8 @@ import org.jspecify.annotations.Nullable;
  * commit rolls those back; it is rolled back with them, savepoints included.
  */
 final class MemoryTransaction implements StoreTransaction {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(MemoryTransaction.class);
 
     @SuppressWarnings("ReferenceEquality") // a proxy equals only itself
     private static final Connection NO_CONNECTION = (Connection) Proxy.newProxyInstance(
@@ -93,7 +97,7 @@ final class MemoryTransaction implements StoreTransaction {
                 action.run();
             } catch (RuntimeException e) {
                 // The others still run, and the store's lock is still given back.
-                System.getLogger(MemoryTransaction.class.getName()).log(System.Logger.Level.WARNING, "An undo on rollback failed", e);
+                LOGGER.warn("An undo on rollback failed", e);
             }
         });
     }
@@ -154,10 +158,14 @@ final class MemoryTransaction implements StoreTransaction {
                 }
             }
         } finally {
-            while (!undo.isEmpty()) {
-                undo.pop().run();
+            try {
+                while (!undo.isEmpty()) {
+                    undo.pop().run();
+                }
+            } finally {
+                // Even after an Error from an undo: a lock never given back stops every later transaction.
+                store.unlock();
             }
-            store.unlock();
         }
     }
 

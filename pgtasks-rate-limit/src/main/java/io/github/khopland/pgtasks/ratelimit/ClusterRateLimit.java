@@ -13,6 +13,9 @@ import io.github.khopland.pgtasks.engine.extension.Extension;
 import io.github.khopland.pgtasks.engine.extension.ExtensionContext;
 import io.github.khopland.pgtasks.engine.extension.SettingKey;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 
 /**
  * A sliding-window rate limit shared by every node on the store. A topic with a positive
@@ -40,7 +43,7 @@ public final class ClusterRateLimit implements Extension {
     /** How long a topic waits after the shared counter failed, before asking it again. */
     static final Duration FAILED_COUNTER_WAIT = Duration.ofSeconds(1);
 
-    private static final System.Logger LOGGER = System.getLogger(ClusterRateLimit.class.getName());
+    private static final Logger LOGGER = LoggerFactory.getLogger(ClusterRateLimit.class);
 
     /** Each topic's counter, shared by every node; see {@link SharedWindows}. */
     interface Counters {
@@ -98,8 +101,7 @@ public final class ClusterRateLimit implements Extension {
                 } catch (RuntimeException e) {
                     // The engine claims without a gate that throws; a limit that can't be counted
                     // holds the topic back instead. A stale reservation fades with its window.
-                    LOGGER.log(System.Logger.Level.WARNING,
-                        "The shared rate limit counter failed for " + topic + "; holding claims back", e);
+                    LOGGER.warn("The shared rate limit counter failed for {}; holding claims back", topic, e);
                     return Permit.waitFor(FAILED_COUNTER_WAIT, "rate limit counter failed");
                 }
                 if (admitted.waits()) {
