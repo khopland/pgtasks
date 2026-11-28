@@ -214,6 +214,9 @@ class ExtensionTest {
             .configure("work", tasks -> tasks.eachTask(WORK, task -> { }, options -> options.batchSize(7)))
             .build().start()) {
             engine.tasks().independently().push(WORK, "a", "x");
+            // A poll held by a gate counts as empty for awaitIdle, so quiet alone can arrive after
+            // only two permits. Wait for the claim the holding gate lets through before stopping.
+            EngineFixture.await("the third permit to settle", Duration.ofSeconds(5), () -> settled.contains("reserving 1"));
             TaskTester.of(engine).awaitIdle();
         }
         assertThat(wanted).first().isEqualTo(7);

@@ -862,7 +862,9 @@ class ExtensionHooksTest {
             assertThat(value(audit, "done/work/a")).as("the failed completion's write rolled back with it").isEqualTo("SUCCEEDED on attempt 2");
             assertThat(tester.task(id).state()).isEqualTo("succeeded");
             assertThat(value(audit, "done/next/a")).as("the next step, pushed with the completion, ran").isEqualTo("SUCCEEDED on attempt 1");
-            assertThat(heard).containsSubsequence("work a FAILED", "work a NONE", "next a NONE");
+            assertThat(heard).containsSubsequence("work a FAILED", "work a NONE");
+            // The next topic's batch can finish before the listener reports work's own retry.
+            assertThat(heard).contains("next a NONE");
             assertThat(heard).as("one next step: the failed completion's push rolled back").filteredOn(each -> each.startsWith("next")).hasSize(1);
         }
     }
