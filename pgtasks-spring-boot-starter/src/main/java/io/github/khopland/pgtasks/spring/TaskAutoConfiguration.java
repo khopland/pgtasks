@@ -111,8 +111,9 @@ public class TaskAutoConfiguration {
 
     /**
      * {@code <application>@<host>}: every instance of a deployment has the same application name,
-     * so the host tells them apart on the dashboard. {@code HOSTNAME} is the pod's name in
-     * Kubernetes; elsewhere, the machine's name.
+     * so the host tells them apart on the dashboard. If {@code spring.application.name} is unset,
+     * the application name is {@code pgtasks}. The host is {@code HOSTNAME} (the pod's name in
+     * Kubernetes), or the machine's name; if host lookup fails, it is {@code unknown-host}.
      */
     static String defaultNode(Environment environment) {
         String application = environment.getProperty("spring.application.name", "pgtasks");

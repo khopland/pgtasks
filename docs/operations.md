@@ -631,8 +631,10 @@ push with `tasks.push(...)` in a bound transaction instead.
   ```
 - A node that stops gracefully removes its row from `pgtasks.node`, so the endpoint and the
   dashboard list only live nodes and ones that died. Each start registers a new row.
-- A node is named `<spring.application.name>@<host>`, where the host is `HOSTNAME` (the pod's name
-  in Kubernetes) or the machine's name, so the instances of one deployment tell apart.
+- A node is named `<spring.application.name>@<host>`, where the application name defaults to
+  `pgtasks` if `spring.application.name` is unset. The host is `HOSTNAME` (the pod's name in
+  Kubernetes) or the machine's name; if host lookup fails, it defaults to `unknown-host`. This
+  lets instances of one deployment tell apart.
   `pgtasks.node` names it yourself.
 
 ## Logging
@@ -655,7 +657,7 @@ them from the starter's metadata.
 | `pgtasks.store` | `postgres` | `memory` keeps the tasks in memory, for local runs and tests ([Testing](testing.md#spring)). Never chosen on its own. |
 | `pgtasks.schema-mode` | `migrate` | `migrate`, `validate` or `none`; see [the schema](#the-schema). |
 | `pgtasks.schema` | `pgtasks` | The schema the tasks live in; see [naming the schema](#naming-the-schema). |
-| `pgtasks.node` | `<spring.application.name>@<host>` | This node's name in `pgtasks.node`, the endpoint and the dashboard. |
+| `pgtasks.node` | `<spring.application.name>@<host>` | This node's name in `pgtasks.node`, the endpoint and the dashboard. The application name defaults to `pgtasks`; the host defaults to `unknown-host` if lookup fails. |
 | `pgtasks.version` | the build's version | The application's version, recorded with the node. Read from `BuildProperties` (the `build-info` goal of the Spring Boot plugin) when not set. |
 | `pgtasks.heartbeat` | `15s` | How often a node records that it is alive. |
 | `pgtasks.node-expiry` | `10m` | How long a node may stay silent before another requeues its tasks; see [deploys and shutdown](#deploys-and-shutdown). |
@@ -669,8 +671,10 @@ them from the starter's metadata.
 | `pgtasks.dashboard.path` | `/pgtasks` | Where the dashboard is. |
 | `pgtasks.dashboard.endpoint` | | The tasks endpoint as the browser reaches it, behind a proxy that rewrites paths. |
 | `pgtasks.dashboard.api` | `actuator` | `dashboard` serves the endpoint's operations next to the page, for an Actuator port the browser can't reach. |
-| `management.endpoint.tasks.show-values` | `never` | Who sees payloads, outputs and error messages: `never`, `when-authorized` or `always`. |
+| `management.endpoint.tasks.access` | `unrestricted` | Whether the tasks endpoint is available; set to `none` to disable it. |
+| `management.endpoint.tasks.cache.time-to-live` | `0ms` | How long endpoint responses may be cached. |
 | `management.endpoint.tasks.roles` | | With `when-authorized`, the roles that see them; any authenticated user if empty. |
+| `management.endpoint.tasks.show-values` | `never` | Who sees payloads, outputs and error messages: `never`, `when-authorized` or `always`. |
 
 A topic or setting under `pgtasks.topics` or `pgtasks.extensions` that no code defines fails
 startup.
