@@ -98,7 +98,7 @@ public record Retry(int maxAttempts, Duration initial, double multiplier, Durati
         }
     }
 
-    /** 10 s, doubling to a 30 min cap, with 20 % jitter; gives up after 7 days (about 340 attempts). */
+    /** 10 s, doubling to a 30 min cap, with 20 % jitter; gives up after 7 days (about 343 attempts). */
     public static Retry standard() {
         return exponential(Duration.ofSeconds(10), Duration.ofMinutes(30));
     }
@@ -237,7 +237,7 @@ public record Retry(int maxAttempts, Duration initial, double multiplier, Durati
         if (jitter > 0) {
             nanos = nanos * (1 - jitter) + nanos * jitter * random.nextDouble();
         }
-        return Duration.ofNanos((long) nanos);
+        return Duration.ofSeconds((long) (nanos / 1e9), (long) (nanos % 1e9));
     }
 
     /** "for 7 days after the first failure (about 343 attempts), from PT10S x2.0 up to PT30M", for the effective settings. */
@@ -251,23 +251,32 @@ public record Retry(int maxAttempts, Duration initial, double multiplier, Durati
         }
         if (budget != null) {
             String time = budget.toSeconds() % 86_400 == 0 ? budget.toDays() + (budget.toDays() == 1 ? " day" : " days") : budget.toString();
-            return "for " + time + " after the first failure (about " + nominalAttempts() + " attempts), " + ramp;
+            int attempts = nominalAttempts();
+            return "for " + time + " after the first failure (about " + attempts + (attempts == 1 ? " attempt), " : " attempts), ") + ramp;
         }
         return maxAttempts + " attempts, " + ramp;
     }
 
+    /** The backoff after the attempt, before jitter, in nanoseconds. */
     private static double nominal(int attempt, Duration initial, double multiplier, Duration max) {
-        double nanos = (double) initial.toNanos() * Math.pow(multiplier, Math.max(0, attempt - 1));
-        return Math.min(nanos, (double) max.toNanos());
+        return Math.min(nanos(initial) * Math.pow(multiplier, Math.max(0, attempt - 1)), nanos(max));
+    }
+
+    /**
+     * A duration in nanoseconds, as a double: {@link Duration#toNanos()} overflows a long past 292
+     * years, and backoffs and budgets go up to a thousand.
+     */
+    private static double nanos(Duration duration) {
+        return duration.getSeconds() * 1e9 + duration.getNano();
     }
 
     /** The attempts whose nominal backoffs, added up, fit in the budget: the first plus each retry. */
     private static int attemptsWithin(Duration budget, Duration initial, double multiplier, Duration max) {
-        double left = budget.toNanos();
+        double left = nanos(budget);
         long attempts = 1;
         while (true) {
             double next = nominal((int) Math.min(attempts, Integer.MAX_VALUE), initial, multiplier, max);
-            if (next >= max.toNanos()) {
+            if (next >= nanos(max)) {
                 // At the cap: every further retry waits as long, so count them at once.
                 attempts += (long) (left / next);
                 return (int) Math.min(attempts, FOREVER - 1);

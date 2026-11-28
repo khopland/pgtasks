@@ -146,7 +146,7 @@ final class DefaultTasks implements Tasks {
         } catch (RuntimeException e) {
             throw e;
         } catch (Exception e) {
-            throw new IllegalStateException(e);
+            throw new TaskStorageException("Could not look up topic " + topic, e);
         }
         transaction.afterCommit(() -> {
             try {

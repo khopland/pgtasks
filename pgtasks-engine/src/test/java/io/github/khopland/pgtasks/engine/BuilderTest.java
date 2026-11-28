@@ -13,6 +13,7 @@ import io.github.khopland.pgtasks.Decision;
 import io.github.khopland.pgtasks.Ordering;
 import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.PayloadCodec;
+import io.github.khopland.pgtasks.SchemaMode;
 import io.github.khopland.pgtasks.TopicRef;
 import io.github.khopland.pgtasks.engine.EffectiveSettings.Source;
 import io.github.khopland.pgtasks.memory.InMemoryTaskStore;
@@ -150,6 +151,14 @@ class BuilderTest {
             .hasMessageContaining("topics.missing.concurrency names an unknown topic")
             .hasMessageContaining("topics.dup.concurency: unknown setting")
             .hasMessageContaining("Unknown override limits.nope.rate");
+    }
+
+    @Test
+    void schema_options_with_an_explicit_store_fail_the_build_rather_than_be_ignored() {
+        assertThatThrownBy(() -> TaskEngine.builder().store(new InMemoryTaskStore()).schemaMode(SchemaMode.VALIDATE).build())
+            .hasMessageContaining("an explicit store ignores them");
+        assertThatThrownBy(() -> TaskEngine.builder().store(new InMemoryTaskStore()).schema("billing_tasks").build())
+            .hasMessageContaining("an explicit store ignores them");
     }
 
     @Test

@@ -79,7 +79,7 @@ public final class CircuitBreaker implements Extension {
             }
         });
 
-    /** The breakers of each engine this is installed in. */
+    /** The breakers of each running engine this is installed in: one instance may outlive many engines, as in tests. */
     private final List<Breakers> installed = new CopyOnWriteArrayList<>();
 
     /** Creates the extension; one instance serves every topic of the engines it is installed in. */
@@ -94,11 +94,14 @@ public final class CircuitBreaker implements Extension {
     @Override
     public void install(ExtensionContext context) {
         Breakers breakers = new Breakers(context);
-        installed.add(breakers);
         context.claimGate(breakers);
         context.batchListener(breakers::record);
-        // A restarted engine starts with every breaker closed, as it would on a new node.
-        context.onStop(breakers::clear);
+        context.onStart(() -> installed.add(breakers));
+        context.onStop(() -> {
+            installed.remove(breakers);
+            // A restarted engine starts with every breaker closed, as it would on a new node.
+            breakers.clear();
+        });
         context.operatorView(breakers.view());
     }
 

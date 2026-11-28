@@ -144,6 +144,15 @@ break the API; the schema only ever moves forward, with migrations the store app
 
 ### Fixed
 
+- A retry policy with a backoff or time budget longer than 292 years failed the build, and with
+  `forever()` every counted failure: its backoffs overflowed. They go up to a thousand years, as
+  the policy allows.
+- `TaskEngineBuilder.schemaMode` and `schema` with an explicit `store(...)` fail the build. The
+  explicit store ignored them without a word; give it its own, as `PostgresTaskStore`'s
+  constructor takes them.
+- One `Recurring` or `CircuitBreaker` instance installed in engine after engine, as in tests, kept
+  every engine it had ever been in: `Recurring.status()` and `runNow` asked the first, even once it
+  had stopped. They follow the engines that run.
 - An extension's leader job runs as soon as its node takes the job's lease, at start or when it
   takes over from a node that stopped. Its first run could come a whole interval after its node
   started, so a job with a long interval, such as a daily one, might never run on nodes that

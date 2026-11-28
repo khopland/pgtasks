@@ -41,6 +41,17 @@ class RetryTest {
     }
 
     @Test
+    void backoffs_and_budgets_of_centuries_are_computed_without_overflow() {
+        Duration centuries = Duration.ofDays(365L * 500);
+        Retry slow = Retry.exponential(Duration.ofDays(365L * 400), centuries);
+        assertThat(slow.backoff(1, NO_JITTER)).isEqualTo(Duration.ofDays(365L * 400));
+        assertThat(slow.backoff(2, NO_JITTER)).as("doubled, then capped").isEqualTo(centuries);
+        assertThat(slow.forever().backoff(10, NO_JITTER)).isEqualTo(centuries);
+        assertThat(slow.describe()).isEqualTo("for 7 days after the first failure (about 1 attempt), from PT3504000H x2.0 up to PT4380000H");
+        assertThat(Retry.standard().giveUpAfter(Duration.ofDays(365L * 900)).nominalAttempts()).isGreaterThan(15_000_000);
+    }
+
+    @Test
     void a_budget_forever_or_a_number_of_attempts() {
         Retry ramp = Retry.exponential(Duration.ofSeconds(10), Duration.ofMinutes(30));
         assertThat(ramp.giveUpAfter(Duration.ofHours(1)).nominalAttempts()).as("2,550 s ramping, then 1,050 s left: no room for another").isEqualTo(9);

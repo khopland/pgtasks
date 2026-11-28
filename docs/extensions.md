@@ -122,8 +122,10 @@ transactions, for what must commit or roll back with the engine's writes.
 A `PushHook` is asked in every push's transaction before its tasks are written: a producer's push,
 a handler's downstream work, and an extension's own. `push.tasks()` are the tasks as given, and
 `push.transaction()` the transaction to write in. Throwing refuses the push: nothing is written,
-and the caller gets the exception. A per-tenant quota counts in the extension's data and refuses
-what goes over:
+and the caller gets the exception. On the in-memory store, which can't join the application's
+transaction, a push made in one is held back until it commits (`PENDING`) and written then, hooks
+and all: a refusal can't fail the push any more, and is logged and thrown after the commit. A
+per-tenant quota counts in the extension's data and refuses what goes over:
 
 ```java
 context.pushHook(push -> {

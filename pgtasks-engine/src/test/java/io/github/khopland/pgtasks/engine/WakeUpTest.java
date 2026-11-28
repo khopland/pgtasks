@@ -43,11 +43,12 @@ class WakeUpTest {
         this.database = database;
         fixture = new EngineFixture(database);
         fixture.createTopics(TOPIC.name(), UPSTREAM.name());
-        fixture.start("consumer", List.of(Topic.of(TOPIC, batch -> batch.decide(task -> {
+        TaskEngine consumer = fixture.start("consumer", List.of(Topic.of(TOPIC, batch -> batch.decide(task -> {
             done.countDown();
             return Decision.success();
         })).with(TopicSettings.defaults().withPollInterval(Duration.ofHours(1)))));
-        Thread.sleep(200); // the consumer's first, empty poll has happened
+        // Its first poll has found nothing, so only a wake-up can find the task before the hour is up.
+        TaskTester.of(consumer).awaitIdle();
     }
 
     @AfterEach

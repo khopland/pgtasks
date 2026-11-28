@@ -2,6 +2,8 @@ package io.github.khopland.pgtasks.engine;
 
 import io.github.khopland.pgtasks.PayloadCodec;
 
+import org.jspecify.annotations.Nullable;
+
 /**
  * Codecs for payload types nobody registered one for, such as JSON for every record: asked
  * last, after a topic's own codec and those given with
@@ -12,5 +14,5 @@ import io.github.khopland.pgtasks.PayloadCodec;
 public interface PayloadCodecs {
 
     /** A codec for payloads of this type, or null if this source has none. */
-    PayloadCodec<?> codecFor(Class<?> type);
+    @Nullable PayloadCodec<?> codecFor(Class<?> type);
 }

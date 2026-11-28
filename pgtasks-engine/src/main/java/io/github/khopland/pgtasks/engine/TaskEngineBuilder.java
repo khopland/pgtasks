@@ -126,6 +126,7 @@ public final class TaskEngineBuilder {
     /**
      * The Postgres schema the tasks live in, {@code pgtasks} by default: a plain lowercase identifier.
      * Applications that share a database each use their own; their notifications stay apart too.
+     * Like {@link #schemaMode}, only for the store made from {@link #dataSource}.
      */
     public TaskEngineBuilder schema(String schema) {
         storeOptions.put("schema", Objects.requireNonNull(schema, "schema"));
@@ -480,6 +481,10 @@ public final class TaskEngineBuilder {
         }
         if (store != null && dataSource != null) {
             problems.add("Give the builder either a DataSource or a store, not both");
+        }
+        if (store != null && !storeOptions.isEmpty()) {
+            problems.add("schemaMode(...) and schema(...) set up the store the builder makes from a DataSource, and an explicit store "
+                + "ignores them: give the store its own, such as new PostgresTaskStore(dataSource, mode, schema)");
         }
         if (globals.size() > 1) {
             problems.add("At most one TaskGlobals per engine, found " + globals.stream().map(Named::name).toList());
