@@ -102,6 +102,8 @@ break the API; the schema only ever moves forward, with migrations the store app
   constructor that took a store is gone: engines on one store share the counters.
 - The store's own transactions that write extension data are bound like its other locking
   transactions: a node that goes silent in one is cut off after `STUCK_TRANSACTION_TIMEOUT`.
+- `ClusterRateLimit` logs through SLF4J like the rest of pgtasks, so its warning about a counter
+  that failed reaches the application's logging without a bridge for `java.util.logging`.
 
 - An extension's `onStart` actions run before its engine's channel reloads, jobs and topics do, so
   nothing is claimed before it is ready, and one that fails the start leaves no node behind. A
