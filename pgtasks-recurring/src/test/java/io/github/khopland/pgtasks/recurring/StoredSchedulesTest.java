@@ -116,6 +116,11 @@ class StoredSchedulesTest {
         Instant now = fixture.now();
         fixture.declare(new StoredSchedules.Declaration(NIGHTLY, "0 2 * * *", "UTC", now.plus(Duration.ofDays(1))),
             new StoredSchedules.Declaration(HOURLY, "0 * * * *", "UTC", now.plus(Duration.ofHours(1))));
+        Instant staleSeenAt = fixture.list().stream()
+            .filter(row -> row.key().equals(NIGHTLY))
+            .map(StoredSchedules.Row::seenAt)
+            .findFirst()
+            .orElseThrow();
         if (store.clock() instanceof ManualClock clock) {
             clock.advance(Duration.ofDays(31));
         } else {
@@ -125,7 +130,13 @@ class StoredSchedulesTest {
             fixture.schedules().seen(transaction, List.of(HOURLY));
             return null;
         });
-        Instant before = fixture.now().minus(Duration.ofMillis(1));
+        Instant refreshedSeenAt = fixture.list().stream()
+            .filter(row -> row.key().equals(HOURLY))
+            .map(StoredSchedules.Row::seenAt)
+            .findFirst()
+            .orElseThrow();
+        assertThat(refreshedSeenAt).isAfter(staleSeenAt);
+        Instant before = staleSeenAt.plusNanos(Duration.between(staleSeenAt, refreshedSeenAt).toNanos() / 2);
         Integer forgotten = fixture.context().transact("Forgetting", transaction -> fixture.schedules().forget(transaction, before));
 
         assertThat(forgotten).isEqualTo(1);
