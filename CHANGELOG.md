@@ -145,6 +145,13 @@ break the API; the schema only ever moves forward, with migrations the store app
   your own must implement them, and pass the `OperatorTck`, `TopicTck` and `ExtensionDataTck` cases
   for them.
 
+### Fixed
+
+- An extension's leader job runs as soon as its node takes the job's lease, at start or when it
+  takes over from a node that stopped. Its first run could come a whole interval after its node
+  started, so a job with a long interval, such as a daily one, might never run on nodes that
+  restart more often than that.
+
 ## [0.1.0] - 2026-11-27
 
 The first release: a rewrite of [Skatteetaten's task library](https://github.com/Skatteetaten/skatteprosessen-task)

@@ -175,16 +175,21 @@ final class Housekeeper {
         ScheduledExecutorService beats = executor("pgtasks-heartbeat-");
         ScheduledExecutorService jobs = executor("pgtasks-housekeeping-");
         ScheduledExecutorService slow = executor("pgtasks-retention-");
-        schedule(beats, HousekeepingJob.everyNode("heartbeat", settings.heartbeat(), this::heartbeat), () -> true, false);
-        // Its own thread, which never waits for the store: it must act exactly when the heartbeat can't.
-        schedule(executor("pgtasks-fence-"), HousekeepingJob.everyNode("fence", fence.checkInterval(), this::watch), () -> true, false);
-        for (HousekeepingJob job : coreJobs()) {
-            schedule(job.name().equals(RETENTION) ? slow : jobs, job, () -> job.scope() == HousekeepingJob.Scope.EVERY_NODE || leading(), true);
-        }
+        // Before the heartbeat, which takes their leases. A leader job first runs when this node
+        // takes its lease (renewJobLeases): at start it can't hold it yet, and the next run would be
+        // an interval later, which a node restarting more often than that would never reach.
         for (ExtensionJob each : extensionJobs) {
             HousekeepingJob job = each.job();
             ScheduledExecutorService executor = executor("pgtasks-job-" + job.name() + "-");
-            soon.put(job.name(), new Soon(executor, schedule(executor, job, () -> runsHere(job.name()), true)));
+            Duration first = each.leader() ? job.interval() : Duration.ZERO;
+            soon.put(job.name(), new Soon(executor, schedule(executor, job, first, () -> runsHere(job.name()), true)));
+        }
+        schedule(beats, HousekeepingJob.everyNode("heartbeat", settings.heartbeat(), this::heartbeat), Duration.ZERO, () -> true, false);
+        // Its own thread, which never waits for the store: it must act exactly when the heartbeat can't.
+        schedule(executor("pgtasks-fence-"), HousekeepingJob.everyNode("fence", fence.checkInterval(), this::watch), Duration.ZERO, () -> true, false);
+        for (HousekeepingJob job : coreJobs()) {
+            schedule(job.name().equals(RETENTION) ? slow : jobs, job, Duration.ZERO,
+                () -> job.scope() == HousekeepingJob.Scope.EVERY_NODE || leading(), true);
         }
     }
 
@@ -255,11 +260,12 @@ final class Housekeeper {
     }
 
     /**
+     * @param first    how long after now the first run is
      * @param runsHere whether the job runs on this node now, asked before each run
      * @param track    whether its runs show in {@link #jobs()}
      */
     @SuppressWarnings("FutureReturnValueIgnored") // the job logs its own failures; stop() shuts the executor down
-    private Runnable schedule(ScheduledExecutorService executor, HousekeepingJob job, BooleanSupplier runsHere, boolean track) {
+    private Runnable schedule(ScheduledExecutorService executor, HousekeepingJob job, Duration first, BooleanSupplier runsHere, boolean track) {
         String name = job.name();
         Duration interval = job.interval();
         if (track) {
@@ -285,7 +291,7 @@ final class Housekeeper {
                 ran(name, failure);
             }
         };
-        executor.scheduleWithFixedDelay(run, 0, interval.toNanos(), TimeUnit.NANOSECONDS);
+        executor.scheduleWithFixedDelay(run, first.toNanos(), interval.toNanos(), TimeUnit.NANOSECONDS);
         return run;
     }
 
@@ -425,8 +431,9 @@ final class Housekeeper {
     }
 
     /**
-     * Takes or renews the lease of each extension leader job, in one transaction. One that can't
-     * be renewed runs out with its term, and the job stops running here when it does.
+     * Takes or renews the lease of each extension leader job, in one transaction. A job whose
+     * lease this node takes runs at once. One that can't be renewed runs out with its term, and the
+     * job stops running here when it does.
      */
     private void renewJobLeases(int leader, Duration term) {
         List<ExtensionJob> leaders = extensionJobs.stream().filter(ExtensionJob::leader).toList();
@@ -461,6 +468,9 @@ final class Housekeeper {
             }
             if (now != was) {
                 LOGGER.info(now ? "This node now runs the {} job" : "Another node now runs the {} job", name);
+            }
+            if (now && !was) {
+                runSoon(name);
             }
         });
     }

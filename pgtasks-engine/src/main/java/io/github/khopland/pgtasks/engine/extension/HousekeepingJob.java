@@ -8,8 +8,11 @@ import java.util.Objects;
  * The engine's own housekeeping (expiry, promotion, retention, count snapshots, the orphan sweep)
  * is made of these too. An extension adds its own with {@link ExtensionContext#job}.
  *
- * <p>A leader job runs on the node that holds its lease, a lease of its own named after its
- * extension and itself ({@code <extension>/<job>}, such as {@code Pause/pause cleanup}), which
+ * <p>An every-node job runs when the engine starts, then after each interval. A leader job runs on
+ * the node that holds its lease: as soon as that node takes the lease, at start or when it takes
+ * over from a node that stopped, then after each interval while it holds it. The lease is one of
+ * the job's own, named after its extension and itself ({@code <extension>/<job>}, such as
+ * {@code Audit/cleanup}), which
  * only the nodes that have the job ask for: one application's extension runs its leader jobs even
  * when another application, without that extension, shares the schema and runs the engine's
  * housekeeping, and two extensions' jobs of one name don't share a lease. The nodes' leases show
