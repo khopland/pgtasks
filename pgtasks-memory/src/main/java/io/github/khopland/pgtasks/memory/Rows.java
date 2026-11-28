@@ -24,11 +24,18 @@ final class Rows {
         }
     }
 
-    /** @param retention per outcome, or null if no node set it */
-    record Topic(int id, String name, Instant createdAt, @Nullable Map<Outcome, Period> retention) {
+    /**
+     * @param retention per outcome, or null if no node set it
+     * @param pausedAt  when it was paused, or null while it isn't
+     */
+    record Topic(int id, String name, Instant createdAt, @Nullable Map<Outcome, Period> retention, @Nullable Instant pausedAt) {
 
         Topic withRetention(Map<Outcome, Period> retention) {
-            return new Topic(id, name, createdAt, Map.copyOf(retention));
+            return new Topic(id, name, createdAt, Map.copyOf(retention), pausedAt);
+        }
+
+        Topic withPausedAt(@Nullable Instant pausedAt) {
+            return new Topic(id, name, createdAt, retention, pausedAt);
         }
     }
 

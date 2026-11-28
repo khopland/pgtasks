@@ -107,18 +107,32 @@ file's checksum changed, and Flyway and Liquibase do the same. Add the next file
 5. `SchemaUpgradeTest` upgrades from every released schema: it applies that release's files, loads
    the rows its code left with tasks in every state (ready, scheduled, retrying, suspended, a dead
    letter, a claim held by a node that died, finished and superseded ones), applies the current
-   files, and runs them with the current store. A release adds its snapshot (RELEASING.md); the
-   cluster rate limit's table has the same in `RateLimitSchemaUpgradeTest`.
+   files, and runs them with the current store. A release adds its snapshot (RELEASING.md), and an
+   extension with tables of its own has the same with `ExtensionSchemaReleases`.
+
+### Extension data
+
+Most extensions keep their state in the engine's own `extension_data` table (schema version 3):
+one row per extension and key, written through `ExtensionContext.data()`, so they bring no table
+or migration of their own. `SELECT extension, key, value, version, updated_at FROM
+pgtasks.extension_data` shows what each extension keeps, such as the cluster rate limit's counters
+(`extension = 'ClusterRateLimit'`, one row per topic); the rows are the extension's, so change them
+through the extension rather than by hand. A write holds its row's lock until its transaction ends,
+so the store's own transactions that write extension data are bound like its other locking ones: a
+node that goes silent in one is cut off after a minute.
 
 ### Tables an extension owns
 
-An extension can keep tables beside the engine's without changing these files. `ExtensionSchema`
+An extension that needs real SQL, such as queries its data can't answer by key or prefix, can keep
+tables beside the engine's without changing these files; none of the shipped ones does. `ExtensionSchema`
 points at versioned and repeatable SQL files in the extension's own jar and gives the extension a
 name; the built-in runner applies them under a lock on `<schema>.<name>_schema_history`, a different
-lock and a different history table from the engine's and from every other extension's. That is
-where the cluster rate limit's `rate_limit_window` lives: in
-`io/github/khopland/pgtasks/ratelimit/postgres/db/V001__rate_limit_window.sql` in
-`pgtasks-rate-limit-postgres`, applied with the schema mode of its store.
+lock and a different history table from the engine's and from every other extension's, with the
+schema mode of its store.
+
+A database that ran the 0.1.0 cluster rate limit still has its `rate_limit_window` and
+`rate_limit_schema_history` tables. Nothing reads them since 0.2.0, which counts in
+`extension_data`; drop them once every node runs 0.2.0.
 
 The extension's files use the same `${pgtasks_schema}` placeholder and the same freeze rules as the
 engine's. With `migrate`, the module's runner applies them for you. With `validate`, point Flyway
@@ -157,7 +171,7 @@ of the leading column instead. The store's statements don't rely on that.
 Expose it like any endpoint: `management.endpoints.web.exposure.include=health,tasks`.
 
 ```
-GET    /actuator/tasks                                   topics by module, this node and every node
+GET    /actuator/tasks                                   topics by module, this node and every node, and the extensions' views
 GET    /actuator/tasks/topics/{topic}                    status, counts, settings and where each came from
 GET    /actuator/tasks/topics/{topic}/dead-letters?after=&limit=
 GET    /actuator/tasks/topics/{topic}/tasks?after=&limit=&identifier=&reference=&state=scheduled,retrying&header=tenant=north&createdFrom=&createdUntil=
@@ -165,10 +179,23 @@ POST   /actuator/tasks/topics/{topic}/revive | discard   {"ids": "1,2"}, or {"er
 POST   /actuator/tasks/topics/{topic}/release            suspended tasks: {"ids": "1,2"}, or {"identifier": "order-7"}, or {"all": "true"}
 POST   /actuator/tasks/topics/{topic}/run-now            delayed and retrying tasks: {"ids": "1,2"}, or {"identifier": "order-7"}, or {"all": "true"}
 POST   /actuator/tasks/topics/{topic}/cancel             unfinished tasks but active ones: {"ids": "1,2"}, or {"identifier": "order-7"}, or {"all": "true"}
+POST   /actuator/tasks/topics/{topic}/pause | resume     no node claims from it until it is resumed: {}
 POST   /actuator/tasks/topics/{topic}/purge              {"outcome": "succeeded", "before": "2026-01-01T00:00:00Z"}
 DELETE /actuator/tasks/topics/{topic}                    a topic no longer used, with its history
 GET    /actuator/tasks/tasks/{id}                        a task
+GET    /actuator/tasks/extensions/{view}                 an extension's view with its rows, and the actions it offers
+POST   /actuator/tasks/extensions/{view}/{action}        an extension's action: {"key": "..."} on a row, or {"topic": "orders"}
 ```
+
+Extensions show what they know through views ([Operator views](extensions.md#operator-views)).
+The overview lists the views without their rows, which `extensions/{view}` serves, and each topic
+says what each view says about it, with the actions it offers there, such as
+`"extensions": {"breaker": {"status": "breaker open", "actions": [{"name": "close", "label": "Close", "confirm": null}]}}`.
+An action runs only on a row or topic that offers it (404 otherwise, 409 with the message when it
+fails). A view that fails shows its `"error"` in its place (on a topic, under `extensionErrors`;
+its rows answer 500) and the rest of the response as usual, and is logged once until it works
+again. The overview also lists the extensions' engine-wide settings and where each came from,
+and this node's topics that an extension's claim gate holds back, with the reason the gate gave.
 
 Every `POST` needs `Content-Type: application/json` and a JSON object body, `{}` at least.
 Without one, Actuator answers 415; with Spring Security rules that deny everything else, the
@@ -182,8 +209,10 @@ can still tell failures apart and revive them by type. Everything here is also l
 
 The `tasks` health indicator is UP while the engine runs and its heartbeat is on time. It is
 DOWN if the heartbeat is late or the database can't be reached, and OUT_OF_SERVICE before start
-and after stop. Its details show leadership, notifications, and claims stuck past their deadline,
-without changing the status.
+and after stop. Its details show leadership, notifications, claims stuck past their deadline,
+topics an extension's claim gate holds back (`held`: an open circuit breaker at once,
+with its `reason`; a rate limit once the topic has gone a poll interval without a claim) and jobs
+whose last run failed (`failingJobs`), without changing the status.
 
 A claim is stuck when its handler ignored cancellation after the batch deadline: Java can't stop
 the thread, so its tasks stay active, and their concurrency taken, until it ends, rather than
@@ -213,7 +242,7 @@ Then open `http://<host>/pgtasks/`. It shows:
   task, failing tasks and dead letters, and whether this node runs it.
   Every registered node with its heartbeat (marked late after the lease term) and what it leads.
 - **Topic**: counts, a paged list of dead letters to revive or discard by id (or all of them), the topic's effective settings
-  and where each came from, purge and delete.
+  and where each came from, pause or resume, purge and delete.
 - **Unfinished tasks** (on the topic page): search by identifier, reference, state, a header and
   when they were pushed. A search runs when you ask and on a page change or after a change, not on every refresh, since
   one without an identifier or reference reads the topic's backlog. A task in the results that
@@ -306,6 +335,7 @@ With Micrometer (Spring Boot Actuator sets it up), the engine records:
 | `pgtasks.queue.oldest.failing{topic}` | `pgtasks_queue_oldest_failing_seconds` | Since when the longest-failing task has failed |
 | `pgtasks.queue.snapshot.age{topic}` | `pgtasks_queue_snapshot_age_seconds` | Seconds since the counts were taken |
 | `pgtasks.queue.topics` | `pgtasks_queue_topics` | Topics in the last snapshot |
+| `pgtasks.claims.held{topic}` | `pgtasks_claims_held_seconds` | Seconds an extension's claim gate has held the topic back on this node without a break, 0 while it claims or a rate limit only spaces its claims out |
 
 Prometheus names add the base unit and, for counters, `_total`, as Micrometer's Prometheus
 registry writes them. Write alerts against those.
@@ -421,6 +451,27 @@ admin.runNow("payments", TaskQuery.ALL.inStates(QueueState.RETRYING));   // the 
 - A run now commits on its own, in batches of 1,000, like the other bulk actions. It doesn't join
   a transaction the caller has open.
 - Nothing runs every waiting task of a topic now without `"all": "true"` (`TaskQuery.ALL` in code).
+
+## Pausing a topic
+
+A topic whose downstream system is down for maintenance, or whose tasks shouldn't run for now,
+can be paused: `admin().pause(topic)`, the endpoint's `pause` action, or Pause on the topic's page
+in the dashboard. From the commit on, no node claims from it; pushes still go in and wait, and
+batches already running finish. It stays paused across restarts and deploys, until
+`admin().resume(topic)` (or `resume`, or Resume) lets every node claim from it again at once,
+the tasks pushed meanwhile first, in their usual order.
+
+```java
+admin.pause("invoices");    // false if it was paused already
+admin.resume("invoices");   // false if it wasn't paused
+```
+
+The pause is a column of the topic's row (`pgtasks.topic.paused_at`, schema version 4) that every
+claim checks, so nothing needs to reach the other nodes for it to hold. `admin().topics()` and the
+endpoint show `pausedAt`, and the dashboard marks the topic "paused". Nodes of a version before the
+pause don't know the column and go on claiming from a paused topic: pause topics once every node
+runs a version that has it. `TaskTester.drain` returns at once for a paused topic, its tasks still
+ready.
 
 ## Cancelling tasks
 

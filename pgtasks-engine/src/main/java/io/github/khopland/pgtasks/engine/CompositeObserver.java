@@ -1,5 +1,6 @@
 package io.github.khopland.pgtasks.engine;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -8,6 +9,8 @@ import java.util.Map;
 import io.github.khopland.pgtasks.Pushed;
 import io.github.khopland.pgtasks.Task;
 import io.github.khopland.pgtasks.TopicRef;
+
+import org.jspecify.annotations.Nullable;
 
 /**
  * Several observers seen as one, each wrapped so one that throws doesn't keep the others from
@@ -42,6 +45,11 @@ final class CompositeObserver implements TaskObserver {
     @Override
     public void pushed(TopicRef<?> topic, List<Pushed> results) {
         observers.forEach(observer -> observer.pushed(topic, results));
+    }
+
+    @Override
+    public void held(TopicRef<?> topic, String gate, @Nullable String reason, Duration delay) {
+        observers.forEach(observer -> observer.held(topic, gate, reason, delay));
     }
 
     @Override

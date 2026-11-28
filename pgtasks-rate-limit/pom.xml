@@ -10,7 +10,7 @@
 
   <artifactId>pgtasks-rate-limit</artifactId>
   <name>pgtasks rate limit</name>
-  <description>Rate limits for pgtasks, built on the engine's extension hooks: a per-node token bucket and a cluster-wide sliding window per topic, with typed topic settings.</description>
+  <description>Rate limits for pgtasks, built on the engine's extension hooks: a per-node token bucket and a cluster-wide sliding window per topic kept in the extension data, with typed topic settings.</description>
 
   <properties>
     <module.name>io.github.khopland.pgtasks.ratelimit</module.name>
@@ -25,6 +25,22 @@
     <dependency>
       <groupId>io.github.khopland.pgtasks</groupId>
       <artifactId>pgtasks-memory</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <!-- @EveryStore: the cluster rate limit's tests run in memory and on an embedded Postgres. -->
+    <dependency>
+      <groupId>io.github.khopland.pgtasks</groupId>
+      <artifactId>pgtasks-junit</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.github.khopland.pgtasks</groupId>
+      <artifactId>pgtasks-postgres</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.github.khopland.pgtasks</groupId>
+      <artifactId>pgtasks-test</artifactId>
       <scope>test</scope>
     </dependency>
     <dependency>

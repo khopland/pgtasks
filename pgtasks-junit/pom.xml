@@ -35,6 +35,12 @@
       <artifactId>pgtasks-test</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- For EveryStore's Postgres runs in this module's own tests; users add it to theirs. -->
+    <dependency>
+      <groupId>io.github.khopland.pgtasks</groupId>
+      <artifactId>pgtasks-postgres</artifactId>
+      <scope>test</scope>
+    </dependency>
     <dependency>
       <groupId>org.junit.jupiter</groupId>
       <artifactId>junit-jupiter</artifactId>

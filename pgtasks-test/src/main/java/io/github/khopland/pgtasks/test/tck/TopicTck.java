@@ -12,6 +12,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 /** TCK: the registered topics, and deleting one. */
 public abstract class TopicTck extends StoreTck {
 
+    private static boolean pause(StoreFixture fixture, int topic) throws SQLException {
+        Boolean changed = fixture.inTransaction(transaction -> fixture.store().pauseTopic(transaction, topic));
+        return changed;
+    }
+
+    private static boolean resume(StoreFixture fixture, int topic) throws SQLException {
+        Boolean changed = fixture.inTransaction(transaction -> fixture.store().resumeTopic(transaction, topic));
+        return changed;
+    }
+
     private static List<TaskStore.TopicInfo> topics(StoreFixture fixture, String... names) throws SQLException {
         // Only the test's own topics: a store's test may keep others in the background.
         List<String> wanted = List.of(names);
@@ -26,8 +36,31 @@ public abstract class TopicTck extends StoreTck {
         int first = fixture.topic("first"), second = fixture.topic("second");
 
         assertThat(topics(fixture, "first", "second")).containsExactly(
-            new TaskStore.TopicInfo(first, "first"),
-            new TaskStore.TopicInfo(second, "second"));
+            new TaskStore.TopicInfo(first, "first", null),
+            new TaskStore.TopicInfo(second, "second", null));
+    }
+
+    @Test
+    void a_paused_topic_takes_pushes_and_claims_nothing_until_it_is_resumed() throws SQLException {
+        StoreFixture fixture = fixture();
+        int topic = fixture.topic("paused"), other = fixture.topic("running");
+        int node = fixture.node("node");
+        fixture.push(topic, "before");
+
+        assertThat(pause(fixture, topic)).isTrue();
+        assertThat(pause(fixture, topic)).as("paused already").isFalse();
+        fixture.push(topic, "while paused");
+        fixture.push(other, "elsewhere");
+        assertThat(fixture.claim(topic, node)).isEmpty();
+        assertThat(fixture.claim(other, node)).as("only that topic").hasSize(1);
+        assertThat(topics(fixture, "paused", "running")).satisfiesExactly(
+            paused -> assertThat(paused.pausedAt()).isNotNull(),
+            running -> assertThat(running.paused()).isFalse());
+
+        assertThat(resume(fixture, topic)).isTrue();
+        assertThat(resume(fixture, topic)).as("running already").isFalse();
+        assertThat(fixture.claim(topic, node)).as("everything pushed meanwhile").hasSize(2);
+        assertThat(topics(fixture, "paused")).singleElement().satisfies(resumed -> assertThat(resumed.pausedAt()).isNull());
     }
 
     @Test

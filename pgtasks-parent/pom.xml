@@ -137,11 +137,6 @@
       </dependency>
       <dependency>
         <groupId>io.github.khopland.pgtasks</groupId>
-        <artifactId>pgtasks-rate-limit-postgres</artifactId>
-        <version>${project.version}</version>
-      </dependency>
-      <dependency>
-        <groupId>io.github.khopland.pgtasks</groupId>
         <artifactId>pgtasks-micrometer</artifactId>
         <version>${project.version}</version>
       </dependency>
@@ -407,9 +402,61 @@
               <exclude>io.github.khopland.pgtasks.spi.TaskStore#cancel(io.github.khopland.pgtasks.spi.StoreTransaction,int,io.github.khopland.pgtasks.admin.TaskQuery,int)</exclude>
               <!-- 0.2.0: stores make delayed and retrying tasks ready for admin().runNow(...). -->
               <exclude>io.github.khopland.pgtasks.spi.TaskStore#runNow(io.github.khopland.pgtasks.spi.StoreTransaction,int,io.github.khopland.pgtasks.admin.TaskQuery,int)</exclude>
+              <!-- 0.2.0: state extensions keep in memory per store, and in the store's extension data. -->
+              <exclude>io.github.khopland.pgtasks.spi.TaskStore#shared(java.lang.Class,java.util.function.Supplier)</exclude>
+              <exclude>io.github.khopland.pgtasks.spi.TaskStore#extensionEntry(io.github.khopland.pgtasks.spi.StoreTransaction,java.lang.String,java.lang.String)</exclude>
+              <exclude>io.github.khopland.pgtasks.spi.TaskStore#extensionEntries(io.github.khopland.pgtasks.spi.StoreTransaction,java.lang.String,java.lang.String,java.lang.String,int)</exclude>
+              <exclude>io.github.khopland.pgtasks.spi.TaskStore#putExtensionEntry(io.github.khopland.pgtasks.spi.StoreTransaction,java.lang.String,java.lang.String,java.lang.String,java.lang.Long)</exclude>
+              <exclude>io.github.khopland.pgtasks.spi.TaskStore#deleteExtensionEntry(io.github.khopland.pgtasks.spi.StoreTransaction,java.lang.String,java.lang.String,java.lang.Long)</exclude>
+              <!-- 0.2.0: pausing a topic, in the store and the topics' status. -->
+              <exclude>io.github.khopland.pgtasks.spi.TaskStore#pauseTopic(io.github.khopland.pgtasks.spi.StoreTransaction,int)</exclude>
+              <exclude>io.github.khopland.pgtasks.spi.TaskStore#resumeTopic(io.github.khopland.pgtasks.spi.StoreTransaction,int)</exclude>
+              <exclude>io.github.khopland.pgtasks.spi.TaskStore$TopicInfo</exclude>
+              <exclude>io.github.khopland.pgtasks.admin.TopicStatus</exclude>
+              <!--
+                0.2.0: the extension API grows what extensions need. Methods added to ExtensionContext
+                need no exclude (japicmp-engine-implemented.groovy); these change or remove one.
+              -->
+              <exclude>io.github.khopland.pgtasks.engine.extension.ExtensionContext#leading()</exclude>
+              <exclude>io.github.khopland.pgtasks.engine.extension.ExtensionContext#job(io.github.khopland.pgtasks.engine.extension.HousekeepingJob)</exclude>
+              <exclude>io.github.khopland.pgtasks.engine.extension.ExtensionContext#channel(java.lang.String,java.lang.Runnable)</exclude>
+              <exclude>io.github.khopland.pgtasks.engine.extension.ExtensionContext#onStart(java.lang.Runnable)</exclude>
+              <exclude>io.github.khopland.pgtasks.engine.extension.ExtensionContext#onStop(java.lang.Runnable)</exclude>
+              <!-- 0.2.0: a gate implements permit(topic, wanted) and is told the claimed task ids. -->
+              <exclude>io.github.khopland.pgtasks.engine.extension.ClaimGate#permit(io.github.khopland.pgtasks.TopicRef)</exclude>
+              <exclude>io.github.khopland.pgtasks.engine.extension.ClaimGate#permit(io.github.khopland.pgtasks.TopicRef,int)</exclude>
+              <exclude>io.github.khopland.pgtasks.engine.extension.ClaimGate#claimed(io.github.khopland.pgtasks.TopicRef,int)</exclude>
+              <!--
+                0.2.0: records that grow became final classes, so they can grow without breaking
+                again: the same accessors, made with factories, a public constructor kept where
+                there was one.
+              -->
+              <exclude>io.github.khopland.pgtasks.engine.extension.ClaimGate$Permit</exclude>
+              <exclude>io.github.khopland.pgtasks.engine.extension.BatchListener$Completed</exclude>
+              <exclude>io.github.khopland.pgtasks.engine.extension.SettingKey</exclude>
+              <exclude>io.github.khopland.pgtasks.engine.EngineHealth</exclude>
+              <!-- 0.2.0: the cluster rate limit counts in its extension data, with no store of its own. -->
+              <exclude>io.github.khopland.pgtasks.ratelimit.SlidingWindowStore</exclude>
+              <exclude>io.github.khopland.pgtasks.ratelimit.SlidingWindowStore$Update</exclude>
+              <exclude>io.github.khopland.pgtasks.ratelimit.SlidingCounter</exclude>
+              <exclude>io.github.khopland.pgtasks.ratelimit.SlidingCounter$Admission</exclude>
+              <exclude>io.github.khopland.pgtasks.ratelimit.ClusterRateLimit#ClusterRateLimit(io.github.khopland.pgtasks.ratelimit.SlidingWindowStore)</exclude>
+              <!-- 0.2.0: pgtasks.extensions.* and the endpoint's extension actions. -->
+              <exclude>io.github.khopland.pgtasks.spring.TaskProperties#TaskProperties(boolean,io.github.khopland.pgtasks.spring.TaskProperties$Store,io.github.khopland.pgtasks.SchemaMode,java.lang.String,java.lang.String,java.time.Duration,java.time.Duration,boolean,java.time.Duration,java.util.Map,boolean,java.lang.String,java.util.List)</exclude>
+              <exclude>io.github.khopland.pgtasks.spring.TaskEndpoint#act(java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String)</exclude>
             </excludes>
+            <!-- Methods added to interfaces only the engine implements aren't breaks; see the script. -->
+            <postAnalysisScript>${maven.multiModuleProjectDirectory}/pgtasks-parent/japicmp-engine-implemented.groovy</postAnalysisScript>
           </parameter>
         </configuration>
+        <dependencies>
+          <!-- Runs the post-analysis script. -->
+          <dependency>
+            <groupId>org.apache.groovy</groupId>
+            <artifactId>groovy-jsr223</artifactId>
+            <version>5.0.8</version>
+          </dependency>
+        </dependencies>
         <executions>
           <execution>
             <id>api-compatibility</id>

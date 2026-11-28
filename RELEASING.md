@@ -68,7 +68,8 @@ the next snapshot; the release workflow takes the version from the tag the draft
    - snapshots the schemas the release shipped into each module's
      `src/test/resources/.../released/0.2.0/`, with the rows the release leaves in every state.
      `SchemaFreezeTest` then keeps those versioned files from changing, and `SchemaUpgradeTest` and
-     `RateLimitSchemaUpgradeTest` upgrade from them;
+     the upgrade test of any extension with tables of its own upgrade from them. Every test class
+     named `*SchemaSnapshot` takes one, so a new extension needs no change here;
    - moves `main` to the next minor snapshot, unless `main` is already past the release. It points
      the README's BOM snippet and the quickstart at the release;
    - sets `pgtasks.api.baseline` to the release and empties the japicmp plugin's `<excludes>`, so
@@ -99,7 +100,9 @@ Once a release is the baseline, `mvn verify` runs japicmp on every published jar
 binary or source incompatible change to a public or protected class or member, with a report in
 each module's `target/japicmp/`. Before 1.0 a minor release may still break the API, but only on
 purpose: add the changed class or member to the plugin's `<excludes>` in `pgtasks-parent/pom.xml`
-(the build failure names it) and say what changed under `[Unreleased]` in `CHANGELOG.md`. To try
+(the build failure names it) and say what changed under `[Unreleased]` in `CHANGELOG.md`. A method
+added to an interface only the engine implements, such as `ExtensionContext`, isn't a break and
+needs no exclude: `pgtasks-parent/japicmp-engine-implemented.groovy` lists those interfaces. To try
 it against a version in your local repository:
 
 ```sh

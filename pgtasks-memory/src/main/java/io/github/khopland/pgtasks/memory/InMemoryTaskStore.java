@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.time.InstantSource;
 import java.time.Period;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.EnumSet;
@@ -15,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableMap;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
@@ -22,6 +24,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -38,6 +41,7 @@ import io.github.khopland.pgtasks.admin.TaskQuery;
 import io.github.khopland.pgtasks.admin.TaskView;
 import io.github.khopland.pgtasks.admin.TopicSnapshot;
 import io.github.khopland.pgtasks.memory.Rows.State;
+import io.github.khopland.pgtasks.spi.ExtensionEntry;
 import io.github.khopland.pgtasks.spi.Notifier;
 import io.github.khopland.pgtasks.spi.StaleClaimException;
 import io.github.khopland.pgtasks.spi.StoreTransaction;
@@ -83,6 +87,10 @@ public final class InMemoryTaskStore implements TaskStore {
     private final TreeMap<Long, Rows.Queued> queue = new TreeMap<>();
     private final Map<Integer, TopicSnapshot> snapshots = new HashMap<>();
     private final Map<String, Held> leases = new HashMap<>();
+    /** What extensions keep next to the tasks, by type; see {@link #shared}. */
+    private final Map<Class<?>, Object> shared = new ConcurrentHashMap<>();
+    /** Extensions' entries, by extension and key in code point order, as Postgres's "C" collation orders them. */
+    private final TreeMap<DataKey, ExtensionEntry> extensionData = new TreeMap<>();
     private int nextTopic = 1, nextNode = 1;
     private long nextTask = 1;
 
@@ -188,7 +196,7 @@ public final class InMemoryTaskStore implements TaskStore {
             return existing.getAsInt();
         }
         int id = nextTopic++;
-        memory.put(topics, id, new Rows.Topic(id, name, now(), null));
+        memory.put(topics, id, new Rows.Topic(id, name, now(), null, null));
         memory.send(Notifier.TOPIC, name);
         return id;
     }
@@ -196,7 +204,30 @@ public final class InMemoryTaskStore implements TaskStore {
     @Override
     public List<TopicInfo> topics(StoreTransaction transaction) {
         memory(transaction);
-        return topics.values().stream().map(topic -> new TopicInfo(topic.id(), topic.name())).toList();
+        return topics.values().stream().map(topic -> new TopicInfo(topic.id(), topic.name(), topic.pausedAt())).toList();
+    }
+
+    @Override
+    public boolean pauseTopic(StoreTransaction transaction, int topicId) {
+        MemoryTransaction memory = memory(transaction);
+        Rows.Topic topic = topics.get(topicId);
+        if (topic == null || topic.pausedAt() != null) {
+            return false;
+        }
+        memory.put(topics, topicId, topic.withPausedAt(now()));
+        return true;
+    }
+
+    @Override
+    public boolean resumeTopic(StoreTransaction transaction, int topicId) {
+        MemoryTransaction memory = memory(transaction);
+        Rows.Topic topic = topics.get(topicId);
+        if (topic == null || topic.pausedAt() == null) {
+            return false;
+        }
+        memory.put(topics, topicId, topic.withPausedAt(null));
+        memory.ready(topicId);
+        return true;
     }
 
     @Override
@@ -276,6 +307,10 @@ public final class InMemoryTaskStore implements TaskStore {
     @Override
     public Claim claim(StoreTransaction transaction, ClaimRequest request) {
         MemoryTransaction memory = memory(transaction);
+        Rows.Topic topic = topics.get(request.topicId());
+        if (topic != null && topic.pausedAt() != null) {
+            return Claim.EMPTY;
+        }
         Instant now = now();
         Set<State> blocking = blocking(request.ordering());
         List<Rows.Queued> picked = queue.values().stream()
@@ -445,6 +480,73 @@ public final class InMemoryTaskStore implements TaskStore {
 
     /** A lease: who holds it and until when, in store time. */
     private record Held(int nodeId, Instant until) {
+    }
+
+    private record DataKey(String extension, String key) implements Comparable<DataKey> {
+
+        @Override
+        public int compareTo(DataKey other) {
+            int byExtension = byCodePoint(extension, other.extension);
+            return byExtension != 0 ? byExtension : byCodePoint(key, other.key);
+        }
+    }
+
+    static int byCodePoint(String first, String second) {
+        return Arrays.compare(first.codePoints().toArray(), second.codePoints().toArray());
+    }
+
+    @Override
+    public Optional<ExtensionEntry> extensionEntry(StoreTransaction transaction, String extension, String key) {
+        memory(transaction);
+        return Optional.ofNullable(extensionData.get(new DataKey(extension, key)));
+    }
+
+    @Override
+    public List<ExtensionEntry> extensionEntries(StoreTransaction transaction, String extension, String prefix, @Nullable String after, int limit) {
+        memory(transaction);
+        // The keys that start with the prefix are one run, beginning at the prefix itself.
+        NavigableMap<DataKey, ExtensionEntry> from = after != null && byCodePoint(after, prefix) >= 0
+            ? extensionData.tailMap(new DataKey(extension, after), false)
+            : extensionData.tailMap(new DataKey(extension, prefix), true);
+        List<ExtensionEntry> entries = new ArrayList<>();
+        for (Map.Entry<DataKey, ExtensionEntry> each : from.entrySet()) {
+            if (entries.size() >= limit || !each.getKey().extension().equals(extension) || !each.getKey().key().startsWith(prefix)) {
+                break;
+            }
+            entries.add(each.getValue());
+        }
+        return entries;
+    }
+
+    @Override
+    public Optional<ExtensionEntry> putExtensionEntry(StoreTransaction transaction, String extension, String key, String value, @Nullable Long version) {
+        MemoryTransaction memory = memory(transaction);
+        DataKey at = new DataKey(extension, key);
+        ExtensionEntry current = extensionData.get(at);
+        if (version != null && version != (current == null ? 0 : current.version())) {
+            return Optional.empty();
+        }
+        ExtensionEntry written = new ExtensionEntry(key, value, current == null ? 1 : current.version() + 1, now());
+        memory.put(extensionData, at, written);
+        return Optional.of(written);
+    }
+
+    @Override
+    public boolean deleteExtensionEntry(StoreTransaction transaction, String extension, String key, @Nullable Long version) {
+        MemoryTransaction memory = memory(transaction);
+        DataKey at = new DataKey(extension, key);
+        ExtensionEntry current = extensionData.get(at);
+        if (current == null || (version != null && version != current.version())) {
+            return false;
+        }
+        memory.remove(extensionData, at);
+        return true;
+    }
+
+    @Override
+    public <V> V shared(Class<V> type, Supplier<? extends V> create) {
+        Objects.requireNonNull(create, "create");
+        return type.cast(shared.computeIfAbsent(type, ignored -> Objects.requireNonNull(create.get(), "create returned nothing")));
     }
 
     @Override

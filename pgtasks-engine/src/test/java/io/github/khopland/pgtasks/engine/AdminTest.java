@@ -97,6 +97,38 @@ class AdminTest {
     }
 
     @Test
+    @DisplayName("A paused topic takes pushes and no node claims from it; resumed, every node claims at once")
+    void a_paused_topic_claims_nothing_until_resumed_on_every_node() throws Exception {
+        InMemoryTaskStore store = new InMemoryTaskStore();
+        Set<String> handled = ConcurrentHashMap.newKeySet();
+        // Polling five minutes apart: a claim within the test comes from a wake-up.
+        java.util.function.Function<String, TaskEngine> node = name -> TaskEngine.builder().store(store).node(name)
+            .configure("work-module", tasks -> tasks.eachTask(WORK, task -> handled.add(task.payload()),
+                options -> options.pollInterval(Duration.ofMinutes(5))))
+            .build().start();
+        try (TaskEngine first = node.apply("first"); TaskEngine second = node.apply("second")) {
+            engine = null;
+            assertThat(first.admin().pause("work")).isTrue();
+            assertThat(second.admin().pause("work")).as("paused already, on every node").isFalse();
+            assertThat(first.admin().topic("work").orElseThrow().pausedAt()).isNotNull();
+            for (int each = 0; each < 6; each++) {
+                first.tasks().independently().push(WORK, "t" + each, "task " + each);
+            }
+            TaskTester tester = TaskTester.of(first, second);
+            tester.awaitIdle();
+            assertThat(handled).as("pushed, never claimed").isEmpty();
+            assertThat(tester.drain(WORK).ready()).as("a paused topic doesn't drain, and drain doesn't wait for it").isEqualTo(6);
+
+            assertThat(second.admin().resume("work")).isTrue();
+            assertThat(first.admin().resume("work")).as("running already").isFalse();
+            EngineFixture.await("every task, without waiting for a poll", Duration.ofSeconds(5), () -> handled.size() == 6);
+            assertThat(first.admin().topic("work").orElseThrow().paused()).isFalse();
+        }
+        assertThatThrownBy(() -> TaskEngine.builder().store(store).build().admin().pause("missing"))
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("missing");
+    }
+
+    @Test
     @DisplayName("A task its handler suspended runs again once an operator releases it")
     void suspended_tasks_run_again_once_released() throws Exception {
         Set<String> ready = ConcurrentHashMap.newKeySet();

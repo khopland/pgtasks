@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.function.Supplier;
 
 import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.Ordering;
@@ -81,6 +82,23 @@ public interface TaskStore {
     List<TopicInfo> topics(StoreTransaction transaction) throws SQLException;
 
     /**
+     * Pauses a topic: from the commit on, a {@link #claim} on it gets nothing, on every node,
+     * until it is resumed. Pushes still go in, and claims already made finish. It stays paused
+     * across restarts.
+     *
+     * @return false if it was paused already
+     */
+    boolean pauseTopic(StoreTransaction transaction, int topicId) throws SQLException;
+
+    /**
+     * Resumes a paused topic, and wakes its workers on every node once the transaction commits,
+     * as a push of ready work does.
+     *
+     * @return false if it wasn't paused
+     */
+    boolean resumeTopic(StoreTransaction transaction, int topicId) throws SQLException;
+
+    /**
      * Pushes all tasks in one step, in order, applying the insertion policy. Other nodes are woken
      * when the transaction commits, whoever commits it.
      */
@@ -125,8 +143,8 @@ public interface TaskStore {
     void notify(StoreTransaction transaction, String channel, String payload) throws SQLException;
 
     /**
-     * Claims up to {@code request.limit()} ready tasks, honouring the ordering. Each claim
-     * increments the task's attempt.
+     * Claims up to {@code request.limit()} ready tasks, honouring the ordering, and none from a
+     * {@linkplain #pauseTopic paused} topic. Each claim increments the task's attempt.
      */
     Claim claim(StoreTransaction transaction, ClaimRequest request) throws SQLException;
 
@@ -249,8 +267,48 @@ public interface TaskStore {
      */
     boolean lead(StoreTransaction transaction, String name, int nodeId, Duration term) throws SQLException;
 
+    /**
+     * A value kept as long as this store, one per type, made on first use: for state an extension
+     * keeps in memory next to the store's own, such as its tables on the in-memory store, so every
+     * engine on the store shares it, as the nodes of a {@code TaskTester} do. Changes to it in a
+     * transaction are undone with {@link StoreTransaction#onRollback}.
+     */
+    <V> V shared(Class<V> type, Supplier<? extends V> create);
+
     /** Gives a lease up at once, if this node holds it. */
     void resign(StoreTransaction transaction, String name, int nodeId) throws SQLException;
+
+    /**
+     * The extension's entry of this key, if it has one. Extensions keep their state in these,
+     * through the engine's {@code ExtensionData}, so they need no table or store-specific code of
+     * their own. Entries are by extension name, shared by every node and application on the store.
+     */
+    Optional<ExtensionEntry> extensionEntry(StoreTransaction transaction, String extension, String key) throws SQLException;
+
+    /**
+     * The extension's entries whose keys start with the prefix (taken literally, wildcards and
+     * all), in key order by code point, after the key {@code after} if given, at most {@code limit}.
+     */
+    List<ExtensionEntry> extensionEntries(StoreTransaction transaction, String extension, String prefix, @Nullable String after, int limit)
+        throws SQLException;
+
+    /**
+     * Writes the extension's entry of this key: whatever is there, with a {@code version} of null;
+     * otherwise only if the entry is at that version, 0 meaning it doesn't exist yet. A write raises
+     * the version by one, or starts it at 1.
+     *
+     * @return the entry as written, or empty if it wasn't at the version
+     */
+    Optional<ExtensionEntry> putExtensionEntry(StoreTransaction transaction, String extension, String key, String value, @Nullable Long version)
+        throws SQLException;
+
+    /**
+     * Deletes the extension's entry of this key: whatever its version, with a {@code version} of
+     * null, otherwise only at that version.
+     *
+     * @return whether it deleted one
+     */
+    boolean deleteExtensionEntry(StoreTransaction transaction, String extension, String key, @Nullable Long version) throws SQLException;
 
     /**
      * Deletes up to {@code limit} finished tasks with this outcome that completed before the cutoff.
@@ -429,7 +487,13 @@ public interface TaskStore {
         }
     }
 
-    record TopicInfo(int id, String name) {
+    /** @param pausedAt when the topic was paused, or null while it isn't; see {@link #pauseTopic} */
+    record TopicInfo(int id, String name, @Nullable Instant pausedAt) {
+
+        /** Whether no node claims from it until it is resumed. */
+        public boolean paused() {
+            return pausedAt != null;
+        }
     }
 
     record ClaimRequest(int topicId, int nodeId, Ordering ordering, int limit) {

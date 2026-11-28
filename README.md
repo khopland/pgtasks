@@ -61,7 +61,6 @@ Import the BOM, then add modules without versions:
 | `pgtasks-postgres` | The Postgres store, its schema and the 1.x importer. |
 | `pgtasks-memory` | An in-memory store for local runs and fast tests. It passes the same TCK as Postgres. |
 | `pgtasks-rate-limit` | Per-topic claim limits built on the extension hooks: per node, or across nodes with a shared sliding window. |
-| `pgtasks-rate-limit-postgres` | The shared counter behind the cluster-wide rate limit on Postgres, with its own schema files and history table. |
 | `pgtasks-micrometer` | Metrics and tracing through Micrometer Observation. |
 | `pgtasks-jackson` | JSON payloads with Jackson 3, for payload types without a codec of their own. |
 | `pgtasks-junit` | A JUnit 5 extension: an engine per test on the in-memory store, with a manual clock. |
@@ -135,11 +134,12 @@ engine.close();                                // drains running batches, then s
 ## Further reading
 
 - [Quickstart](examples/quickstart/README.md): a runnable Spring Boot application and a five-minute tour.
+- [Tenant quota](examples/tenant-quota/README.md): an extension of your own, written outside pgtasks and tested on every store.
 - [When to use pgtasks, and when not](docs/choosing.md): what it is good at, where another tool fits better, and how it compares with db-scheduler, JobRunr, Quartz and brokers.
 - [Concepts](docs/concepts.md): topics, pushing, handlers and decisions, ordering, insertion and retries.
 - [Patterns](docs/patterns.md): effects that must happen exactly once, fan-out and fan-in, producers and consumers in separate services.
 - [Testing](docs/testing.md): the JUnit extension, `TaskTester`, and Spring tests.
-- [Writing an extension](docs/extensions.md): adding a feature through the engine's hooks: jobs, claim gates, batch listeners, settings and store capabilities.
+- [Writing an extension](docs/extensions.md): adding a feature through the engine's hooks: claim gates, push and completion hooks, batch listeners, jobs, channels, settings, its own data in the store, and operator views.
 - [Operations](docs/operations.md): schema, endpoint, dashboard, health, metrics and alerts, dead letters, retention, pool sizing and deploys.
 - [Migrating from 1.x](docs/migrating-from-1.x.md): mapping the concepts, and moving queued tasks with `LegacyImport`.
 - [Changelog](CHANGELOG.md) and [how releases are made](RELEASING.md).

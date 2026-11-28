@@ -1,11 +1,10 @@
 # Writing an extension
 
 The engine's core is small: topics, pushing in the caller's transaction, claiming, retries, dead
-letters and housekeeping. Features beyond that, such as a rate limit, a circuit breaker or
-recurring tasks, belong in extensions. One ships: [`pgtasks-rate-limit`](#shipped-extensions). An
-extension uses the same hooks the engine's own housekeeping uses, so it needs no change to the
-engine. Everything an extension implements or receives is in the package
-`io.github.khopland.pgtasks.engine.extension`.
+letters and housekeeping. Features beyond that, such as a rate limit, a quota, a circuit breaker
+or recurring tasks, belong in extensions. An extension uses the same hooks the engine's own
+housekeeping uses, so it needs no change to the engine. Everything an extension implements or
+receives is in the package `io.github.khopland.pgtasks.engine.extension`.
 
 ```java
 public final class NightlyReport implements Extension {
@@ -13,59 +12,292 @@ public final class NightlyReport implements Extension {
     @Override
     public void install(ExtensionContext context) {
         context.job(HousekeepingJob.leader("nightly report", Duration.ofMinutes(1), () -> {
-            // runs on the node that holds the housekeeping lease, once across the cluster
+            // runs on one node at a time, among the nodes that have this extension
         }));
     }
 }
 ```
 
+> **Incubating until 1.0.** The extension API changes in minor releases while extensions show what
+> they need; each release's changelog says what changed. The interfaces the engine implements
+> (`ExtensionContext`, `Job`, `Channel`, `ExtensionData`, and the hooks' context objects) get new
+> methods in any release, so call them and don't implement them.
+
 Register it with `TaskEngine.builder().extension(new NightlyReport())`. With Spring, make it a
-bean: the starter installs every `Extension` bean, in `@Order`. An extension is installed once,
-when the engine is built; `TaskEngine.extensions()` lists the installed ones.
+bean: the starter installs every `Extension` bean, in `@Order`. A one-hook extension can be a
+lambda with a name: `Extension.of("audit", context -> context.batchListener(audit::record))`.
+
+## Lifecycle
+
+- **Installed once per engine**, when the engine is built: `install` gets a context of that
+  engine's own. One instance may be installed in several engines (one per test, or the nodes of a
+  `TaskTester` on one store), so keep what belongs to one engine in what `install` creates, not in
+  the instance's fields. Two extensions with the same `name()` can't be installed in one engine:
+  a feature installed twice usually counts twice. `TaskEngine.extensions()` lists the installed
+  ones, and `TaskEngine.extension(Recurring.class)` finds one.
+- **Hooks are registered in `install`.** A hook registered after it returns throws. The rest of
+  the context (the store, `transact`, `wake`, the settings) works for as long as the engine lives.
+- **`onStart` runs before the channel reloads, jobs and topics**, each time the engine starts,
+  restarts included. Ready what the gates and jobs use there (apply a schema, load state); one that
+  throws, checked exceptions included, fails the start before anything is claimed. The engine
+  already listens for notifications by then, so a message that arrives meanwhile isn't lost: the
+  extension's reloads get it once its start actions have returned, never alongside them.
+- **`onStop` runs last**, once the topics have finished their batches and the reloads and jobs have
+  ended, so no gate, listener, reload or job of the extension runs after it. Extensions stop in the
+  reverse order they were installed, each one's actions the last registered first, and only those
+  whose start actions all ran: after a failed start, the extensions started before the one that
+  failed are stopped, and that one isn't.
 
 ## The hooks
 
 | Hook | What it does |
 |---|---|
-| `job(HousekeepingJob)` | Runs work on a fixed delay, on every node (`everyNode`) or only on the housekeeping leader (`leader`). A job that throws is logged and runs again; each extension job has a thread of its own. Leader jobs also run under `TaskTester.advance`. |
-| `claimGate(ClaimGate)` | Asked before every claim on this node: claim at most `n` tasks (`Permit.atMost`), or none for a while (`Permit.waitFor`). The strictest gate wins. `claimed(topic, n)` tells it what the claim got. Return `Permit.ANY` when nothing limits the claim. |
-| `batchListener(BatchListener)` | Told what became of each task of a batch once its completion committed: succeeded, filtered, suspended, delayed, retrying, dead-lettered. |
+| `claimGate(ClaimGate)` | Asked before every claim on this node: claim at most `n` tasks (`Permit.atMost`), a probe of `n` (`Permit.probe`), or none for a while (`Permit.waitFor`). The strictest gate wins. `claimed(topic, taskIds)` tells it which tasks the claim got. Return `Permit.ANY` when nothing limits the claim. |
+| `pushHook(PushHook)` | Asked in every push's transaction, before its tasks are written: refuses the push by throwing, or writes what must commit with it. |
+| `completionHook(CompletionHook)` | Told of every batch completion in its transaction, before it commits: writes what must commit with it, such as an audit row or a workflow's next step. |
+| `batchListener(BatchListener)` | Told what became of each task of a batch once its completion committed: its result, whether it failed and whose fault that was, the error, and how long the batch took. |
 | `handlerDecorator(HandlerDecorator)` | Wraps the handler of every topic this node runs; the first registered is outermost. |
 | `observer(TaskObserver)` | Sees this node's pushes and batches, for tracing, metrics, or headers that follow the work, next to the observers given to the builder. For a header name both give, the builder's value is stored. One that throws is logged and ignored. |
-| `channel(name, reload)` | Reloads something that may have changed on another node. The reload runs on a message on the channel, after a lost notification connection and on every heartbeat. Send a message with `store().notify(transaction, name, payload)` in the transaction that made the change. |
-| `onStart` / `onStop` | Runs each time the engine starts (after its topics run) and stops (before they stop), restarts included. |
+| `job(HousekeepingJob)` | Runs work on a fixed delay, on every node (`everyNode`) or on one node at a time (`leader`). Returns the `Job`, to ask `runsHere()` or to `runSoon()`. |
+| `channel(name, reload)` | Reloads something that may have changed on another node, told what the messages said. Returns the `Channel`, to `send` messages on. |
+| `onDataChange(reload)` | Reloads when the extension's data changes on any node, told the keys written. |
+| `operatorView(OperatorView)` | Shows operators what the extension knows, and lets them act on it, in the starter's endpoint and dashboard. |
+| `onStart` / `onStop` | Runs each time the engine starts (before its reloads, jobs and topics) and stops (after them). |
 
 And what it can use:
 
-- `store()`, `tasks()`, `clock()`: the engine's store, its producer API, and the store's clock.
-- `leading()`: whether this node holds the housekeeping lease now. A leader job that loops over
-  batches stops when it turns false.
-- `topicSetting(topic, key)`: a topic's value of one of the extension's settings.
-- `capability(Type.class)`: the extension's own view of the store (below).
+- `store()`, `capability(Type.class)`: the engine's store, and the extension's own view of it (below).
+- `transact(what, transaction -> ...)`: work in a transaction of its own, committed if it returns
+  and rolled back if it throws, with failures unchecked.
+- `tasks()`, and `tasks(transaction)` to push in the extension's own transaction, so a schedule
+  that fires and the task it pushes commit together.
+- `admin()`: the operator's side, such as every topic in the store; `topics()`: those this node registers.
+- `clock()`: the store's clock, the database's on Postgres.
+- `topicSetting(topic, key)` and `setting(key)`: the extension's per-topic and engine-wide settings.
+- `data()`: the extension's own values in the store, by key (below).
+- `wake(topic)`: asks a topic's gates again now, for a gate whose answer changed.
 
-## Settings
+The engine implements `ExtensionContext`, `Job` and `Channel`, and extensions only call them:
+minor releases add methods to them, so don't implement them.
 
-An extension declares per-topic settings with `SettingKey`, a dotted lowercase name, a type, a
-default and a parser for overrides:
+## Claim gates
+
+A gate is asked on the topic's poll thread before every claim, so it must be quick. A gate that
+holds a topic back says how long; the topic asks again then, once a poll interval at the latest,
+or at once when it is woken. A wait can say why: `Permit.waitFor(delay, "breaker open")`. That makes it
+a hold rather than a throttle: the engine's health (`EngineHealth.held()`), the endpoint, the
+dashboard and the `pgtasks.claims.held` metric show the topic at once, under the name of the
+extension that registered the gate and with the reason. A wait without a reason, as a rate limit
+spaces claims out, shows there only once the topic has gone a poll interval without a claim, so
+a busy rate-limited topic doesn't flicker in and out. Observers are told of every wait
+(`TaskObserver.held`), however short. A topic held back counts as having found nothing, so
+`TaskTester.awaitIdle` sees it as idle, and `TaskTester.drain` moves the clock past the wait.
+
+A gate that throws is skipped and the claim goes ahead, so a gate that must hold claims back when
+its storage fails catches the error and returns a wait itself.
+
+A **probe** (`Permit.probe(1)`) is a claim to find out whether the topic works again, as a circuit
+breaker sends while it is open: a counted failure of a probed task doesn't use up an attempt.
+`claimed` names the tasks the probe got, so the gate can tell the probe's result from those of
+batches that were already running when it opened.
+
+The engine tells each gate how many tasks the claim wants (`permit(topic, wanted)`), so a gate
+that reserves a shared allowance takes no more than the batch size, and every granted permit is
+settled once with `claimed`, with no ids when another gate held the claim back or the claim failed.
+
+## Batch listeners
+
+A listener gets each task of a batch after its completion committed (or its failure was
+recorded): `Completed(taskId, identifier, attempt, result, failure, error, duration)`. `failure`
+says whether it failed and whose fault that was: `FAILED` for a failure that says something about
+what the handler talks to, `TASK_FAULT` for the task's own (a failure the retry policy
+dead-letters at once, an undecodable payload, a task out of attempts). A breaker counts the first
+and leaves the second out. Tasks handed back without running, as on a stop, aren't reported.
+
+## Push and completion hooks
+
+The other hooks run before a claim or after a commit. These two run inside the engine's own
+transactions, for what must commit or roll back with the engine's writes.
+
+A `PushHook` is asked in every push's transaction before its tasks are written: a producer's push,
+a handler's downstream work, and an extension's own. `push.tasks()` are the tasks as given, and
+`push.transaction()` the transaction to write in. Throwing refuses the push: nothing is written,
+and the caller gets the exception. A per-tenant quota counts in the extension's data and refuses
+what goes over:
 
 ```java
-static final SettingKey<Double> RATE = SettingKey.of("rate.per-second", Double.class, 0.0, Double::valueOf);
+context.pushHook(push -> {
+    for (Creation<?> task : push.tasks()) {
+        String tenant = task.headers().getOrDefault("tenant", "none");
+        ExtensionEntry count = context.data().update(push.transaction(), "today/" + tenant,
+            now -> String.valueOf(now == null ? 1 : Long.parseLong(now) + 1)).orElseThrow();
+        if (Long.parseLong(count.value()) > limit) {
+            throw new QuotaExceededException(tenant);
+        }
+    }
+});
+```
 
-@Override
-public List<SettingKey<?>> settings() {
-    return List.of(RATE);
+A `CompletionHook` is told of every batch completion in the transaction that records it, after its
+results and downstream pushes are written and before it commits: `batch.tasks()` are the results,
+as a batch listener gets them afterwards. Write an audit row there, or push a workflow's next step
+with `context.tasks(batch.transaction())`, and it commits with the completion or not at all. One
+that throws fails the completion, and the batch's tasks are retried, so keep it to what must be
+in the same transaction and do the rest in a batch listener.
+
+## Jobs
+
+`HousekeepingJob.everyNode(name, interval, action)` runs on every node that has it;
+`HousekeepingJob.leader(...)` on one node at a time, the one holding the job's own lease. That
+lease is named after the extension and the job, `<extension>/<job>` such as `Audit/cleanup`,
+and only nodes with the job ask for it: a leader job runs even when another application, without
+the extension, shares the schema and runs the engine's housekeeping, and two extensions' jobs of
+one name don't share a lease. Leases show with each node in the endpoint and the dashboard.
+Leader jobs must be safe to run twice at once for up to a heartbeat, while a hung leader finds
+out it lost the lease.
+
+`context.job(...)` returns the `Job`. `runsHere()` says whether this node runs it now (always for
+an every-node job while the engine runs, for a leader job while this node holds the lease); a
+leader job that loops over batches stops when it turns false, so keep the `Job` in a field.
+`runSoon()` runs it once more now, besides its schedule, such as for an operator's "Run now": here
+if it runs here, and for a leader job whose lease another node holds, on that node, told through
+the store's notifications. With no node holding the lease, or a lost notification, it runs at its
+next interval.
+
+```java
+private ExtensionContext.Job sweep;
+
+public void install(ExtensionContext context) {
+    sweep = context.job(HousekeepingJob.leader("sweep", Duration.ofMinutes(5), this::sweepAll));
+}
+
+private void sweepAll() {
+    while (sweep.runsHere() && sweepBatch() > 0) {
+    }
 }
 ```
 
-Topics set it like any option, `options.set(RATE, 20.0)`, in defaults too. Overrides and Spring
-YAML use the name: `pgtasks.topics.assessment.rate.per-second: 50`. The value layers like the
-engine's own settings, and `engine.effectiveSettings()` and the endpoint show it with its source.
+Job names are unique per engine and can't be the engine's own (`promotion`, `retention` and the
+rest). Each extension job has a thread of its own. One that throws is logged and runs again after
+its interval, and `EngineHealth.jobs()` shows when each job last ran and last failed, with what.
+`TaskTester.advance` runs the leader jobs on the nodes that hold their leases and every node's
+extension jobs, at the new time.
+
+## Channels
+
+`channel(name, payloads -> ...)` reloads something when it may have changed on another node, and
+returns the `Channel`. Send a message with `channel.send(transaction, payload)` in the transaction
+that made the change, so it arrives once that commits, on every node of every application on the
+schema. The reload runs on a thread of its own, told the payloads of the messages since its last
+run; an empty set means anything may have changed, and comes after a lost notification
+connection, on every heartbeat (in case a message got lost), and when more messages came in than
+are worth listing. Requests that arrive while a reload waits are served by that one run, and none
+runs before the extensions' start actions have. `channel(name, () -> ...)` is the same without the
+payloads. `ready`, `topic`, `job` and `data` are the engine's channels.
+
+## Settings
+
+An extension declares settings with `SettingKey`: a dotted lowercase name, a type, a default, a
+parser for overrides, and optionally checks that apply to every value, the default, values set
+in code and overrides alike. The checks of the key the extension declares apply, whichever key a
+value is set with: keys with the same name, type and default are one setting.
+
+```java
+static final SettingKey<Double> RATE = SettingKey.of("rate.per-second", Double.class, 0.0, Double::valueOf)
+    .checking(rate -> {
+        if (!Double.isFinite(rate) || rate < 0) {
+            throw new IllegalArgumentException("must be finite and not negative, not " + rate);
+        }
+    });
+```
+
+**Per-topic** settings come from `settings()`. Topics set them like any option,
+`options.set(RATE, 20.0)`, in defaults too; overrides and Spring YAML use the name:
+`pgtasks.topics.assessment.rate.per-second: 50`. The value layers like the engine's own settings,
+and `engine.effectiveSettings()` and the endpoint show it with its source.
+
+**Engine-wide** settings, such as how often an extension looks for work, come from
+`engineSettings()`. Code sets them on the builder, `TaskEngine.builder().set(INTERVAL, Duration.ofSeconds(5))`;
+overrides use `extensions.<name>`, in Spring `pgtasks.extensions.recurring.interval: 5s`. The
+extension reads them with `context.setting(INTERVAL)`, and `engine.engineSettings()` shows each
+with its source. A setting or override no installed extension declares fails the build.
+
+## Operator views
+
+An `OperatorView` shows operators what the extension knows and lets them act on it, without the
+starter knowing the extension. It has two parts, each optional:
+
+- **a table**: `columns()` and `rows()`, each row with a key and the actions it offers, such as
+  recurring tasks with "Run now";
+- **what it says about a topic**: `topic(name)` returns a short status and the actions it offers
+  on that topic, such as "breaker open" with "Close". The endpoint
+  asks `topics(names)` once per request for every topic it shows; it calls `topic` for each by
+  default, so a view that reads its state from the store overrides it to read them all in one go.
+
+```java
+context.operatorView(new OperatorView() {
+    public String name() { return "breaker"; }
+    public String title() { return "Open circuit breakers"; }
+    public List<Column> columns() {
+        return List.of(Column.of("topic", "Topic", Column.Kind.TOPIC), Column.of("since", "Open since", Column.Kind.TIME));
+    }
+    public List<Row> rows() {
+        return open().stream().map(b -> Row.of(b.topic(), Map.of("topic", b.topic(), "since", b.openedAt()), "close")).toList();
+    }
+    public TopicState topic(String topic) {
+        return isOpen(topic) ? TopicState.of("breaker open", "close") : null;
+    }
+    public List<Action> actions() {
+        return List.of(Action.of("close", "Close", "Claims start again before the next probe.", this::close));
+    }
+});
+```
+
+The overview, `GET /actuator/tasks`, lists the views without their rows and adds what each view
+says to every topic, with the label of each action it offers there. `GET
+/actuator/tasks/extensions/{name}` serves a view with its rows, and
+`POST /actuator/tasks/extensions/{view}/{action}` runs an action with `{"key": "..."}` for a row or
+`{"topic": "orders"}` for a topic, only where the row or topic offers it. A view that throws shows
+its `"error"` in its place, and the rest of the response as usual. The dashboard draws the table
+as a panel on the overview, the status next to the topic, and the topic's actions on its page;
+an action with `confirm` text asks the operator first, and one without runs at once.
+
+## Extension data
+
+Most extensions have something to remember: schedules and when they last ran, a tenant's counts,
+a setting an operator changed. `context.data()` keeps it in the engine's store, by key, under the
+extension's name, the same on Postgres and in memory, shared by every node:
+
+```java
+ExtensionData data = context.data();
+context.transact("Counting a push", transaction -> data.update(transaction, "tenant/" + tenant,
+    count -> String.valueOf(count == null ? 1 : Long.parseLong(count) + 1)));
+```
+
+Each call takes a transaction the extension holds, so its writes commit or roll back with
+everything else in it: an extension's own `transact`, or the transaction a push or completion
+hook is given. `get`, `put` and `delete` read and write one entry; `list(transaction, prefix)` reads
+those whose keys start with the prefix, in key order. Every entry has a version, 1 when it is first
+written and one more on each write: `putIf(transaction, key, version, value)` writes only if nobody
+wrote in between, and `update` reads, changes and writes until it does. Keys are up to 200
+characters, values up to 64 KiB of text in whatever encoding the extension likes, for a modest
+number of entries: thousands, not millions.
+
+`context.onDataChange(keys -> ...)` reloads on every node when an entry changes, told the keys
+written since its last run, or nothing in particular when anything may have changed, like a
+channel's reload. Writes announce themselves at commit only when the extension has such a
+reload, so one that doesn't need them pays nothing for the notification.
+
+On Postgres the entries are rows of `extension_data`; a store of your own implements four methods
+and passes `ExtensionDataTck`. An extension that keeps its state there needs no table, migration,
+capability or second module.
 
 ## Store capabilities
 
-An extension that keeps state of its own needs store-specific code: statements on Postgres, maps
-in memory. It ships an interface, say `WindowStore`, and a `StoreCapability` per store it
-supports, registered in `META-INF/services/io.github.khopland.pgtasks.spi.StoreCapability`:
+An extension whose state needs real SQL, such as queries its data can't answer by key or prefix,
+needs store-specific code: statements on Postgres, maps in memory. None of the shipped extensions
+does. It ships an interface, say `WindowStore`, and a `StoreCapability` per store it supports, registered in
+`META-INF/services/io.github.khopland.pgtasks.spi.StoreCapability`:
 
 ```java
 public final class PostgresWindows implements StoreCapability {
@@ -77,10 +309,17 @@ public final class PostgresWindows implements StoreCapability {
 }
 ```
 
-The extension asks for it with `context.capability(WindowStore.class)`. Without a provider for the
-engine's store, that fails with a message naming the missing module.
+The extension asks for it with `context.capability(WindowStore.class)`. The engine makes it once
+per store and type, so every engine on the store, as the nodes of a `TaskTester`, gets the same
+one. Without a provider for the engine's store, that fails with a message naming the missing module.
 
-An extension that needs a table ships its SQL in its own jar; it does not add files to the engine's
+**In memory**, state must be shared by every engine on the store and roll back with its
+transaction, as the store's own does. A capability made once per store can keep it in its fields,
+and other code can keep it with `store.shared(InMemoryWindows.class, InMemoryWindows::new)`, one
+instance per store; `transaction.onRollback(undo)` undoes a change if the transaction, or a
+savepoint taken before it, rolls back.
+
+**On Postgres**, an extension that needs a table ships its SQL in its own jar; it does not add files to the engine's
 schema. `ExtensionSchema` names that classpath directory and the tables it expects:
 
 ```java
@@ -93,11 +332,44 @@ is `migrate`, checks the tables in `validate`, and does nothing in `none`. The r
 in `<schema>.windows_schema_history` under its own advisory lock, so version numbers and checksums
 can't clash with the engine's or with another extension's. The files use the same
 `${pgtasks_schema}` placeholder and `V<version>__...` / `R__...` rules as the engine's, and
-applications using Flyway, Liquibase or a DBA pipeline can apply them from the jar the same way. An
-extension calls `apply` before it first uses its tables, best from an `onStart` action, so a bad
-`validate` setup fails the engine's start with a message naming the file and table it needs. A
-claim gate that throws is skipped and the claim goes ahead, so a gate that must hold claims back
-when its storage fails catches the error and returns a wait itself.
+applications using Flyway, Liquibase or a DBA pipeline can apply them from the jar the same way.
+Call `apply` from an `onStart` action, so a bad `validate` setup fails the engine's start, before
+anything is claimed, with a message naming the file and table it needs.
+
+A released schema file never changes. `ExtensionSchemaReleases` keeps a snapshot of each release's
+files and rows for the extension's upgrade test, like the engine's own: name the snapshot test
+`<Something>SchemaSnapshot` and the release workflow takes one for each release.
+
+## Testing an extension
+
+- Mark a test `@EveryStore` (in `pgtasks-junit`) to run it on every store an extension meets: once
+  on the in-memory store, with a `ManualClock`, and once on Postgres, on a database of its own on
+  an embedded server, when `pgtasks-postgres` and `pgtasks-test` are test dependencies. The test
+  takes the run's `TaskStore`, and a `StoreKind` if it needs to know which, and builds its engines
+  on it:
+
+  ```java
+  @EveryStore
+  void a_tenant_pushes_its_quota_and_no_more(TaskStore store) {
+      try (TaskEngine engine = TaskEngine.builder().store(store).extension(new TenantQuota())
+              .configure("orders", tasks -> tasks.eachTask(ORDERS, order -> { },
+                  options -> options.set(TenantQuota.PER_DAY, 2L)))
+              .build().prepare()) {
+          ...
+      }
+  }
+  ```
+
+  [examples/tenant-quota](../examples/tenant-quota/README.md) is a whole extension written outside
+  pgtasks, with its tests run this way.
+- Run it in an engine on the in-memory store with a `ManualClock`, through `TaskTester`:
+  `advance` runs its jobs at the new time, `drain` moves the clock past its gates' waits, and
+  several engines on one store share its capability, as nodes do.
+- `new BatchListener.Completed(taskId, identifier, attempt, result)` makes a result for a
+  listener's unit test; `withFailure(failure, error)` and `withDuration(duration)` make it fail
+  in a particular way or take a while.
+- `engine.health()` shows the topics its gates hold and how its jobs went; `engine.operatorViews()`
+  its views.
 
 ## Shipped extensions
 
@@ -120,14 +392,14 @@ The limit is per node, not per cluster: each node keeps its own bucket, so three
 to three times the configured rate. It limits claims, not completions, and a topic still claims no
 more often than its poll interval.
 
-`ClusterRateLimit` shares a sliding-window counter across every node. Add
-`pgtasks-rate-limit-postgres` alongside `pgtasks-rate-limit` when the store is Postgres; it provides
-the `SlidingWindowStore` capability from a `rate_limit_window` table in the pgtasks schema, locked
-a row at a time so nodes spend the same allowance in turn. That table comes from the module's own
-`V001__rate_limit_window.sql`, recorded in `rate_limit_schema_history`; the engine's V001 knows
-nothing about it. In `validate` mode, apply that file with your own migration tool first: without
-the table, the engine doesn't start. If the counter fails once the engine runs, the topic waits and
-asks again rather than claiming without a limit.
+`ClusterRateLimit` shares a sliding-window counter across every node, on any store. The counters
+are entries of its [data](#extension-data), one per topic: each claim reads its topic's, counts and
+writes it back at the version it read, in a short transaction of its own, so nodes take turns
+spending one allowance, and a node whose write finds another came first counts again from what
+that one left. It counts by the store's clock, the database's on Postgres, so nodes agree on where
+the window is. There is no table, migration or module of its own. If the counter fails, such as
+when the database can't be reached, the topic waits and asks again rather than claiming without a
+limit.
 
 ```java
 TaskEngine engine = TaskEngine.builder()

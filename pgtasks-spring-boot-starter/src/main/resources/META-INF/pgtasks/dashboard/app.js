@@ -20,7 +20,11 @@ const ROUTES = {
   cancel: ["POST", "/topics/{topic}/cancel"],
   purge: ["POST", "/topics/{topic}/purge"],
   deleteTopic: ["DELETE", "/topics/{topic}"],
+  pause: ["POST", "/topics/{topic}/pause"],
+  resume: ["POST", "/topics/{topic}/resume"],
   task: ["GET", "/tasks/{id}"],
+  extension: ["GET", "/extensions/{view}"],
+  extensionAction: ["POST", "/extensions/{view}/{action}"],
 };
 // routes:end
 
@@ -446,14 +450,106 @@ async function overviewView() {
     meta: h("span", { class: "muted" }, names.length + (names.length === 1 ? " topic" : " topics")),
   }, topicTable(names.map(name => byName.get(name)).filter(Boolean)))) : [h("div", { class: "notice" }, "No topics yet.")];
 
+  // Each table's rows come with their own request, so a view that fails leaves the rest of the page as it is.
+  const tables = await Promise.all((data.extensions || []).filter(view => view.error || (view.columns && view.columns.length))
+    .map(view => view.error ? view : api("extension", { view: view.name }).catch(e => ({ name: view.name, title: view.title, error: e.message }))));
   return [
     stats,
     stale ? h("div", { class: "notice warn" }, "The counts are ", since(counted),
       " old: is any node running housekeeping? (", h("code", null, "pgtasks.queue.snapshot.age"), ")") : null,
+    nodeNotices(data.node),
     topicPanels,
+    tables.map(view => extensionPanel(view)),
+    data.settings ? extensionSettingsPanel(data.settings) : null,
     nodesPanel(data.node, data.nodes || []),
     counted ? h("p", { class: "muted" }, "Counts as of ", time(counted), ", from the housekeeping leader's snapshot.") : null,
   ];
+}
+
+/** Topics this node's claim gates hold back, and jobs whose last run failed: neither changes the health, but both are worth seeing. */
+function nodeNotices(node) {
+  if (!node) {
+    return null;
+  }
+  const held = node.held || [];
+  const failing = node.failingJobs || [];
+  return [
+    held.length ? h("div", { class: "notice" }, "Held back on this node: ",
+      held.map((each, index) => [index ? ", " : null, topicLink(each.topic), " by ", h("strong", null, each.gate),
+        each.reason ? " (" + each.reason + ")" : null, " for ", since(each.since)]),
+      ". Its tasks wait; nothing is lost.") : null,
+    failing.map(job => h("div", { class: "notice warn" }, "The ", h("strong", null, job.name), " job failed ",
+      job.failuresInARow === 1 ? "its last run" : "its last " + job.failuresInARow + " runs", ", last ", time(job.lastFailure),
+      job.lastError ? [": ", h("code", null, job.lastError)] : null, ". It runs again on its own.")),
+  ];
+}
+
+/** An extension's view: a table of its rows, with a button for each action a row offers; or what failed. */
+function extensionPanel(view) {
+  if (view.error) {
+    return panel(view.title || view.name, {}, h("div", { class: "notice warn" }, "This view failed: ", h("code", null, view.error)));
+  }
+  const actions = new Map((view.actions || []).map(action => [action.name, action]));
+  const columns = view.columns.map(column => ({
+    label: column.label,
+    value: row => cell(column.kind, row.values[column.key]),
+  }));
+  if (actions.size) {
+    columns.push({ label: h("span", { class: "sr-only" }, "Actions"), value: row => h("td", { class: "nowrap" },
+      (row.actions || []).filter(name => actions.has(name)).map(name => h("button", { type: "button", class: "small",
+        onclick: () => extensionAction(view.name, actions.get(name), { key: row.key }, row.key) }, actions.get(name).label))) });
+  }
+  const rows = view.rows || [];
+  return panel(view.title, {
+    meta: h("span", { class: "muted" }, rows.length + (rows.length === 1 ? " row" : " rows")),
+    note: view.note,
+  }, table(columns, rows, "Nothing here."));
+}
+
+/** A value of an extension's row, drawn as its column says. */
+function cell(kind, val) {
+  if (val === null || val === undefined) {
+    return "—";
+  }
+  switch (kind) {
+    case "time": return time(val);
+    case "topic": return h("td", { class: "wrap" }, topicLink(String(val)));
+    case "code": return h("td", { class: "wrap mono" }, String(val));
+    case "flag": return val ? chip("yes", "ok") : chip("no");
+    default: return h("td", { class: "wrap" }, String(val));
+  }
+}
+
+/** Runs an extension's action on a row or a topic: at once, or after the operator confirms it if the action asks. */
+async function extensionAction(view, action, target, what) {
+  const run = () => api("extensionAction", { view: view, action: action.name }, { body: target });
+  let result;
+  if (action.confirm) {
+    result = await ask({ title: action.label + " " + what, message: action.confirm, action: action.label, run });
+  } else {
+    try {
+      result = await run();
+    } catch (e) {
+      toast(action.label + " failed: " + e.message, "bad");
+      return;
+    }
+  }
+  if (result) {
+    toast(action.label + ": " + what + ".");
+    setTimeout(refresh, 500);
+  }
+}
+
+/** The extensions' engine-wide settings, with where each value came from. */
+function extensionSettingsPanel(settings) {
+  const rows = Object.entries(settings).map(([key, setting]) => ({ key, value: setting.value, source: setting.source }));
+  return panel("Extension settings", {
+    note: "Engine-wide settings of the installed extensions: the extension's default, the builder's value, or a pgtasks.extensions.* override.",
+  }, table([
+    { label: "Setting", value: row => h("td", { class: "mono" }, row.key) },
+    { label: "Value", value: row => h("td", { class: "wrap mono" }, row.value) },
+    { label: "From", value: row => chip(...(SOURCES[row.source] || [row.source, null])) },
+  ], rows, "No settings."));
 }
 
 function stat(label, val, kind) {
@@ -462,8 +558,50 @@ function stat(label, val, kind) {
 }
 
 function topicStatus(topic) {
+  const extensions = Object.entries(topic.extensions || {}).filter(([, said]) => said.status);
   return h("span", { class: "chips" },
-    topic.processing ? chip("running", "ok", "This node processes it") : chip("not here", null, "This node doesn't process it"));
+    topic.pausedAt ? chip("paused", "warn", "Paused on every node since " + new Date(topic.pausedAt).toLocaleString()) : null,
+    topic.processing ? chip("running", "ok", "This node processes it") : chip("not here", null, "This node doesn't process it"),
+    extensions.map(([view, said]) => chip(said.status, "warn", "From the " + view + " extension")));
+}
+
+/** Pauses a topic on every node, after the operator confirms. */
+async function pauseTopic(topic) {
+  const result = await ask({
+    title: "Pause " + topic,
+    message: ["No node claims from ", h("strong", null, topic), " until it is resumed. Pushes still go in and wait; batches already running finish."],
+    action: "Pause",
+    run: () => api("pause", { topic }, { body: {} }),
+  });
+  if (result) {
+    toast(result.paused ? "Paused " + topic + "." : topic + " was paused already.");
+    setTimeout(refresh, 300);
+  }
+}
+
+/** Resumes a paused topic at once: every node claims from it again. */
+async function resumeTopic(topic) {
+  try {
+    const result = await api("resume", { topic }, { body: {} });
+    toast(result.resumed ? "Resumed " + topic + "." : topic + " wasn't paused.");
+    setTimeout(refresh, 300);
+  } catch (e) {
+    toast("Resume failed: " + e.message, "bad");
+  }
+}
+
+/** Buttons for the actions the extensions offer on a topic, as each view says. */
+function topicExtensionActions(topic) {
+  return Object.entries(topic.extensions || {}).flatMap(([view, said]) => (said.actions || []).map(action => h("button", {
+    type: "button",
+    onclick: () => extensionAction(view, action, { topic: topic.name }, topic.name),
+  }, action.label)));
+}
+
+/** The views that failed to say anything about a topic. */
+function topicExtensionErrors(topic) {
+  return Object.entries(topic.extensionErrors || {}).map(([view, error]) => h("div", { class: "notice warn" },
+    "The ", h("strong", null, view), " view failed: ", h("code", null, error)));
 }
 
 function topicTable(topics) {
@@ -536,6 +674,10 @@ async function topicView(name) {
     h("div", { class: "crumbs" }, link("#/", "Overview"), topic.module ? " / " + topic.module : null),
     h("div", { class: "page-head" }, h("h1", null, topic.name), topicStatus(topic),
       h("div", { class: "actions" },
+        topicExtensionActions(topic),
+        topic.pausedAt
+          ? h("button", { type: "button", onclick: () => resumeTopic(name) }, "Resume")
+          : h("button", { type: "button", onclick: () => pauseTopic(name) }, "Pause…"),
         h("button", { type: "button", class: "danger", onclick: () => purge(name) }, "Purge…"),
         h("button", { type: "button", class: "danger", onclick: () => deleteTopic(name) }, "Delete topic…"))));
 
@@ -554,6 +696,7 @@ async function topicView(name) {
 
   return [
     head,
+    topicExtensionErrors(topic),
     stats,
     queue && queue.countedAt ? h("p", { class: "muted" }, "Counts as of ", time(queue.countedAt), ".") : null,
     deadLettersPanel(name, dead, paging),
@@ -940,6 +1083,7 @@ const SOURCES = {
   "global-defaults": ["global defaults", "info"],
   "module-defaults": ["module defaults", "info"],
   "topic": ["topic", "ok"],
+  "code": ["code", "ok"],
   "override": ["override", "warn"],
 };
 

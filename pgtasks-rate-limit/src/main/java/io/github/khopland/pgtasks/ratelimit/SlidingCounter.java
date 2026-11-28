@@ -4,16 +4,16 @@ import java.time.Duration;
 
 /**
  * A sliding-window counter made from the previous and current fixed windows: as the current
- * window advances, the previous one counts for less. Kept as plain values so a store can load,
- * lock, update and save it in one transaction.
+ * window advances, the previous one counts for less. Kept as plain values, so {@link SharedWindows}
+ * can read, update and write it back in one transaction.
  */
-public final class SlidingCounter {
+final class SlidingCounter {
 
     /**
      * How many claims this gate may make now, or how long it should wait. A reservation remembers
      * the window it was counted in, so what goes unused is returned to that window.
      */
-    public record Admission(long reserved, Duration delay, long windowStart, long windowMillis) {
+    record Admission(long reserved, Duration delay, long windowStart, long windowMillis) {
 
         /** Whether nothing was reserved and the gate waits {@link #delay()}. */
         public boolean waits() {
