@@ -65,7 +65,7 @@ Import the BOM, then add modules without versions:
 | `pgtasks-circuit-breaker` | A per-node circuit breaker built on the extension hooks: a topic whose recent tasks mostly fail stops claiming and probes with one task at a time. |
 | `pgtasks-micrometer` | Metrics and tracing through Micrometer Observation. |
 | `pgtasks-jackson` | JSON payloads with Jackson 3, for payload types without a codec of their own. |
-| `pgtasks-junit` | A JUnit 5 extension: an engine per test on the in-memory store, with a manual clock, and `@EveryStore` to run an extension's tests on every store. |
+| `pgtasks-junit` | A JUnit Jupiter extension: an engine per test on the in-memory store, with a manual clock, and `@EveryStore` to run an extension's tests on every store. |
 | `pgtasks-test` | The store TCK, for a store of your own, and a real Postgres per test run without Docker. |
 | `pgtasks-api` | What application code sees: `TopicRef`, `Tasks`, handlers, `Decision`, operator views. |
 | `pgtasks-spi` | What stores and integrations implement. Applications never need it directly. |
