@@ -19,6 +19,13 @@ import io.github.khopland.pgtasks.spi.StoreTransaction;
  * transaction leaves that transaction for its owner to roll back. A refused downstream push fails
  * its batch's completion, as any failed push there does. Called on the pushing thread: keep it
  * quick, and keep what it writes small, since it runs in every push's transaction.
+ *
+ * <p>A store that can't join the application's transaction, such as the in-memory store, holds a
+ * push made in it back until it commits ({@link io.github.khopland.pgtasks.Pushed.Status#PENDING}),
+ * and only then writes it, in a transaction of its own, with the hooks. A hook that refuses it
+ * then can't fail the push, which returned {@code PENDING}: the refusal is logged and thrown from
+ * the after-commit action, once the application's own writes have committed. Test such a hook
+ * with {@code independently()} pushes, or on Postgres.
  */
 @FunctionalInterface
 public interface PushHook {

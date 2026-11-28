@@ -469,7 +469,7 @@ public interface TaskStore {
         public NewTask {
             Objects.requireNonNull(identifier, "identifier");
             headers = Map.copyOf(headers);
-            if (runAt != null && (delay != null || suspended)) {
+            if ((runAt != null ? 1 : 0) + (delay != null ? 1 : 0) + (suspended ? 1 : 0) > 1) {
                 throw new IllegalArgumentException("a task runs at a time, after a delay or when released, not more than one");
             }
         }

@@ -95,7 +95,7 @@ public final class Recurring implements Extension {
     private static final Logger LOGGER = LoggerFactory.getLogger(Recurring.class);
 
     private final Map<StoredSchedules.Key, Schedule<?>> schedules;
-    /** One per engine this is installed in. */
+    /** One per running engine this is installed in: one instance may outlive many engines, as in tests. */
     private final List<Runner> runners = new CopyOnWriteArrayList<>();
 
     private Recurring(Map<StoredSchedules.Key, Schedule<?>> schedules) {
@@ -136,8 +136,11 @@ public final class Recurring implements Extension {
     @Override
     public void install(ExtensionContext context) {
         Runner runner = new Runner(context, new StoredSchedules(context.data(), context.clock()));
-        runners.add(runner);
-        context.onStart(runner::start);
+        context.onStart(() -> {
+            runner.start();
+            runners.add(runner);
+        });
+        context.onStop(() -> runners.remove(runner));
         if (!schedules.isEmpty()) {
             runner.job = context.job(HousekeepingJob.everyNode(JOB, context.setting(INTERVAL), runner::run));
         }
@@ -148,7 +151,7 @@ public final class Recurring implements Extension {
      * Every stored schedule, by topic and name, with when it runs next and last ran: this node's,
      * and those other nodes declare. For operators: the starter's endpoint and dashboard show it.
      *
-     * @throws IllegalStateException before this is installed in an engine
+     * @throws IllegalStateException unless this is installed in a running engine
      */
     public List<Status> status() {
         return installed().status();
@@ -160,17 +163,14 @@ public final class Recurring implements Extension {
      * schedule this node declares.
      *
      * @return false if this node declares no such schedule, or it isn't stored yet
-     * @throws IllegalStateException before this is installed in an engine
+     * @throws IllegalStateException unless this is installed in a running engine
      */
     public boolean runNow(String topic, String name) {
         return installed().runNow(new StoredSchedules.Key(topic, name));
     }
 
     private Runner installed() {
-        if (runners.isEmpty()) {
-            throw new IllegalStateException("Recurring isn't installed in an engine yet");
-        }
-        return runners.getFirst();
+        return runners.stream().findFirst().orElseThrow(() -> new IllegalStateException("Recurring isn't installed in a running engine"));
     }
 
     @Override

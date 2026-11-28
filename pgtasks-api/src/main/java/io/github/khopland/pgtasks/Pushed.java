@@ -23,7 +23,8 @@ public record Pushed(String identifier, Status status, @Nullable Long id) {
         /**
          * Held back until the surrounding transaction commits, and dropped if it rolls back. Happens
          * with a store that keeps its tasks outside the application's database, such as the
-         * in-memory store; the outcome is only known after the commit.
+         * in-memory store; the outcome is only known after the commit, and a failure then, such
+         * as an extension's push hook refusing it, is logged and thrown after the commit, not here.
          */
         PENDING
     }

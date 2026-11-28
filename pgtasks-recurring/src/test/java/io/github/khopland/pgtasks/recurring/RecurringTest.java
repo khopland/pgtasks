@@ -239,6 +239,19 @@ class RecurringTest {
     }
 
     @Test
+    @DisplayName("One instance outlives its engines: Run now reaches the engine that runs, and none once all stopped")
+    void an_instance_follows_the_engines_that_run() throws Exception {
+        Recurring recurring = Recurring.of(Schedule.of(REPORTS, "hourly", HOURLY, "report"));
+        close(start(recurring));
+        start(recurring);
+
+        assertThat(recurring.runNow("reports", "hourly")).isTrue();
+        await("the run, on the engine that runs", () -> ran.contains("report"));
+        engines.forEach(TaskEngine::close);
+        assertThatThrownBy(recurring::status).isInstanceOf(IllegalStateException.class).hasMessageContaining("running engine");
+    }
+
+    @Test
     @DisplayName("The schedules view shows every stored schedule, with Run now on this node's")
     void the_schedules_view() throws Exception {
         TaskEngine other = start(Recurring.of(Schedule.of(REPORTS, "elsewhere", Cron.parse("0 4 * * *"), "elsewhere")));
