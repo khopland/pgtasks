@@ -54,6 +54,7 @@ import org.springframework.boot.actuate.endpoint.web.annotation.WebEndpoint;
  * POST   /actuator/tasks/topics/{topic}/revive | discard   {"ids": "1,2"}; or {"error": "java.net.ConnectException",
  *                                                        "failedFrom": "...", "failedUntil": "..."}; or {"all": "true"}
  * POST   /actuator/tasks/topics/{topic}/release            suspended tasks: {"ids": "1,2"}; or {"identifier": "order-7"}; or {"all": "true"}
+ * POST   /actuator/tasks/topics/{topic}/run-now            delayed and retrying tasks: {"ids": "1,2"}; or {"identifier": "order-7"}; or {"all": "true"}
  * POST   /actuator/tasks/topics/{topic}/cancel             unfinished tasks but active ones: {"ids": "1,2"}; or {"identifier": "order-7"}; or {"all": "true"}
  * POST   /actuator/tasks/topics/{topic}/pause              no node claims from it until it is resumed: {}
  * POST   /actuator/tasks/topics/{topic}/resume             every node claims from it again: {}
@@ -203,8 +204,8 @@ public class TaskEndpoint {
     }
 
     /**
-     * Topic actions: revive, discard, release, cancel, pause, resume, purge; and an extension's actions, on one of
-     * its view's rows ({@code key}) or on a topic ({@code topic}).
+     * Topic actions: revive, discard, release, run-now, cancel, pause, resume, purge; and an
+     * extension's actions, on one of its view's rows ({@code key}) or on a topic ({@code topic}).
      */
     @WriteOperation
     public WebEndpointResponse<Object> act(@Selector String kind, @Selector String name, @Selector String action,
@@ -242,14 +243,22 @@ public class TaskEndpoint {
                 body.put(action.equals("revive") ? "revived" : "discarded",
                     action.equals("revive") ? engine.admin().revive(name, query) : engine.admin().discard(name, query));
             }
-            case "release", "cancel" -> {
-                boolean release = action.equals("release");
+            case "release", "run-now", "cancel" -> {
                 String only = blankToNull(identifier);
                 if (taskIds == null && only == null && !"true".equalsIgnoreCase(all)) {
-                    return badRequest("Name the " + (release ? "suspended" : "unfinished") + " tasks: \"ids\", or \"identifier\", or \"all\": \"true\" for every one");
+                    String which = switch (action) {
+                        case "release" -> "suspended";
+                        case "run-now" -> "delayed or retrying";
+                        default -> "unfinished";
+                    };
+                    return badRequest("Name the " + which + " tasks: \"ids\", or \"identifier\", or \"all\": \"true\" for every one");
                 }
                 TaskQuery query = (taskIds == null ? TaskQuery.ALL : TaskQuery.ids(taskIds)).withIdentifier(only);
-                body.put(release ? "released" : "cancelled", release ? engine.admin().release(name, query) : engine.admin().cancel(name, query));
+                switch (action) {
+                    case "release" -> body.put("released", engine.admin().release(name, query));
+                    case "run-now" -> body.put("madeReady", engine.admin().runNow(name, query));
+                    default -> body.put("cancelled", engine.admin().cancel(name, query));
+                }
             }
             case "pause" -> body.put("paused", engine.admin().pause(name));
             case "resume" -> body.put("resumed", engine.admin().resume(name));

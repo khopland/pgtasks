@@ -405,6 +405,8 @@
             <excludes>
               <!-- 0.2.0: stores take unfinished tasks out of the queue for admin().cancel(...). -->
               <exclude>io.github.khopland.pgtasks.spi.TaskStore#cancel(io.github.khopland.pgtasks.spi.StoreTransaction,int,io.github.khopland.pgtasks.admin.TaskQuery,int)</exclude>
+              <!-- 0.2.0: stores make delayed and retrying tasks ready for admin().runNow(...). -->
+              <exclude>io.github.khopland.pgtasks.spi.TaskStore#runNow(io.github.khopland.pgtasks.spi.StoreTransaction,int,io.github.khopland.pgtasks.admin.TaskQuery,int)</exclude>
               <!-- 0.2.0: state extensions keep in memory per store, and in the store's extension data. -->
               <exclude>io.github.khopland.pgtasks.spi.TaskStore#shared(java.lang.Class,java.util.function.Supplier)</exclude>
               <exclude>io.github.khopland.pgtasks.spi.TaskStore#extensionEntry(io.github.khopland.pgtasks.spi.StoreTransaction,java.lang.String,java.lang.String)</exclude>

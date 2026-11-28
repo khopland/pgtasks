@@ -31,6 +31,10 @@ break the API; the schema only ever moves forward, with migrations the store app
   retrying, suspended and dead-lettered tasks finish with the new outcome `cancelled`
   (`Outcome.CANCELLED`), kept 30 days by default (`retain.cancelled`); an active task is left to
   finish. Tasks a cancelled one held back under an ordering run next.
+- Running tasks now: `admin().runNow(...)` by id or `TaskQuery`, the endpoint's `run-now` action
+  and the dashboard's Run now button make delayed and retrying tasks ready at once, as if their
+  time had come. They keep their attempts and failures, so a further failure backs off from where
+  it was.
 - Extensions can show operators what they know and let them act on it: an `OperatorView` (a
   table with actions on its rows, and a status and actions per topic) shows in the endpoint
   (`GET /actuator/tasks/extensions/{view}`, `POST .../{view}/{action}`, and on each topic) and the
@@ -109,10 +113,11 @@ break the API; the schema only ever moves forward, with migrations the store app
   extensions keep, and version 4 (`V004__topic_pause.sql`) the `topic.paused_at` column. Applied like
   version 2. Earlier nodes ignore both, so they go on claiming from a paused topic: pause topics
   once every node runs this version.
-- `TaskStore` has new methods: `cancel`, `pauseTopic` and `resumeTopic` (a `claim` on a paused
-  topic gets nothing, and `TopicInfo` has `pausedAt`), and `extensionEntry`, `extensionEntries`,
-  `putExtensionEntry` and `deleteExtensionEntry` for extension data. A store of your own must
-  implement them, and pass the `OperatorTck` and `ExtensionDataTck` cases for them.
+- `TaskStore` has new methods: `cancel`, `runNow`, `pauseTopic` and `resumeTopic` (a `claim` on a
+  paused topic gets nothing, and `TopicInfo` has `pausedAt`), and `extensionEntry`,
+  `extensionEntries`, `putExtensionEntry` and `deleteExtensionEntry` for extension data. A store of
+  your own must implement them, and pass the `OperatorTck`, `TopicTck` and `ExtensionDataTck` cases
+  for them.
 
 ## [0.1.0] - 2026-11-27
 
