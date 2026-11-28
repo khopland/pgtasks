@@ -6,7 +6,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -150,11 +149,6 @@ public final class Decisions {
         public Builder decideAll(Collection<? extends Task<?>> tasks, Decision decision) {
             tasks.forEach(task -> decide(task, decision));
             return this;
-        }
-
-        /** The ids of the tasks decided so far. */
-        public Set<Long> decided() {
-            return Set.copyOf(verdicts.keySet());
         }
 
         /** The decisions so far; the builder can go on. */

@@ -103,7 +103,7 @@ final class QueueDesign implements Design {
     public void complete(int ignored, List<Claimed> claimed) throws SQLException {
         try (StoreTransaction transaction = store.begin()) {
             store.complete(transaction, topic, node, claimed.stream()
-                .map(each -> new TaskStore.Completion(each.id(), each.attempt(), null, new TaskStore.Resolution.Finished(TaskStore.Outcome.SUCCEEDED, null)))
+                .map(each -> new TaskStore.Completion(each.id(), each.attempt(), null, new TaskStore.Resolution.Finished(Outcome.SUCCEEDED, null)))
                 .toList());
             transaction.commit();
         }

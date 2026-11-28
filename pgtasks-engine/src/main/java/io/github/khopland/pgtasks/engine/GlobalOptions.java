@@ -9,9 +9,6 @@ import io.github.khopland.pgtasks.Outcome;
 /** Settings shared by every module. */
 public interface GlobalOptions {
 
-    /** This node's name, shown in pgtasks.node and the logs; see {@link TaskEngineBuilder#node}. */
-    GlobalOptions node(String name);
-
     /**
      * How often this node records that it is alive (15 s by default), and how long a node may stay
      * silent before another requeues its tasks (10 minutes). {@link TaskEngineBuilder#heartbeat}

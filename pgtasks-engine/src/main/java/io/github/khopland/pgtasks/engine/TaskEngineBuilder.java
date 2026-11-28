@@ -102,10 +102,7 @@ public final class TaskEngineBuilder {
         return this;
     }
 
-    /**
-     * This node's name, shown in pgtasks.node and in logs, such as the application's name. A
-     * {@link TaskGlobals} that sets {@link GlobalOptions#node} takes precedence.
-     */
+    /** This node's name, shown in pgtasks.node and in logs, such as the application's name; {@code node} by default. */
     public TaskEngineBuilder node(String name) {
         this.node = Objects.requireNonNull(name);
         return this;
@@ -392,14 +389,6 @@ public final class TaskEngineBuilder {
     private final class Globals implements GlobalOptions, GlobalOptions.HousekeepingOptions {
         EngineSettings settings = EngineSettings.defaults(node);
         final Spec defaults = new Spec(Source.GLOBAL_DEFAULTS);
-
-        @Override
-        public GlobalOptions node(String name) {
-            settings = new EngineSettings(name, settings.heartbeat(), settings.expiry(), settings.promoteInterval(), settings.maxInFlightBatches(),
-                settings.notifier(), settings.transactions(), settings.codecs(), settings.snapshotInterval(), settings.purgeInterval(), settings.observer(),
-                settings.expiries());
-            return this;
-        }
 
         @Override
         public GlobalOptions heartbeat(Duration interval, Duration expiry) {

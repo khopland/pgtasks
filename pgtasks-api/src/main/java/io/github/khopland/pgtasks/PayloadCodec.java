@@ -31,19 +31,36 @@ public interface PayloadCodec<T> {
     /**
      * A codec for a binary format, stored as Base64 text (RFC 4648, with padding): a third larger
      * than the bytes, and opaque in SQL and in the endpoint, but every store, view and tool reads
-     * it as it reads any payload. For instance {@code PayloadCodec.binary(Invoice::toByteArray, Invoice::parseFrom)}
-     * with a parser that throws no checked exception. Give it a {@link #type()} by wrapping it if
-     * the format is versioned.
+     * it as it reads any payload. For instance, with Protobuf,
+     * {@code PayloadCodec.binary(Invoice::toByteArray, Invoice::parseFrom)}: a parser that throws,
+     * checked exceptions included, makes the task a dead letter at once, as any payload that can't
+     * be decoded does. Give it a {@link #type()} by wrapping it if the format is versioned.
      */
-    static <T> PayloadCodec<T> binary(Function<T, byte[]> encoder, Function<byte[], T> decoder) {
+    static <T> PayloadCodec<T> binary(Function<T, byte[]> encoder, BinaryDecoder<T> decoder) {
         Objects.requireNonNull(encoder, "encoder");
         Objects.requireNonNull(decoder, "decoder");
-        return of(payload -> Base64.getEncoder().encodeToString(encoder.apply(payload)), data -> decoder.apply(Base64.getDecoder().decode(data)));
+        return of(payload -> Base64.getEncoder().encodeToString(encoder.apply(payload)), data -> {
+            byte[] bytes = Base64.getDecoder().decode(data);
+            try {
+                return decoder.decode(bytes);
+            } catch (RuntimeException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new IllegalArgumentException("Could not decode the payload: " + e.getMessage(), e);
+            }
+        });
+    }
+
+    /** Reads a payload from its bytes, for {@link #binary}; it may throw, as Protobuf's {@code parseFrom} does. */
+    @FunctionalInterface
+    interface BinaryDecoder<T> {
+        /** The payload these bytes hold. */
+        T decode(byte[] bytes) throws Exception;
     }
 
     /** Byte arrays as they are, stored as Base64 text; see {@link #binary}. */
     static PayloadCodec<byte[]> bytes() {
-        return binary(Function.identity(), Function.identity());
+        return binary(Function.identity(), bytes -> bytes);
     }
 
     /** A codec from two functions, with no {@link #type()}. */

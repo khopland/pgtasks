@@ -704,8 +704,8 @@ class ExtensionHooksTest {
              TaskEngine sending = builder(store).extension(sender).build().start()) {
             EngineFixture.await("the heartbeat's reload", Duration.ofSeconds(5), () -> reloads.contains(Set.of()));
             sender.context.transact("Telling", transaction -> {
-                sender.context.store().notify(transaction, "pause", "orders");
-                sender.context.store().notify(transaction, "pause", "payments");
+                sender.context.store().send(transaction, "pause", "orders");
+                sender.context.store().send(transaction, "pause", "payments");
                 return null;
             });
             assertThatThrownBy(() -> builder(store).extension(Extension.of("x", context -> context.channel("job", () -> { }))).build())

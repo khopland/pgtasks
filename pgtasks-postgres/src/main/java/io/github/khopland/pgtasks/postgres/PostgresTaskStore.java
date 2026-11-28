@@ -1216,7 +1216,7 @@ public final class PostgresTaskStore implements TaskStore {
     }
 
     @Override
-    public int release(StoreTransaction transaction, int topicId, int nodeId, List<Completion> completions) throws SQLException {
+    public int completeMatching(StoreTransaction transaction, int topicId, int nodeId, List<Completion> completions) throws SQLException {
         Connection connection = transaction.connection();
         return apply(connection, topicId, nodeId, completions).size();
     }
@@ -1255,10 +1255,7 @@ public final class PostgresTaskStore implements TaskStore {
                 Resolution.Finished resolution = (Resolution.Finished) completion.resolution();
                 ids[index] = completion.taskId();
                 attempts[index] = completion.attempt();
-                outcomes[index] = switch (resolution.outcome()) {
-                    case SUCCEEDED -> "succeeded";
-                    case FILTERED -> "filtered";
-                };
+                outcomes[index] = resolution.outcome().label();
                 outputs[index] = storable(resolution.output());
             }
             NamedSql.Parameters parameters = NamedSql.parameters()
@@ -1686,7 +1683,7 @@ public final class PostgresTaskStore implements TaskStore {
     }
 
     @Override
-    public void notify(StoreTransaction transaction, String channel, String payload) throws SQLException {
+    public void send(StoreTransaction transaction, String channel, String payload) throws SQLException {
         if (!Notifier.CHANNEL.matcher(channel).matches() || channel.equals("ready")) {
             throw new IllegalArgumentException("Invalid channel '" + channel + "': a lowercase word other than ready");
         }

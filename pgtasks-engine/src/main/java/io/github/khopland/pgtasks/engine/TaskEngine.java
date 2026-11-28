@@ -587,7 +587,7 @@ public final class TaskEngine implements AutoCloseable {
             }
         }
         for (Map.Entry<Integer, List<TaskStore.Completion>> entry : orphans.entrySet()) {
-            int released = EngineCore.transact(store, transaction -> store.release(transaction, entry.getKey(), node, entry.getValue()));
+            int released = EngineCore.transact(store, transaction -> store.completeMatching(transaction, entry.getKey(), node, entry.getValue()));
             if (released > 0) {
                 LOGGER.warn("Released {} task(s) this node held but wasn't processing", released);
                 wakeById(entry.getKey());
@@ -903,7 +903,7 @@ public final class TaskEngine implements AutoCloseable {
             // A leader job whose lease another node holds: that node runs it, told on the job channel.
             try {
                 EngineCore.transact(store, transaction -> {
-                    store.notify(transaction, JOB_CHANNEL, job.lease());
+                    store.send(transaction, JOB_CHANNEL, job.lease());
                     return null;
                 });
             } catch (Exception e) {
@@ -922,7 +922,7 @@ public final class TaskEngine implements AutoCloseable {
 
         @Override
         public void send(StoreTransaction transaction, String payload) throws java.sql.SQLException {
-            store.notify(Objects.requireNonNull(transaction, "transaction"), name, Objects.requireNonNull(payload, "payload"));
+            store.send(Objects.requireNonNull(transaction, "transaction"), name, Objects.requireNonNull(payload, "payload"));
         }
     }
 

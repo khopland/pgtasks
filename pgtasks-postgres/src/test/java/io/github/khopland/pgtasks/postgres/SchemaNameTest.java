@@ -114,12 +114,12 @@ class SchemaNameTest {
         }
         PostgresTaskStore store = new PostgresTaskStore(database.dataSource(), SchemaMode.VALIDATE, schema);
         try (var transaction = store.begin()) {
-            assertThatThrownBy(() -> store.notify(transaction, channel, "x"))
+            assertThatThrownBy(() -> store.send(transaction, channel, "x"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("longer than the 63 characters Postgres keeps");
         }
         try (var transaction = store.begin()) {
-            store.notify(transaction, "c".repeat(12), "fits");
+            store.send(transaction, "c".repeat(12), "fits");
         }
     }
 

@@ -209,7 +209,7 @@ public interface ExtensionContext {
          * Sends a message on the channel in this transaction: once it commits, the reloads on the
          * channel get the payload, on every node of every application that shares the store, and
          * none do if it rolls back. Keep the payload short, such as a topic's name; see
-         * {@link TaskStore#notify}.
+         * {@link TaskStore#send}.
          */
         void send(StoreTransaction transaction, String payload) throws SQLException;
     }

@@ -11,6 +11,7 @@ import java.util.stream.IntStream;
 
 import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.Ordering;
+import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.Pushed;
 import io.github.khopland.pgtasks.admin.QueueCounts;
 import io.github.khopland.pgtasks.admin.TaskView;
@@ -169,12 +170,12 @@ public abstract class StoreFixture implements AutoCloseable {
 
     /** Finished: succeeded. */
     public static Resolution succeeded() {
-        return new Resolution.Finished(TaskStore.Outcome.SUCCEEDED, null);
+        return new Resolution.Finished(Outcome.SUCCEEDED, null);
     }
 
     /** Finished: filtered, for this reason. */
     public static Resolution filtered(String reason) {
-        return new Resolution.Finished(TaskStore.Outcome.FILTERED, reason);
+        return new Resolution.Finished(Outcome.FILTERED, reason);
     }
 
     /** A counted failure that backs off this long. */

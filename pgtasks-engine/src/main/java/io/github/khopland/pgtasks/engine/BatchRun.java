@@ -27,6 +27,7 @@ import io.github.khopland.pgtasks.BatchResource;
 import io.github.khopland.pgtasks.Creation;
 import io.github.khopland.pgtasks.Decision;
 import io.github.khopland.pgtasks.Decisions;
+import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.Push;
 import io.github.khopland.pgtasks.Pushed;
@@ -39,7 +40,6 @@ import io.github.khopland.pgtasks.spi.StaleClaimException;
 import io.github.khopland.pgtasks.spi.StoreTransaction;
 import io.github.khopland.pgtasks.spi.TaskStore.ClaimedTask;
 import io.github.khopland.pgtasks.spi.TaskStore.Completion;
-import io.github.khopland.pgtasks.spi.TaskStore.Outcome;
 import io.github.khopland.pgtasks.spi.TaskStore.Resolution;
 import io.github.khopland.pgtasks.spi.TaskStore.WaitState;
 import io.github.khopland.pgtasks.spi.TaskStore;
@@ -248,7 +248,7 @@ final class BatchRun<T> {
                 new Resolution.Waiting(WaitState.RETRYING, UNEXPECTED_BACKOFF, true, error)))
             .toList();
         try {
-            core.transactRetrying("Recording a failed batch in " + topic.ref(), transaction -> core.store().release(transaction, worker.topicId(), core.nodeId(), failures));
+            core.transactRetrying("Recording a failed batch in " + topic.ref(), transaction -> core.store().completeMatching(transaction, worker.topicId(), core.nodeId(), failures));
         } catch (Exception recording) {
             LOGGER.error("Could not record the failure; the tasks stay active until this node's claims expire", recording);
         }
@@ -563,7 +563,7 @@ final class BatchRun<T> {
             List<Completion> failures = claims.values().stream()
                 .map(claim -> completion(claim, Decision.failed(e), probe && !notRun.contains(claim.id()))).toList();
             try {
-                core.transactRetrying("Recording a failed batch in " + topic.ref(), transaction -> core.store().release(transaction, worker.topicId(), core.nodeId(), failures));
+                core.transactRetrying("Recording a failed batch in " + topic.ref(), transaction -> core.store().completeMatching(transaction, worker.topicId(), core.nodeId(), failures));
                 observation.completed(results(failures));
                 if (!core.listeners().isEmpty()) {
                     tell(topic, completed(failures, claims, id -> e));
@@ -679,7 +679,7 @@ final class BatchRun<T> {
             return new Completion(claim.id(), claim.attempt(), claim.claimedAt(), RELEASE);
         }).toList();
         try {
-            core.transactRetrying("Releasing tasks in " + worker.topic().ref(), transaction -> core.store().release(transaction, worker.topicId(), core.nodeId(), releases));
+            core.transactRetrying("Releasing tasks in " + worker.topic().ref(), transaction -> core.store().completeMatching(transaction, worker.topicId(), core.nodeId(), releases));
         } catch (Exception e) {
             LOGGER.warn("Could not release tasks {}; they stay active until this node's claims expire", ids, e);
         }

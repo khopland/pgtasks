@@ -105,7 +105,7 @@ class ExtensionTest {
              TaskEngine other = builder(store).extension(sending).build().start()) {
             int before = reloads.get();
             try (var transaction = sender[0].store().begin()) {
-                sender[0].store().notify(transaction, "settings", "changed");
+                sender[0].store().send(transaction, "settings", "changed");
                 transaction.commit();
             }
             EngineFixture.await("the reload on the other node", Duration.ofSeconds(5), () -> reloads.get() > before);

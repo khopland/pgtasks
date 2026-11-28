@@ -16,6 +16,7 @@ import java.util.function.Supplier;
 
 import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.Ordering;
+import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.Pushed;
 import io.github.khopland.pgtasks.admin.NodeView;
 import io.github.khopland.pgtasks.admin.DeadLetterQuery;
@@ -141,7 +142,7 @@ public interface TaskStore {
      * payload short, such as an id: Postgres refuses one of 8000 bytes or more, failing the
      * transaction, and the listener should read what changed from the store anyway.
      */
-    void notify(StoreTransaction transaction, String channel, String payload) throws SQLException;
+    void send(StoreTransaction transaction, String channel, String payload) throws SQLException;
 
     /**
      * Claims up to {@code request.limit()} ready tasks, honouring the ordering, and none from a
@@ -160,12 +161,12 @@ public interface TaskStore {
      * Like {@link #complete}, but applies whatever still matches and skips the rest. For
      * recording failures after a completion transaction rolled back. Returns how many matched.
      */
-    int release(StoreTransaction transaction, int topicId, int nodeId, List<Completion> completions) throws SQLException;
+    int completeMatching(StoreTransaction transaction, int topicId, int nodeId, List<Completion> completions) throws SQLException;
 
     /**
      * Leaves an error on tasks this node still holds active, and changes nothing else, so
      * operators can see why a task stays active: its handler ignored cancellation and still runs.
-     * Only claims that still match, by node and attempt as in {@link #release}. Returns how many
+     * Only claims that still match, by node and attempt as in {@link #completeMatching}. Returns how many
      * it marked.
      */
     int noteError(StoreTransaction transaction, int topicId, int nodeId, List<ActiveClaim> claims, String error) throws SQLException;
@@ -315,7 +316,7 @@ public interface TaskStore {
      * Deletes up to {@code limit} finished tasks with this outcome that completed before the cutoff.
      * Unfinished tasks are never touched. Returns how many were deleted.
      */
-    int purge(StoreTransaction transaction, int topicId, io.github.khopland.pgtasks.Outcome outcome, Instant completedBefore, int limit) throws SQLException;
+    int purge(StoreTransaction transaction, int topicId, Outcome outcome, Instant completedBefore, int limit) throws SQLException;
 
     /**
      * Deletes up to {@code limit} of a topic's finished tasks, whatever their outcome, with their
@@ -335,10 +336,10 @@ public interface TaskStore {
      * starts with the topic, so the last one to start wins; a topic nobody set it for keeps its
      * tasks forever. An outcome that isn't listed is kept forever.
      */
-    void setRetention(StoreTransaction transaction, int topicId, Map<io.github.khopland.pgtasks.Outcome, Period> retention) throws SQLException;
+    void setRetention(StoreTransaction transaction, int topicId, Map<Outcome, Period> retention) throws SQLException;
 
     /** The recorded retention of every topic that has one, by topic id. */
-    Map<Integer, Map<io.github.khopland.pgtasks.Outcome, Period>> retention(StoreTransaction transaction) throws SQLException;
+    Map<Integer, Map<Outcome, Period>> retention(StoreTransaction transaction) throws SQLException;
 
     /** Records every topic's queue counts now. */
     void snapshotCounts(StoreTransaction transaction) throws SQLException;
@@ -426,7 +427,7 @@ public interface TaskStore {
 
     /**
      * Takes the matching unfinished tasks out of the queue, the lowest ids first: they finish as
-     * {@link io.github.khopland.pgtasks.Outcome#CANCELLED cancelled}, with the attempts they took,
+     * {@link Outcome#CANCELLED cancelled}, with the attempts they took,
      * and never run. Ready, delayed, retrying, suspended and dead-lettered tasks are taken, in the
      * states the query names if it names any; active ones never are, since a node runs them and its
      * completion must still find them. Like {@link #revive}, it skips rows another transaction
@@ -563,8 +564,18 @@ public interface TaskStore {
     /** Whether a completed task leaves the queue or waits in it. */
     sealed interface Resolution {
 
-        /** The task leaves the queue with this outcome. */
+        /**
+         * The task leaves the queue with this outcome, which a completion gives only as
+         * {@link Outcome#SUCCEEDED} or {@link Outcome#FILTERED}.
+         *
+         * @param output what a success keeps, or a filter's reason, or null
+         */
         record Finished(Outcome outcome, @Nullable String output) implements Resolution {
+            public Finished {
+                if (outcome != Outcome.SUCCEEDED && outcome != Outcome.FILTERED) {
+                    throw new IllegalArgumentException("A completion finishes a task as succeeded or filtered, not " + outcome);
+                }
+            }
         }
 
         /**
@@ -583,14 +594,6 @@ public interface TaskStore {
                 }
             }
         }
-    }
-
-    /** How a completion finishes a task; the other outcomes come from operators and pushes. */
-    enum Outcome {
-        /** Its handler decided success. */
-        SUCCEEDED,
-        /** Its handler decided it wasn't needed. */
-        FILTERED
     }
 
     /** What a task that stays in the queue waits in. */
