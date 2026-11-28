@@ -80,6 +80,7 @@ public interface ExtensionContext {
     /** Work in a store transaction; see {@link #transact}. */
     @FunctionalInterface
     interface Work<R extends @Nullable Object> {
+        /** Runs in the transaction; what it returns, {@code transact} returns. */
         R run(StoreTransaction transaction) throws Exception;
     }
 
@@ -259,6 +260,7 @@ public interface ExtensionContext {
     /** A start or stop action; see {@link #onStart} and {@link #onStop}. */
     @FunctionalInterface
     interface Callback {
+        /** Runs the action; a start action that throws fails the start. */
         void run() throws Exception;
     }
 }

@@ -21,11 +21,17 @@ public final class LocalTransactions implements TransactionBinding {
 
     private static final ScopedValue<Scope> CURRENT = ScopedValue.newInstance();
 
+    /** The work in a transaction; see {@link #inTransaction}. */
     @FunctionalInterface
     public interface Callback<T> {
+        /** Runs in the transaction; what it returns, {@code inTransaction} returns. */
         T run() throws Exception;
     }
 
+    /**
+     * Runs the callback in a transaction: its pushes are applied when it returns, and dropped when
+     * it throws. Does not nest.
+     */
     public <T> T inTransaction(Callback<T> callback) throws Exception {
         if (CURRENT.isBound()) {
             throw new IllegalStateException("Already in a transaction");

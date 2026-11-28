@@ -201,6 +201,7 @@ public record Retry(int maxAttempts, Duration initial, double multiplier, Durati
         return all;
     }
 
+    /** Whether the policy never gives up: no limit on attempts and no time budget. */
     public boolean isForever() {
         return maxAttempts == FOREVER && budget == null;
     }

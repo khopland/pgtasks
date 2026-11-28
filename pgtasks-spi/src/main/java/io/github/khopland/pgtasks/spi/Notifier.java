@@ -16,6 +16,7 @@ public interface Notifier extends AutoCloseable {
     /** What a channel name looks like: a lowercase word, so it can be part of a database identifier. */
     Pattern CHANNEL = Pattern.compile("[a-z][a-z0-9_]{0,30}");
 
+    /** Told of what the notifier delivers, on the notifier's own thread: keep each call short. */
     interface Listener {
 
         /** A topic got ready work. */

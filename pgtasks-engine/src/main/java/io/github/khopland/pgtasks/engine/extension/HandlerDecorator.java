@@ -10,5 +10,6 @@ import io.github.khopland.pgtasks.TopicRef;
  */
 public interface HandlerDecorator {
 
+    /** The handler to run for the topic: this one, wrapped, or as it is. */
     <T> BatchHandler<T> decorate(TopicRef<T> topic, BatchHandler<T> handler);
 }

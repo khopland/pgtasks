@@ -14,8 +14,13 @@ public interface TaskRegistry {
     /** Defaults for the topics this configurer registers, whichever order they are called in. */
     TaskRegistry defaults(Consumer<TopicOptions> defaults);
 
+    /**
+     * A topic this module processes, with its handler and what differs from the defaults. Each
+     * topic is registered by one configurer only; a second registration fails the build.
+     */
     <T> TaskRegistry topic(TopicRef<T> topic, BatchHandler<T> handler, Consumer<TopicOptions> options);
 
+    /** A topic with the defaults; see {@link #topic(TopicRef, BatchHandler, Consumer)}. */
     default <T> TaskRegistry topic(TopicRef<T> topic, BatchHandler<T> handler) {
         return topic(topic, handler, options -> { });
     }
@@ -29,6 +34,7 @@ public interface TaskRegistry {
         return topic(topic, BatchHandler.each(handler));
     }
 
+    /** A topic whose tasks are handled one at a time, with options; see {@link #eachTask(TopicRef, TaskHandler)}. */
     default <T> TaskRegistry eachTask(TopicRef<T> topic, TaskHandler<T> handler, Consumer<TopicOptions> options) {
         return topic(topic, BatchHandler.each(handler), options);
     }
@@ -41,10 +47,12 @@ public interface TaskRegistry {
      */
     TaskRegistry pushesTo(TopicRef<?>... topics);
 
+    /** A topic by name and payload type, for code without a {@link TopicRef} constant. */
     default <T> TaskRegistry topic(String name, Class<T> type, BatchHandler<T> handler) {
         return topic(TopicRef.of(name, type), handler);
     }
 
+    /** A topic by name and payload type, with options. */
     default <T> TaskRegistry topic(String name, Class<T> type, BatchHandler<T> handler, Consumer<TopicOptions> options) {
         return topic(TopicRef.of(name, type), handler, options);
     }
@@ -55,6 +63,7 @@ public interface TaskRegistry {
         return this;
     }
 
+    /** Several topics with one handler and the defaults. */
     default <T> TaskRegistry topics(List<String> names, Class<T> type, BatchHandler<T> handler) {
         return topics(names, type, handler, options -> { });
     }
@@ -68,10 +77,14 @@ public interface TaskRegistry {
         return this;
     }
 
+    /** Several topics of one payload type with one handler and the defaults. */
     default <T> TaskRegistry topics(List<TopicRef<T>> topics, BatchHandler<T> handler) {
         return topics(topics, handler, options -> { });
     }
 
-    /** How payloads of this type are stored, for this module's topics and pushes. */
+    /**
+     * How payloads of this type are stored. Codecs are engine-wide, for every topic of the type:
+     * two configurers giving one type different codecs fail the build.
+     */
     <T> TaskRegistry codec(Class<T> type, PayloadCodec<T> codec);
 }

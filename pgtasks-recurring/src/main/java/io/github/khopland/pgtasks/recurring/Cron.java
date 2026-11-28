@@ -88,14 +88,21 @@ public final class Cron {
         return parse(expression, ZoneOffset.UTC);
     }
 
+    /**
+     * A schedule in this time zone, so {@code 0 9 * * *} fires at nine local time all year.
+     *
+     * @throws IllegalArgumentException if the expression isn't valid, or never fires
+     */
     public static Cron parse(String expression, ZoneId zone) {
         return new Cron(Objects.requireNonNull(expression, "expression").trim(), Objects.requireNonNull(zone, "zone"));
     }
 
+    /** The expression as given, trimmed. */
     public String expression() {
         return expression;
     }
 
+    /** The time zone the expression is read in. */
     public ZoneId zone() {
         return zone;
     }

@@ -13,6 +13,7 @@ import org.jspecify.annotations.Nullable;
  */
 public record Pushed(String identifier, Status status, @Nullable Long id) {
 
+    /** What a push did with one creation. */
     public enum Status {
         /** Stored and queued. */
         QUEUED,
@@ -28,6 +29,7 @@ public record Pushed(String identifier, Status status, @Nullable Long id) {
         PENDING
     }
 
+    /** The new task's id, if one was stored. */
     public OptionalLong findId() {
         return id == null ? OptionalLong.empty() : OptionalLong.of(id);
     }

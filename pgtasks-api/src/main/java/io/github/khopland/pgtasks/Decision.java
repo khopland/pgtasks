@@ -70,6 +70,7 @@ public sealed interface Decision {
         }
     }
 
+    /** Like {@link #failed(Throwable)}, with a message and no exception. */
     static Decision failed(String message) {
         return new Failed(message, null);
     }
@@ -103,6 +104,7 @@ public sealed interface Decision {
         }
     }
 
+    /** @param reason why the task wasn't needed, kept on the task, or null */
     record Filtered(@Nullable String reason) implements Decision {
         @Override
         public int severity() {
@@ -110,6 +112,7 @@ public sealed interface Decision {
         }
     }
 
+    /** @param delay how long the task waits before it runs again */
     record Later(Duration delay) implements Decision {
         public Later {
             Objects.requireNonNull(delay, "delay");
@@ -122,6 +125,7 @@ public sealed interface Decision {
         }
     }
 
+    /** Waits until it is released; see {@link #suspended()}. */
     record Suspended() implements Decision {
         static final Suspended INSTANCE = new Suspended();
 
@@ -131,6 +135,11 @@ public sealed interface Decision {
         }
     }
 
+    /**
+     * @param message the failure's message, kept on the task, or null
+     * @param cause   what was thrown, if anything: its type decides whether the retry policy counts
+     *                it or dead-letters at once
+     */
     record Failed(@Nullable String message, @Nullable Throwable cause) implements Decision {
         @Override
         public int severity() {

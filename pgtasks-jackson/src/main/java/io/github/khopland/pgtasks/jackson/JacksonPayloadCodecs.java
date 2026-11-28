@@ -21,6 +21,7 @@ public class JacksonPayloadCodecs implements PayloadCodecs {
 
     private final JsonMapper mapper;
 
+    /** JSON as this mapper writes and reads it, such as the application's, with its modules. */
     public JacksonPayloadCodecs(JsonMapper mapper) {
         this.mapper = mapper;
     }

@@ -38,6 +38,7 @@ public final class PostgresNotifier implements Notifier {
     /** Opens the listening connection. It should not come from the application's pool. */
     @FunctionalInterface
     public interface ConnectionFactory {
+        /** A new connection, opened again after one breaks. */
         Connection open() throws SQLException;
     }
 

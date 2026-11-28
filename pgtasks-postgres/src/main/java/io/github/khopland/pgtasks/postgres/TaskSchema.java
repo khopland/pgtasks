@@ -81,8 +81,10 @@ public final class TaskSchema {
     /** {@code pgtasks.} where it starts a qualified name in the store's SQL. */
     private static final Pattern QUALIFIED = Pattern.compile("(?<![\\w.\"$])pgtasks\\.(?=[a-z_])");
 
+    /** Where the SQL files are on the class path, for Flyway's {@code locations}. */
     public static final String LOCATION = "io/github/khopland/pgtasks/postgres/db";
 
+    /** The Liquibase changelog to include. */
     public static final String LIQUIBASE_CHANGELOG = LOCATION + "/changelog.xml";
 
     /** The files, in the order a DBA pipeline runs them: versioned by version, then repeatable by name. */
@@ -204,10 +206,16 @@ public final class TaskSchema {
         }
     }
 
+    /** Prepares the default schema as {@code mode} says; see {@link #prepare(DataSource, SchemaMode, String)}. */
     public static Optional<Status> prepare(DataSource dataSource, SchemaMode mode) throws SQLException {
         return prepare(dataSource, mode, DEFAULT_SCHEMA);
     }
 
+    /**
+     * Migrates the schema, validates it, or leaves it alone, as {@code mode} says.
+     *
+     * @return the schema's status, or empty for {@link SchemaMode#NONE}
+     */
     public static Optional<Status> prepare(DataSource dataSource, SchemaMode mode, String schema) throws SQLException {
         return switch (mode) {
             case MIGRATE -> Optional.of(migrate(dataSource, schema));

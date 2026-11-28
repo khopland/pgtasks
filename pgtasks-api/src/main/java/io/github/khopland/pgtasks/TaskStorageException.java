@@ -8,10 +8,12 @@ import java.sql.SQLException;
  */
 public class TaskStorageException extends RuntimeException {
 
+    /** A failure the database reported. */
     public TaskStorageException(String message, SQLException cause) {
         super(message, cause);
     }
 
+    /** A failure on the way to or from the database, such as a pool that gave no connection. */
     public TaskStorageException(String message, Throwable cause) {
         super(message, cause);
     }

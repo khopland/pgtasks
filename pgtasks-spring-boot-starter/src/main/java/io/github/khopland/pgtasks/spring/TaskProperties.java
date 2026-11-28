@@ -86,7 +86,13 @@ public record TaskProperties(
     Map<String, String> extensions
 ) {
 
-    public enum Store { POSTGRES, MEMORY }
+    /** Where tasks live; see {@code pgtasks.store}. */
+    public enum Store {
+        /** In the application's Postgres, through its DataSource. */
+        POSTGRES,
+        /** In memory, for local runs and tests. */
+        MEMORY
+    }
 
     public TaskProperties {
         topics = topics == null ? Map.of() : topics;

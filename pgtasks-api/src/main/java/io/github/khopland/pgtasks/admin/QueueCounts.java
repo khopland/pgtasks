@@ -15,6 +15,7 @@ import org.jspecify.annotations.Nullable;
 public record QueueCounts(long scheduled, long retrying, long ready, long active, long suspended, long deadLetters, long due,
                           @Nullable Instant nextRunAt, @Nullable Instant oldestReadyAt, long failing, @Nullable Instant oldestFailingAt) {
 
+    /** Every unfinished task: the states together, without {@code due}, which they include. */
     public long total() {
         return scheduled + retrying + ready + active + suspended + deadLetters;
     }

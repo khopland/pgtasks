@@ -42,14 +42,21 @@ public final class EngineHealth {
         this.jobs = List.copyOf(jobs);
     }
 
+    /** Whether wake-ups reach this node through notifications. */
     public enum Notifications {
         /** None configured: the engine relies on polling. */
         NONE,
+        /** Listening: pushes wake the topics at once. */
         CONNECTED,
         /** Reconnecting; polling still finds the work, only later. */
         DISCONNECTED
     }
 
+    /**
+     * A claim whose handler ignored cancellation after the batch deadline and still runs.
+     *
+     * @param running how long since it was claimed
+     */
     public record StuckClaim(String topic, long taskId, int attempt, Instant claimedAt, Duration running) {
     }
 
@@ -150,6 +157,7 @@ public final class EngineHealth {
             this.until = Objects.requireNonNull(until, "until");
         }
 
+        /** The topic held back. */
         public String topic() {
             return topic;
         }
@@ -216,10 +224,12 @@ public final class EngineHealth {
             this.failuresInARow = failuresInARow;
         }
 
+        /** The job's name. */
         public String name() {
             return name;
         }
 
+        /** Whether it runs on every node or on the one holding its lease. */
         public HousekeepingJob.Scope scope() {
             return scope;
         }

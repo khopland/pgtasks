@@ -57,12 +57,19 @@ public final class TaskMetrics implements MeterBinder {
     // Every gauge holds this binder strongly: Micrometer's default weak reference let an
     // instance bound by hand, without a reference kept, be collected, and its gauges read NaN.
 
+    /** Topics in the last snapshot. */
     public static final String TOPICS = "pgtasks.queue.topics";
+    /** Unfinished tasks per topic and state. */
     public static final String QUEUE = "pgtasks.queue";
+    /** Seconds since the oldest ready task of a topic was pushed. */
     public static final String OLDEST_READY = "pgtasks.queue.oldest.ready";
+    /** Unfinished tasks of a topic whose last run failed. */
     public static final String FAILING = "pgtasks.queue.failing";
+    /** Seconds since the longest-failing task of a topic first failed. */
     public static final String OLDEST_FAILING = "pgtasks.queue.oldest.failing";
+    /** Seconds since a topic's counts were taken. */
     public static final String SNAPSHOT_AGE = "pgtasks.queue.snapshot.age";
+    /** Seconds a claim gate has held a topic back on this node. */
     public static final String HELD = "pgtasks.claims.held";
 
     private static final Logger LOGGER = LoggerFactory.getLogger(TaskMetrics.class);
@@ -91,6 +98,10 @@ public final class TaskMetrics implements MeterBinder {
         this(engine.admin()::snapshots, engine::prepared, Duration.ofSeconds(10), InstantSource.system(), engine::heldTopics);
     }
 
+    /**
+     * Reads snapshots from elsewhere, such as a monitoring service without an engine of its own,
+     * at most every {@code refresh}. {@value #HELD} is then always 0: only an engine knows its gates.
+     */
     public TaskMetrics(Callable<List<TopicSnapshot>> snapshots, Duration refresh, InstantSource clock) {
         this(snapshots, () -> true, refresh, clock, List::of);
     }

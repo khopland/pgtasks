@@ -49,12 +49,13 @@ public record Task<T>(
 
     /**
      * A key that stays the same across automatic retries of this task, for deduplicating
-     * external effects. An explicit recreate creates a new task and so a new key.
+     * external effects. Pushing the work again makes a new task, and so a new key.
      */
     public String idempotencyKey() {
         return topic.name() + "/" + id;
     }
 
+    /** The reference, if the task was pushed with one. */
     public Optional<String> findReference() {
         return Optional.ofNullable(reference);
     }
@@ -64,6 +65,7 @@ public record Task<T>(
         return Optional.ofNullable(headers.get(name));
     }
 
+    /** The task whose handler pushed this one, if a handler did. */
     public OptionalLong findParentId() {
         return parentId == null ? OptionalLong.empty() : OptionalLong.of(parentId);
     }

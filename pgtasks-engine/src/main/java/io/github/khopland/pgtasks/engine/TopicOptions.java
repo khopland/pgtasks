@@ -11,19 +11,28 @@ import io.github.khopland.pgtasks.engine.extension.SettingKey;
 /** What differs from the defaults for a topic, or for a group of topics. */
 public interface TopicOptions {
 
+    /** The most tasks claimed per batch; 100 by default. */
     TopicOptions batchSize(int tasks);
 
-    /** Batches in flight per topic on one node. */
+    /** Batches in flight per topic on one node; 2 by default. */
     TopicOptions concurrency(int batches);
 
+    /** Whether tasks for one identifier may run at once, and which wait for which; {@link Ordering#FIFO} by default. */
     TopicOptions ordering(Ordering ordering);
 
+    /** What a counted failure leads to; {@link Retry#standard()} by default. */
     TopicOptions retry(Retry retry);
 
+    /**
+     * How long a batch may run before it is cancelled: decisions made by then stand, and the
+     * tasks still being decided fail. 30 minutes by default.
+     */
     TopicOptions batchDeadline(Duration deadline);
 
+    /** How often the topic looks for work when no notification wakes it; 30 s by default. */
     TopicOptions pollInterval(Duration interval);
 
+    /** Resources opened once per batch, in this order; see {@link BatchResource}. */
     TopicOptions resources(BatchResource<?>... resources);
 
     /** An extension's setting; see {@link SettingKey}. */
@@ -32,5 +41,6 @@ public interface TopicOptions {
     /** How long finished tasks with this outcome are kept, counted from completion. */
     TopicOptions retain(Outcome outcome, Period period);
 
+    /** Keeps finished tasks with this outcome for good. */
     TopicOptions retainForever(Outcome outcome);
 }

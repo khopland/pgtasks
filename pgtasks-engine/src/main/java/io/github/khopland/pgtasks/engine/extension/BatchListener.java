@@ -92,6 +92,7 @@ public interface BatchListener {
             return taskId;
         }
 
+        /** The task's identifier. */
         public String identifier() {
             return identifier;
         }
@@ -101,6 +102,7 @@ public interface BatchListener {
             return attempt;
         }
 
+        /** What became of the task, as the metrics count it. */
         public TaskObserver.Result result() {
             return result;
         }
@@ -146,5 +148,6 @@ public interface BatchListener {
         }
     }
 
+    /** A batch of the topic completed: what became of each of its tasks that ran. */
     void completed(TopicRef<?> topic, List<Completed> tasks);
 }

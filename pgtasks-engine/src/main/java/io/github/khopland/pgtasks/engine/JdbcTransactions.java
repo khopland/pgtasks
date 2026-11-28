@@ -29,12 +29,15 @@ public final class JdbcTransactions implements TransactionBinding {
 
     private final DataSource dataSource;
 
+    /** Transactions on connections from this DataSource; give the engine the same one. */
     public JdbcTransactions(DataSource dataSource) {
         this.dataSource = Objects.requireNonNull(dataSource);
     }
 
+    /** The work in a transaction; see {@link #inTransaction}. */
     @FunctionalInterface
     public interface Callback<T> {
+        /** Runs on the transaction's connection; what it returns, {@code inTransaction} returns. */
         T run(Connection connection) throws Exception;
     }
 

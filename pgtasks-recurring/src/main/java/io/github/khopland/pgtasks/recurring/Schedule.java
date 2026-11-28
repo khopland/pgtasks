@@ -46,6 +46,7 @@ public record Schedule<T>(TopicRef<T> topic, String name, Cron cron, String iden
         return new Schedule<>(topic, name, cron, name, payload, Insertion.SUPERSEDE);
     }
 
+    /** Pushes each run with this identifier instead of the schedule's name. */
     public Schedule<T> withIdentifier(String identifier) {
         return new Schedule<>(topic, name, cron, identifier, payload, insertion);
     }

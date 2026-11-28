@@ -8,5 +8,6 @@ package io.github.khopland.pgtasks.engine;
 @FunctionalInterface
 public interface TaskConfigurer {
 
+    /** Registers the module's topics, and the ones it pushes to, with the registry. */
     void configure(TaskRegistry tasks);
 }
