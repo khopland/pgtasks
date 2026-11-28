@@ -1,9 +1,10 @@
 # Builds and tests every module on Linux, including the store TCK and the engine's Postgres
 # tests on an embedded Postgres (no Docker needed). The build job runs on the default Postgres
 # (embedded-postgres-binaries.version in pgtasks-parent); the postgres job repeats the
-# Postgres-dependent modules on every other supported major version. On main, once those pass, the
-# release-draft job keeps a draft GitHub release for the newest version in CHANGELOG.md; publishing
-# it starts the release workflow (RELEASING.md).
+# Postgres-dependent modules on every other supported major version, and the examples job builds
+# the examples against this commit. On main, once those pass, the release-draft job keeps a draft
+# GitHub release for the newest version in CHANGELOG.md; publishing it starts the release workflow
+# (RELEASING.md).
 name: build
 
 on:
@@ -134,6 +135,39 @@ jobs:
           path: '**/target/surefire-reports/'
           retention-days: 7
 
+  # The examples are builds of their own, each pinned to a pgtasks version. Here each is built and
+  # tested against this commit's snapshot instead, so a change that breaks one fails its pull
+  # request rather than a reader's first run. order-service's Postgres test uses Testcontainers,
+  # which finds the runner's Docker.
+  examples:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Install the snapshot
+        run: mvn -B -ntp install -DskipTests
+      - name: Build and test the examples
+        run: |
+          # The aggregator has no parent, so its first <version> is the project's.
+          version=$(sed -n 's:.*<version>\(.*\)</version>.*:\1:p' pom.xml | head -n 1)
+          for example in examples/*/; do
+            echo "::group::$example"
+            mvn -B -ntp verify -f "$example" -Dpgtasks.version="$version"
+            echo "::endgroup::"
+          done
+      - name: Keep test reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-examples
+          path: 'examples/*/target/surefire-reports/'
+          retention-days: 7
+
   fray:
     # Explores thread interleavings of the engine's coordination code (the *FrayTest classes) on
     # Fray's instrumented JDK, which the plugin downloads into target/fray.
@@ -164,7 +198,7 @@ jobs:
     # Publishing the draft creates the tag and starts the release workflow. Each green push to main
     # moves the draft to its commit while the version is unreleased.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [build, release-check, postgres, fray]
+    needs: [build, release-check, postgres, fray, examples]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
