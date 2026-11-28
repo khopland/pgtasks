@@ -11,8 +11,6 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import io.github.khopland.pgtasks.TopicRef;
@@ -73,7 +71,7 @@ public final class CircuitBreaker implements Extension {
 
     /** How long to wait between probes while open, by the store's clock: 30 s by default. Overrides take {@code 30s} or ISO-8601. */
     public static final SettingKey<Duration> PROBE_EVERY =
-        SettingKey.of("breaker.probe-every", Duration.class, Duration.ofSeconds(30), CircuitBreaker::interval).checking(every -> {
+        SettingKey.duration("breaker.probe-every", Duration.ofSeconds(30)).checking(every -> {
             if (!every.isPositive()) {
                 throw new IllegalArgumentException("must be positive, not " + every);
             }
@@ -279,22 +277,6 @@ public final class CircuitBreaker implements Extension {
         if (value < 1) {
             throw new IllegalArgumentException("must be at least 1, not " + value);
         }
-    }
-
-    private static final Pattern SHORT = Pattern.compile("(\\d+)\\s*(ms|s|m|h)");
-
-    private static Duration interval(String text) {
-        Matcher matcher = SHORT.matcher(text.trim().toLowerCase(Locale.ROOT));
-        if (!matcher.matches()) {
-            return Duration.parse(text.trim());
-        }
-        long amount = Long.parseLong(matcher.group(1));
-        return switch (matcher.group(2)) {
-            case "ms" -> Duration.ofMillis(amount);
-            case "s" -> Duration.ofSeconds(amount);
-            case "m" -> Duration.ofMinutes(amount);
-            default -> Duration.ofHours(amount);
-        };
     }
 
     @Override

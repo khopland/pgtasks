@@ -7,13 +7,10 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import io.github.khopland.pgtasks.TaskWriter;
 import io.github.khopland.pgtasks.engine.extension.Extension;
@@ -76,7 +73,7 @@ public final class Recurring implements Extension {
      * which takes {@code 5s} or ISO-8601.
      */
     public static final SettingKey<Duration> INTERVAL =
-        SettingKey.of("recurring.interval", Duration.class, DEFAULT_INTERVAL, Recurring::duration).checking(interval -> {
+        SettingKey.duration("recurring.interval", DEFAULT_INTERVAL).checking(interval -> {
             if (!interval.isPositive()) {
                 throw new IllegalArgumentException("must be positive, not " + interval);
             }
@@ -189,22 +186,6 @@ public final class Recurring implements Extension {
      *                 and is deleted 30 days after a node last declared it
      */
     public record Status(String topic, String name, String cron, String zone, Instant nextRunAt, @Nullable Instant lastRunAt, boolean declared) {
-    }
-
-    private static final Pattern SHORT = Pattern.compile("(\\d+)\\s*(ms|s|m|h)");
-
-    private static Duration duration(String text) {
-        Matcher matcher = SHORT.matcher(text.trim().toLowerCase(Locale.ROOT));
-        if (!matcher.matches()) {
-            return Duration.parse(text.trim());
-        }
-        long amount = Long.parseLong(matcher.group(1));
-        return switch (matcher.group(2)) {
-            case "ms" -> Duration.ofMillis(amount);
-            case "s" -> Duration.ofSeconds(amount);
-            case "m" -> Duration.ofMinutes(amount);
-            default -> Duration.ofHours(amount);
-        };
     }
 
     /** One engine's firing of the schedules. */

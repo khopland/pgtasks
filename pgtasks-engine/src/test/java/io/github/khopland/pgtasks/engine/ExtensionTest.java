@@ -167,6 +167,17 @@ class ExtensionTest {
     }
 
     @Test
+    void a_duration_setting_takes_the_engines_duration_syntax() {
+        SettingKey<Duration> every = SettingKey.duration("sweep.every", Duration.ofMinutes(5));
+        assertThat(every.defaultValue()).isEqualTo(Duration.ofMinutes(5));
+        assertThat(List.of("250ms", "30s", "5m", "2h", "7d", " 7 D ", "PT1M30S").stream().map(every::parse).toList())
+            .containsExactly(Duration.ofMillis(250), Duration.ofSeconds(30), Duration.ofMinutes(5), Duration.ofHours(2), Duration.ofDays(7),
+                Duration.ofDays(7), Duration.ofSeconds(90));
+        assertThat(TaskEngineBuilder.duration("7d")).as("the same syntax as the engine's own settings").isEqualTo(every.parse("7d"));
+        assertThatThrownBy(() -> every.parse("a week")).isInstanceOf(java.time.format.DateTimeParseException.class);
+    }
+
+    @Test
     void a_rate_limit_built_on_the_hooks_alone_holds_its_topic_back_and_a_listener_sees_every_result() throws Exception {
         TopicRef<String> limited = TopicRef.of("limited", String.class);
         List<BatchListener.Completed> seen = new CopyOnWriteArrayList<>();

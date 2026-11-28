@@ -77,6 +77,10 @@ break the API; the schema only ever moves forward, with migrations the store app
   `TaskObserver.held`.
 - `SettingKey.checking(...)`: a check every value of a setting passes, whether it comes from
   the default, code or an override; checks add up. The rate limits use it.
+- `SettingKey.duration(name, default)`: a duration setting whose overrides take the engine's own
+  syntax (`30s`, `5m`, `7d`, or ISO-8601). The shipped extensions use it, so
+  `topics.x.cluster.window: 1m` works, which took ISO-8601 only, and `breaker.probe-every` and
+  `recurring.interval` take days.
 - For extension stores: `StoreTransaction.onRollback(undo)`, `TaskStore.shared(type, create)` for
   state kept in memory per store, and `ExtensionSchemaReleases` for an extension's schema upgrade
   test. The release snapshots every `*SchemaSnapshot` test class.

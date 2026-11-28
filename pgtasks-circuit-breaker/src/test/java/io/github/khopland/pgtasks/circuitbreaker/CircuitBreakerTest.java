@@ -344,6 +344,7 @@ final class CircuitBreakerTest {
         assertThatThrownBy(() -> CircuitBreaker.MIN_TASKS.parse("0")).isInstanceOf(IllegalArgumentException.class);
         assertThat(CircuitBreaker.PROBE_EVERY.parse("45s")).isEqualTo(Duration.ofSeconds(45));
         assertThat(CircuitBreaker.PROBE_EVERY.parse("PT2M")).isEqualTo(Duration.ofMinutes(2));
+        assertThat(CircuitBreaker.PROBE_EVERY.parse("1d")).as("as the engine's own durations").isEqualTo(Duration.ofDays(1));
         assertThatThrownBy(() -> CircuitBreaker.PROBE_EVERY.parse("0s")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> TaskEngine.builder().store(new InMemoryTaskStore(clock)).extension(breaker)
             .configure("work", tasks -> tasks.eachTask(WORK, task -> { }, topic -> topic.set(CircuitBreaker.OPENS_AT, 2.0))).build())

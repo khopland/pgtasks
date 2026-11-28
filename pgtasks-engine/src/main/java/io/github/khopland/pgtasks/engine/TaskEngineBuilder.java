@@ -942,19 +942,11 @@ public final class TaskEngineBuilder {
 
     private static final Pattern SHORT = Pattern.compile("\\s*(\\d+)\\s*(ms|s|m|h|d)\\s*");
 
+    /** Parses as {@link SettingKey#duration} does, so the engine's settings and the extensions' take one syntax. */
+    private static final SettingKey<Duration> DURATION = SettingKey.duration("pgtasks.duration", Duration.ZERO);
+
     static Duration duration(String text) {
-        Matcher matcher = SHORT.matcher(text.toLowerCase(Locale.ROOT));
-        if (matcher.matches()) {
-            long amount = Long.parseLong(matcher.group(1));
-            return switch (matcher.group(2)) {
-                case "ms" -> Duration.ofMillis(amount);
-                case "s" -> Duration.ofSeconds(amount);
-                case "m" -> Duration.ofMinutes(amount);
-                case "h" -> Duration.ofHours(amount);
-                default -> Duration.ofDays(amount);
-            };
-        }
-        return Duration.parse(text.trim());
+        return DURATION.parse(text);
     }
 
     static Period period(String text) {

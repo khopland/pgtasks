@@ -1,8 +1,11 @@
 package io.github.khopland.pgtasks.engine.extension;
 
+import java.time.Duration;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import io.github.khopland.pgtasks.engine.TopicOptions;
@@ -76,6 +79,32 @@ public final class SettingKey<T> {
     /** A key that takes every value of its type; the same as the constructor. Add a check with {@link #checking}. */
     public static <T> SettingKey<T> of(String name, Class<T> type, T defaultValue, Function<String, ? extends T> parser) {
         return new SettingKey<>(name, type, defaultValue, parser);
+    }
+
+    /**
+     * A duration setting, written in an override as the engine's own are: {@code 250ms}, {@code 30s},
+     * {@code 5m}, {@code 2h}, {@code 7d}, or ISO-8601 such as {@code PT1M30S}.
+     */
+    public static SettingKey<Duration> duration(String name, Duration defaultValue) {
+        return new SettingKey<>(name, Duration.class, defaultValue, SettingKey::parseDuration);
+    }
+
+    private static final Pattern SHORT_DURATION = Pattern.compile("(\\d+)\\s*(ms|s|m|h|d)");
+
+    /** The engine's duration syntax, for overrides of its settings and of extensions'; see {@link #duration}. */
+    private static Duration parseDuration(String text) {
+        Matcher matcher = SHORT_DURATION.matcher(text.trim().toLowerCase(Locale.ROOT));
+        if (!matcher.matches()) {
+            return Duration.parse(text.trim());
+        }
+        long amount = Long.parseLong(matcher.group(1));
+        return switch (matcher.group(2)) {
+            case "ms" -> Duration.ofMillis(amount);
+            case "s" -> Duration.ofSeconds(amount);
+            case "m" -> Duration.ofMinutes(amount);
+            case "h" -> Duration.ofHours(amount);
+            default -> Duration.ofDays(amount);
+        };
     }
 
     /**
