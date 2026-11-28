@@ -116,10 +116,11 @@ Most extensions keep their state in the engine's own `extension_data` table (sch
 one row per extension and key, written through `ExtensionContext.data()`, so they bring no table
 or migration of their own. `SELECT extension, key, value, version, updated_at FROM
 pgtasks.extension_data` shows what each extension keeps, such as the cluster rate limit's counters
-(`extension = 'ClusterRateLimit'`, one row per topic); the rows are the extension's, so change them
-through the extension rather than by hand. A write holds its row's lock until its transaction ends,
-so the store's own transactions that write extension data are bound like its other locking ones: a
-node that goes silent in one is cut off after a minute.
+(`extension = 'ClusterRateLimit'`, one row per topic) and recurring tasks' schedules
+(`extension = 'Recurring'`); the rows are the extension's, so change them through the extension
+rather than by hand. A write holds its row's lock until its transaction ends, so the store's own
+transactions that write extension data are bound like its other locking ones: a node that goes
+silent in one is cut off after a minute.
 
 ### Tables an extension owns
 
