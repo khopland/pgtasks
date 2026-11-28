@@ -24,6 +24,7 @@
     <module>pgtasks-memory</module>
     <module>pgtasks-engine</module>
     <module>pgtasks-rate-limit</module>
+    <module>pgtasks-recurring</module>
     <module>pgtasks-micrometer</module>
     <module>pgtasks-jackson</module>
     <module>pgtasks-junit</module>

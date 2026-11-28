@@ -35,6 +35,16 @@ break the API; the schema only ever moves forward, with migrations the store app
   and the dashboard's Run now button make delayed and retrying tasks ready at once, as if their
   time had come. They keep their attempts and failures, so a further failure backs off from where
   it was.
+- Recurring tasks: `pgtasks-recurring` pushes tasks on cron schedules (`Recurring`, `Schedule`,
+  `Cron`), keeping the schedules in its extension data, so it works on every store with no table
+  or module of its own. Every node fires the schedules it declares, each run once across the
+  cluster: the move to the next run is a write at the version it was read at, and the run's push
+  commits with it. Missed runs are
+  made up once, a run whose push fails is retried a minute later, and runs that wait supersede each
+  other unless the schedule appends. How often a node looks for due runs is the engine-wide
+  setting `recurring.interval` (1 s; `pgtasks.extensions.recurring.interval`). Its `schedules` view
+  shows every stored schedule in the endpoint and dashboard, with Run now, which pushes the run at
+  once. On the in-memory store, `TaskTester.advance` fires the runs that came due.
 - Extensions can show operators what they know and let them act on it: an `OperatorView` (a
   table with actions on its rows, and a status and actions per topic) shows in the endpoint
   (`GET /actuator/tasks/extensions/{view}`, `POST .../{view}/{action}`, and on each topic) and the
