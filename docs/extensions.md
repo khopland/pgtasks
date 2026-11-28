@@ -211,6 +211,9 @@ static final SettingKey<Double> RATE = SettingKey.of("rate.per-second", Double.c
     });
 ```
 
+A duration takes `SettingKey.duration(name, default)`, whose overrides are written as the engine's
+own: `250ms`, `30s`, `5m`, `2h`, `7d`, or ISO-8601 such as `PT1M30S`.
+
 **Per-topic** settings come from `settings()`. Topics set them like any option,
 `options.set(RATE, 20.0)`, in defaults too; overrides and Spring YAML use the name:
 `pgtasks.topics.assessment.rate.per-second: 50`. The value layers like the engine's own settings,

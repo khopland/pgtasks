@@ -81,6 +81,7 @@ final class ClusterRateLimitTest {
     @Test
     void settings_are_typed_and_validated() {
         assertThat(ClusterRateLimit.WINDOW.parse("PT10S")).isEqualTo(Duration.ofSeconds(10));
+        assertThat(ClusterRateLimit.WINDOW.parse("1m")).as("as the engine's own durations").isEqualTo(Duration.ofMinutes(1));
         assertThat(ClusterRateLimit.PER_WINDOW.parse(" 35 ")).isEqualTo(35L);
         assertThatThrownBy(() -> ClusterRateLimit.PER_WINDOW.parse("0.5")).isInstanceOf(NumberFormatException.class);
         assertThatThrownBy(() -> ClusterRateLimit.PER_WINDOW.parse("-1"))

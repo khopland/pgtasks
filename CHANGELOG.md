@@ -84,6 +84,10 @@ break the API; the schema only ever moves forward, with migrations the store app
   claim for one without, so a rate limit spacing claims out doesn't show.
   `EngineHealth.jobs()` shows when each job last ran and failed. Observers are told of every wait
   with `TaskObserver.held`.
+- `SettingKey.duration(name, default)`: a duration setting whose overrides take the engine's own
+  syntax (`30s`, `5m`, `7d`, or ISO-8601). The shipped extensions use it, so
+  `topics.x.cluster.window: 1m` works, which took ISO-8601 only, and `breaker.probe-every` and
+  `recurring.interval` take days.
 - `SettingKey.checking(...)`: a check every value of a setting passes, whether it comes from
   the default, code or an override; checks add up. The rate limits use it.
 - For extension stores: `StoreTransaction.onRollback(undo)`, `TaskStore.shared(type, create)` for

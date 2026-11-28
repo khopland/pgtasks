@@ -32,9 +32,9 @@ import org.slf4j.LoggerFactory;
  */
 public final class ClusterRateLimit implements Extension {
 
-    /** How long the window is; one minute by default, and at least a millisecond. */
+    /** How long the window is; one minute by default, and at least a millisecond. Overrides take {@code 1m} or ISO-8601. */
     public static final SettingKey<Duration> WINDOW =
-        SettingKey.of("cluster.window", Duration.class, Duration.ofMinutes(1), Duration::parse).checking(ClusterRateLimit::window);
+        SettingKey.duration("cluster.window", Duration.ofMinutes(1)).checking(ClusterRateLimit::window);
 
     /** Claims allowed per window across all nodes; zero, the default, leaves the topic unlimited. */
     public static final SettingKey<Long> PER_WINDOW =
