@@ -27,23 +27,24 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  *                        registers its configured topics, so its pushes work whichever node starts
  *                        first, but it processes nothing, runs no housekeeping and listens for no
  *                        notifications. Other nodes, with it true, run the topics
- * @param store           where tasks live: {@code postgres} (the default, through the application's
- *                        DataSource) or {@code memory}, for local runs and tests. Memory is never
+ * @param store           where tasks live: postgres (the default, through the application's
+ *                        DataSource) or memory, for local runs and tests. Memory is never
  *                        chosen on its own: without a DataSource, startup fails
- * @param schemaMode      how the Postgres store treats the pgtasks schema at startup: {@code migrate}
- *                        (the built-in runner), {@code validate} (Flyway, Liquibase or a DBA
- *                        pipeline applies it) or {@code none}, which leaves it to the application
- * @param schema          the Postgres schema the tasks live in, {@code pgtasks} by default: a plain
+ * @param schema          the Postgres schema the tasks live in, pgtasks by default: a plain
  *                        lowercase identifier. Applications sharing a database each need their own.
  *                        With Flyway or Liquibase, pass the same name to them (docs/operations.md)
+ * @param schemaMode      how the Postgres store treats the pgtasks schema at startup: migrate
+ *                        (the built-in runner), validate (Flyway, Liquibase or a DBA pipeline
+ *                        applies it) or none, which leaves it to the application
  * @param node            this node's name in pgtasks.node, shown by the endpoint and the dashboard;
- *                        by default {@code <spring.application.name>@<host>}, where the host is
- *                        {@code HOSTNAME} (the pod's name in Kubernetes) or the machine's name
+ *                        by default the application name (or pgtasks if unset), followed by @ and
+ *                        the host. The host is HOSTNAME (the pod's name in Kubernetes) or the
+ *                        machine's name; if host lookup fails, it is unknown-host
  * @param heartbeat       how often this node records that it is alive, 15 s by default; over what
- *                        a {@code TaskGlobals} bean sets
+ *                        a TaskGlobals bean sets
  * @param nodeExpiry      how long a node may stay silent before another node requeues its tasks,
  *                        10 minutes by default: what a node that dies without stopping
- *                        ({@code kill -9}) costs. Several heartbeats long, so a short pause or a
+ *                        (kill -9) costs. Several heartbeats long, so a short pause or a
  *                        slow database isn't taken for a dead node
  * @param notifications   wake workers through LISTEN/NOTIFY; off relies on polling alone
  * @param shutdownTimeout how long running batches may finish when the application stops; what is
@@ -53,18 +54,18 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param topics          per topic: concurrency, batch-size, ordering, poll-interval,
  *                        batch-deadline, retry.max-attempts (a number or forever),
  *                        retry.give-up-after (such as 7d, or never), retry.first-backoff,
- *                        retry.max-backoff, retain.&lt;outcome&gt;
- * @param testing         adds a {@code TaskTester} bean, which records every push, for tests
+ *                        retry.max-backoff, and retention by outcome
+ * @param testing         adds a TaskTester bean, which records every push, for tests
  * @param version         the application's version, recorded with this node in pgtasks.node;
- *                        by default the build's, from {@code BuildProperties}
+ *                        by default the build's, from BuildProperties
  *                        (the build-info goal of the Spring Boot Maven or Gradle plugin)
  * @param mdcHeaders      MDC keys that follow the work, such as a correlation id: each one the MDC
  *                        has when a task is pushed is stored as a header of the same name, and is
  *                        in the MDC again while a handler works on the task, so downstream pushes
- *                        carry it too ({@code TaskObserver.mdc})
+ *                        carry it too (TaskObserver.mdc)
  * @param extensions      the extensions' engine-wide settings by name, such as
- *                        {@code recurring.interval: 5s}; an extension's per-topic settings go under
- *                        {@code topics}, like the engine's own. One no installed extension declares
+ *                        recurring.interval: 5s; an extension's per-topic settings go under
+ *                        topics, like the engine's own. One no installed extension declares
  *                        fails startup
  */
 @ConfigurationProperties("pgtasks")

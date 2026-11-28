@@ -25,6 +25,7 @@ import io.github.khopland.pgtasks.TopicRef;
  */
 public record Schedule<T>(TopicRef<T> topic, String name, Cron cron, String identifier, T payload, Insertion insertion) {
 
+    /** Maximum number of characters in a schedule name. */
     public static final int MAX_NAME_LENGTH = 200;
 
     public Schedule {

@@ -51,6 +51,7 @@ import org.jspecify.annotations.Nullable;
 public record Retry(int maxAttempts, Duration initial, double multiplier, Duration max, double jitter, @Nullable Duration budget,
                     List<Class<? extends Throwable>> notCounting, List<Class<? extends Throwable>> deadLetterAt) {
 
+    /** Marker for a retry policy with no fixed attempt limit. */
     public static final int FOREVER = Integer.MAX_VALUE;
 
     /** The longest backoff, as long as the longest {@link io.github.khopland.pgtasks.Decision#later} delay. */

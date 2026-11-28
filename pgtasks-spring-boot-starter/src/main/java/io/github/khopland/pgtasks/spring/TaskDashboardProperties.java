@@ -10,15 +10,15 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * endpoint, with the endpoint's security and its {@code show-values}.
  *
  * @param enabled  off by default
- * @param path     where the page is served, {@code /pgtasks} by default
+ * @param path     where the page is served, /pgtasks by default
  * @param endpoint the tasks endpoint as the browser reaches it, when it isn't
- *                 {@code <context path><actuator base path>/tasks} on the same server, such as
+ *                 the context path, actuator base path and /tasks on the same server, such as
  *                 behind a proxy that rewrites paths
- * @param api      where the page's data comes from: {@code actuator} (the default), the tasks
- *                 endpoint; or {@code dashboard}, the same operations served under the page's own
- *                 path ({@code <path>/api}) on the application's port, for when Actuator runs on a
- *                 port the browser can't reach, as in Kubernetes. Then the application's own
- *                 security must protect {@code <path>/**}
+ * @param api      where the page's data comes from: actuator (the default), the tasks endpoint;
+ *                 or dashboard, the same operations served under the page's own path, ending in
+ *                 /api, on the application's port, for when Actuator runs on a port the browser
+ *                 can't reach, as in Kubernetes. Then the application's own security must protect
+ *                 every path under the dashboard path
  */
 @ConfigurationProperties("pgtasks.dashboard")
 public record TaskDashboardProperties(@DefaultValue("false") boolean enabled, @DefaultValue("/pgtasks") String path,

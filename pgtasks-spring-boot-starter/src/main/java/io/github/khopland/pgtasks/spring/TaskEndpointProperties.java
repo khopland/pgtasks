@@ -10,8 +10,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * {@code management.endpoint.tasks.*}: who sees the tasks endpoint's payloads, outputs and error
  * messages, as Boot's own endpoints decide who sees values.
  *
- * @param showValues {@code never} (the default), {@code when-authorized} or {@code always}
- * @param roles      with {@code when-authorized}, the roles that see them; any authenticated
+ * @param showValues never (the default), when-authorized or always
+ * @param roles      with when-authorized, the roles that see them; any authenticated
  *                   user if empty
  */
 @ConfigurationProperties("management.endpoint.tasks")

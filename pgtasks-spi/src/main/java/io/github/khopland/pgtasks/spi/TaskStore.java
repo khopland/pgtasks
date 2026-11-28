@@ -184,6 +184,7 @@ public interface TaskStore {
      * @param topics the topics they belong to, each once
      */
     record Promoted(int tasks, List<Integer> topics) {
+        /** A promotion that made no tasks ready. */
         public static final Promoted NONE = new Promoted(0, List.of());
 
         public Promoted {
@@ -546,6 +547,7 @@ public interface TaskStore {
 
     /** @param tasks the claimed tasks */
     record Claim(List<ClaimedTask> tasks) {
+        /** A claim that contains no tasks. */
         public static final Claim EMPTY = new Claim(List.of());
     }
 
