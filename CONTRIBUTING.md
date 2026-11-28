@@ -39,8 +39,8 @@ the settings its Javadoc describes; [docs/benchmarks](docs/benchmarks) has earli
 mvn -Pbenchmark -pl pgtasks-benchmark -am test -Dtest=NotifyBenchmark -Dsurefire.failIfNoSpecifiedTests=false
 ```
 
-CI runs the build, Postgres 18 and 19, Fray, coverage and the release check on every pull
-request.
+CI runs the build, Postgres 18 and 19, Fray, coverage, the examples (built against the snapshot)
+and the release check on every pull request.
 
 ## What a change needs
 
