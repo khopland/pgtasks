@@ -34,7 +34,7 @@ migrations the store applies itself.
 
 - Java 25. The engine uses scoped values and virtual threads.
 - PostgreSQL 17 to 19. CI runs the Postgres tests on each of them, and the store refuses to start on an older server. See [Postgres versions](docs/operations.md#postgres-versions).
-- Spring Boot 4.1 for the starter, which is optional. The engine itself depends on no framework.
+- Spring Boot 4.1 or 4.2 for the starter, which is optional. The starter is built and tested on 4.2, and the examples run on 4.1. The engine itself depends on no framework.
 
 ## Modules
 
@@ -69,6 +69,9 @@ Import the BOM, then add modules without versions:
 | `pgtasks-test` | The store TCK, for a store of your own, and a real Postgres per test run without Docker. |
 | `pgtasks-api` | What application code sees: `TopicRef`, `Tasks`, handlers, `Decision`, operator views. |
 | `pgtasks-spi` | What stores and integrations implement. Applications never need it directly. |
+
+`pgtasks-recurring`, `pgtasks-circuit-breaker` and `pgtasks-test` in the BOM come with 0.2.0. Until
+it is released, they are only in snapshots built from this repository (`mvn install`).
 
 ## Quick start with Spring Boot
 
@@ -111,7 +114,8 @@ pgtasks:
     assessment: { concurrency: 16, retry.give-up-after: 2d }
 ```
 
-A topic or setting that no code defines fails startup, so a typo can't go unnoticed.
+A topic or setting that no code defines fails startup, so a typo can't go unnoticed. Every
+property is listed in [Spring Boot properties](docs/operations.md#spring-boot-properties).
 
 ## Quick start without Spring
 

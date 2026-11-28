@@ -544,7 +544,9 @@ Each node uses the application's `DataSource`:
 - Claims and completions use a connection each, at most `maxInFlightBatches` at once: by default
   half the pool, up to 8 (5 with Spring Boot's default pool of 10). Handlers hold no connection
   of the engine's while they run.
-- Housekeeping uses up to 4: the heartbeat, the regular jobs, retention and reloads.
+- Housekeeping uses up to 4: the heartbeat, the regular jobs, retention and topic reloads. Each
+  extension job and channel reload runs on a thread of its own and takes a connection while it
+  works, so installed extensions can add one each at busy moments.
 - Notifications listen on a long-lived connection. With HikariCP it is opened outside the pool;
   with other pools it takes one of the pool's.
 - Wake-ups for pushes the engine sees commit take a short transaction of their own, at most one
@@ -607,7 +609,8 @@ push with `tasks.push(...)` in a bound transaction instead.
   counts as dead, 10 minutes by default, and under a `SINGULAR_*` ordering their identifiers wait
   as long.
 - Rolling deploys are safe: nodes of old and new versions share the schema, which records the
-  oldest library version it stays compatible with.
+  oldest library version it stays compatible with. A feature a release adds may need every node
+  to have it, though, as [pausing a topic](#pausing-a-topic) does: the changelog says when.
 - A deleted topic stops on every node within about a second through LISTEN/NOTIFY, and within one
   heartbeat (15 s) otherwise.
 - One node at a time holds the housekeeping lease (four heartbeats long), which moves to another
@@ -639,3 +642,35 @@ up without any setup, and elsewhere any SLF4J provider on the classpath does (wi
 prints a warning and drops the messages). Loggers are named after the classes, under
 `io.github.khopland.pgtasks`. INFO covers lifecycle events such as topics starting and
 stopping, schema migrations and lease changes.
+
+## Spring Boot properties
+
+Every property the starter reads, with its default. The Javadoc of `TaskProperties`,
+`TaskDashboardProperties` and `TaskEndpointProperties` says more about each, and IDEs complete
+them from the starter's metadata.
+
+| Property | Default | What |
+|---|---|---|
+| `pgtasks.enabled` | `true` | `false` for a node that only pushes: it applies the schema and registers its topics, but claims nothing, runs no housekeeping and listens for no notifications. |
+| `pgtasks.store` | `postgres` | `memory` keeps the tasks in memory, for local runs and tests ([Testing](testing.md#spring)). Never chosen on its own. |
+| `pgtasks.schema-mode` | `migrate` | `migrate`, `validate` or `none`; see [the schema](#the-schema). |
+| `pgtasks.schema` | `pgtasks` | The schema the tasks live in; see [naming the schema](#naming-the-schema). |
+| `pgtasks.node` | `<spring.application.name>@<host>` | This node's name in `pgtasks.node`, the endpoint and the dashboard. |
+| `pgtasks.version` | the build's version | The application's version, recorded with the node. Read from `BuildProperties` (the `build-info` goal of the Spring Boot plugin) when not set. |
+| `pgtasks.heartbeat` | `15s` | How often a node records that it is alive. |
+| `pgtasks.node-expiry` | `10m` | How long a node may stay silent before another requeues its tasks; see [deploys and shutdown](#deploys-and-shutdown). |
+| `pgtasks.notifications` | `true` | Wake workers through `LISTEN`/`NOTIFY`; `false` relies on polling alone. |
+| `pgtasks.shutdown-timeout` | `20s` | How long running batches may finish when the application stops. |
+| `pgtasks.topics.<topic>.<setting>` | | A topic's settings per environment: `concurrency`, `batch-size`, `ordering`, `poll-interval`, `batch-deadline`, `retry.*`, `retain.<outcome>` ([where settings come from](concepts.md#where-settings-come-from)), and extensions' per-topic settings. |
+| `pgtasks.extensions.<name>` | | An extension's engine-wide setting, such as `recurring.interval`. |
+| `pgtasks.mdc-headers` | none | MDC keys that follow the work; see [tracing and correlation](#tracing-and-correlation). |
+| `pgtasks.testing` | `false` | Adds a `TaskTester` bean, for tests. |
+| `pgtasks.dashboard.enabled` | `false` | Serves the [dashboard](#dashboard). |
+| `pgtasks.dashboard.path` | `/pgtasks` | Where the dashboard is. |
+| `pgtasks.dashboard.endpoint` | | The tasks endpoint as the browser reaches it, behind a proxy that rewrites paths. |
+| `pgtasks.dashboard.api` | `actuator` | `dashboard` serves the endpoint's operations next to the page, for an Actuator port the browser can't reach. |
+| `management.endpoint.tasks.show-values` | `never` | Who sees payloads, outputs and error messages: `never`, `when-authorized` or `always`. |
+| `management.endpoint.tasks.roles` | | With `when-authorized`, the roles that see them; any authenticated user if empty. |
+
+A topic or setting under `pgtasks.topics` or `pgtasks.extensions` that no code defines fails
+startup.
