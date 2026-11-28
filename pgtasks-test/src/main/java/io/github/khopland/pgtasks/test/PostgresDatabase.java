@@ -31,18 +31,22 @@ public final class PostgresDatabase implements AutoCloseable {
         this.name = name;
     }
 
+    /** The database's name on the test server. */
     public String name() {
         return name;
     }
 
+    /** The JDBC URL of this database. */
     public String jdbcUrl() {
         return server.urlFor(name);
     }
 
+    /** The user to connect as. */
     public String user() {
         return server.user();
     }
 
+    /** The user's password. */
     public String password() {
         return server.password();
     }
@@ -80,6 +84,7 @@ public final class PostgresDatabase implements AutoCloseable {
         return DriverManager.getConnection(jdbcUrl(), user(), password());
     }
 
+    /** Runs a statement on a connection of its own, in auto-commit mode; a failure throws unchecked. */
     public void execute(String sql) {
         try (Connection connection = connect(); Statement statement = connection.createStatement()) {
             statement.execute(sql);

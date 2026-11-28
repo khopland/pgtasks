@@ -53,13 +53,21 @@ import org.slf4j.MDC;
  */
 public final class TaskObservations implements TaskObserver {
 
+    /** The observation of a push. */
     public static final String PUSH = "pgtasks.push";
+    /** The observation of a batch, from claim to completion. */
     public static final String BATCH = "pgtasks.batch";
+    /** The observation of one task while its decider runs. */
     public static final String TASK = "pgtasks.task";
+    /** The counter of committed pushes, by topic and status. */
     public static final String PUSHED = "pgtasks.pushed";
+    /** The counter of completed tasks, by topic and result. */
     public static final String COMPLETED = "pgtasks.completed";
+    /** The MDC key of the topic. */
     public static final String MDC_TOPIC = "task.topic";
+    /** The MDC key of the task's id. */
     public static final String MDC_ID = "task.id";
+    /** The MDC key of the task's identifier. */
     public static final String MDC_IDENTIFIER = "task.identifier";
 
     private final ObservationRegistry observations;
@@ -94,10 +102,12 @@ public final class TaskObservations implements TaskObserver {
             setRemoteServiceName("tasks");
         }
 
+        /** The topic pushed to. */
         public TopicRef<?> topic() {
             return topic;
         }
 
+        /** How many tasks the push writes. */
         public int tasks() {
             return tasks;
         }
@@ -120,10 +130,12 @@ public final class TaskObservations implements TaskObserver {
             setRemoteServiceName("tasks");
         }
 
+        /** The topic the batch was claimed from. */
         public TopicRef<?> topic() {
             return topic;
         }
 
+        /** The batch's tasks. */
         public List<Task<?>> tasks() {
             return tasks;
         }
@@ -152,6 +164,7 @@ public final class TaskObservations implements TaskObserver {
             this.task = task;
         }
 
+        /** The task. */
         public Task<?> task() {
             return task;
         }
@@ -172,6 +185,7 @@ public final class TaskObservations implements TaskObserver {
             setRemoteServiceName("tasks");
         }
 
+        /** The task. */
         public Task<?> task() {
             return task;
         }

@@ -37,6 +37,7 @@ public class TaskHealthIndicator extends AbstractHealthIndicator {
     private final TaskEngine engine;
     private final boolean processing;
 
+    /** The health of a node that processes tasks. */
     public TaskHealthIndicator(TaskEngine engine) {
         this(engine, true);
     }

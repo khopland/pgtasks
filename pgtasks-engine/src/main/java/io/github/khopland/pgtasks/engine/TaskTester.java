@@ -28,7 +28,7 @@ import io.github.khopland.pgtasks.spi.TaskStore;
  */
 public final class TaskTester {
 
-    /** A committed push, as a test sees it. */
+    /** One creation of a committed push, as the code pushed it, and what the push did with it. */
     public record Captured<T>(TopicRef<T> topic, Insertion insertion, Creation<T> creation, Pushed result) {
     }
 
@@ -53,10 +53,12 @@ public final class TaskTester {
         }
     }
 
+    /** A tester for these engines, which must share one store: the nodes of one test cluster. */
     public static TaskTester of(TaskEngine... engines) {
         return new TaskTester(List.of(engines));
     }
 
+    /** A tester for these engines, which must share one store. */
     public static TaskTester of(List<TaskEngine> engines) {
         return new TaskTester(engines);
     }
@@ -85,6 +87,7 @@ public final class TaskTester {
         return now;
     }
 
+    /** Waits, up to 30 s, until no engine has anything left to do now; see {@link #awaitIdle(Duration)}. */
     public void awaitIdle() {
         awaitIdle(DEFAULT_TIMEOUT);
     }
@@ -133,6 +136,12 @@ public final class TaskTester {
         return drain(topic, DEFAULT_TIMEOUT);
     }
 
+    /**
+     * Like {@link #drain(TopicRef)}, waiting at most this long in real time.
+     *
+     * @return the topic's counts once nothing in it can run
+     * @throws IllegalStateException if the topic hasn't drained in time
+     */
     public QueueCounts drain(TopicRef<?> topic, Duration timeout) {
         long deadline = System.nanoTime() + timeout.toNanos();
         while (true) {
@@ -203,14 +212,17 @@ public final class TaskTester {
         return find(taskId).orElseThrow(() -> new AssertionError("No task " + taskId));
     }
 
+    /** Every creation of every committed push so far, in order. */
     public List<Captured<?>> captured() {
         return List.copyOf(captured);
     }
 
+    /** Forgets the pushes captured so far. */
     public void clearCaptured() {
         captured.clear();
     }
 
+    /** The topic's unfinished tasks per state, counted now. */
     public QueueCounts counts(TopicRef<?> topic) {
         return read(transaction -> {
             int id = engines.getFirst().defaultTasks().topicId(transaction, topic.name());
@@ -218,6 +230,7 @@ public final class TaskTester {
         });
     }
 
+    /** The task, finished or not, if the store has it. */
     public Optional<TaskView> find(long taskId) {
         return read(transaction -> store.find(transaction, taskId));
     }

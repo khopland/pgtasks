@@ -107,6 +107,7 @@ public final class LegacyImport {
             return new Options("task", false, LegacyImport::topicName, TaskSchema.DEFAULT_SCHEMA);
         }
 
+        /** The 1.x table to read, if it isn't {@code task}, such as one in another schema. */
         public Options withTable(String table) {
             return new Options(table, history, topicNames, schema);
         }
@@ -116,6 +117,7 @@ public final class LegacyImport {
             return new Options(table, true, topicNames, schema);
         }
 
+        /** How a 1.x topic name becomes a pgtasks one; by default {@link #topicName}. */
         public Options withTopicNames(Function<String, String> topicNames) {
             return new Options(table, history, topicNames, schema);
         }
@@ -135,6 +137,7 @@ public final class LegacyImport {
      */
     public record Report(Map<String, Long> unfinished, Map<String, Long> finished, List<String> skipped) {
 
+        /** Every task copied, unfinished and finished. */
         public long total() {
             return unfinished.values().stream().mapToLong(Long::longValue).sum() + finished.values().stream().mapToLong(Long::longValue).sum();
         }
@@ -146,6 +149,10 @@ public final class LegacyImport {
         return name.isEmpty() || !Character.isLetterOrDigit(name.charAt(0)) ? "t" + name : name;
     }
 
+    /**
+     * Copies the 1.x tasks into the pgtasks schema, which must exist, a topic per transaction.
+     * Topics that already have tasks are skipped, so running it again copies nothing twice.
+     */
     public static Report run(DataSource dataSource, Options options) throws SQLException {
         Map<String, String> topics = topics(dataSource, options);
         Map<String, Long> unfinished = new LinkedHashMap<>(), finished = new LinkedHashMap<>();

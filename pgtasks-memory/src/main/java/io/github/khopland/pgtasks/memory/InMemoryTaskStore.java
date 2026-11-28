@@ -94,10 +94,12 @@ public final class InMemoryTaskStore implements TaskStore {
     private int nextTopic = 1, nextNode = 1;
     private long nextTask = 1;
 
+    /** A store on the system clock. */
     public InMemoryTaskStore() {
         this(InstantSource.system());
     }
 
+    /** A store on this clock, such as a {@link io.github.khopland.pgtasks.spi.ManualClock} for tests that move time. */
     public InMemoryTaskStore(InstantSource clock) {
         this.clock = Objects.requireNonNull(clock, "clock");
         this.dataSource = null;

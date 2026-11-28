@@ -115,6 +115,7 @@ public interface OperatorView {
             actions = Collections.unmodifiableSet(new LinkedHashSet<>(Objects.requireNonNull(actions, "actions")));
         }
 
+        /** A status, or null for none, and the names of the actions offered on the topic now. */
         public static TopicState of(@Nullable String status, String... actions) {
             return new TopicState(status, Set.of(actions));
         }
@@ -151,10 +152,12 @@ public interface OperatorView {
             }
         }
 
+        /** A column showing the rows' values under this key, drawn as the kind says. */
         public static Column of(String key, String label, Kind kind) {
             return new Column(key, label, kind);
         }
 
+        /** A column of plain text. */
         public static Column text(String key, String label) {
             return new Column(key, label, Kind.TEXT);
         }
@@ -178,6 +181,7 @@ public interface OperatorView {
             actions = Collections.unmodifiableSet(new LinkedHashSet<>(Objects.requireNonNull(actions, "actions")));
         }
 
+        /** A row with these values by column key, and the names of the actions it offers now. */
         public static Row of(String key, Map<String, ?> values, String... actions) {
             return new Row(key, Collections.unmodifiableMap(values), Set.of(actions));
         }
@@ -202,6 +206,7 @@ public interface OperatorView {
             }
         }
 
+        /** An action; {@code confirm} null for one the dashboard runs without asking. */
         public static Action of(String name, String label, @Nullable String confirm, Perform perform) {
             return new Action(name, label, confirm, perform);
         }
@@ -213,6 +218,7 @@ public interface OperatorView {
      */
     @FunctionalInterface
     interface Perform {
+        /** Acts on the row with this key, or the topic of this name. */
         void perform(String key) throws Exception;
     }
 }

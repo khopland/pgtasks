@@ -34,19 +34,23 @@ public interface HousekeepingJob {
         LEADER
     }
 
+    /** What a job does on each run. */
     @FunctionalInterface
     interface Action {
+        /** One run; throwing is logged, and the job runs again after its interval. */
         void run() throws Exception;
     }
 
     /** For the logs and health, such as "promotion"; with its extension's name, a leader job's lease. Unique per engine. */
     String name();
 
+    /** Whether it runs on every node or on the one holding its lease. */
     Scope scope();
 
     /** The delay between the end of one run and the start of the next. */
     Duration interval();
 
+    /** One run of the job. */
     void run() throws Exception;
 
     /** Runs on one node at a time among those that have a job by this name; see the class comment. */

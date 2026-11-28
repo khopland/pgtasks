@@ -79,6 +79,7 @@ public interface ClaimGate {
             this.reason = reason == null ? null : reason.strip();
         }
 
+        /** Claim at most this many tasks now, at least 1. */
         public static Permit atMost(int tasks) {
             return new Permit(tasks, Duration.ZERO);
         }
@@ -129,6 +130,7 @@ public interface ClaimGate {
             return reason;
         }
 
+        /** Whether the permit claims nothing now, but waits. */
         public boolean waits() {
             return maxTasks == 0;
         }

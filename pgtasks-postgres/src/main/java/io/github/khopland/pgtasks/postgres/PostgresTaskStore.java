@@ -120,6 +120,7 @@ public final class PostgresTaskStore implements TaskStore {
         this(dataSource, SchemaMode.MIGRATE);
     }
 
+    /** A store in the default schema that treats it as {@code mode} says when an engine starts. */
     public PostgresTaskStore(DataSource dataSource, SchemaMode mode) {
         this(dataSource, mode, TaskSchema.DEFAULT_SCHEMA);
     }

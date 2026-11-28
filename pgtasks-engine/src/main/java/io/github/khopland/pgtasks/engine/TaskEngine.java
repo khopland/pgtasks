@@ -183,6 +183,11 @@ public final class TaskEngine implements AutoCloseable {
         return topicsByName.containsKey(topic);
     }
 
+    /**
+     * This node's id in the store, a new one at each start.
+     *
+     * @throws IllegalStateException before the engine has started
+     */
     public int nodeId() {
         if (nodeId < 0) {
             throw new IllegalStateException("Not started");

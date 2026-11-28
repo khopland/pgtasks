@@ -30,6 +30,7 @@ import org.jspecify.annotations.Nullable;
  */
 public abstract class StoreFixture implements AutoCloseable {
 
+    /** The store under test. */
     public abstract TaskStore store();
 
     /**
@@ -42,11 +43,14 @@ public abstract class StoreFixture implements AutoCloseable {
     public void close() {
     }
 
+    /** Work in a store transaction; see {@link #inTransaction}. */
     @FunctionalInterface
     public interface Work<T extends @Nullable Object> {
+        /** Runs in the transaction. */
         T run(StoreTransaction transaction) throws SQLException;
     }
 
+    /** Runs the work in a transaction of its own and commits it. */
     public <T extends @Nullable Object> T inTransaction(Work<T> work) throws SQLException {
         try (StoreTransaction transaction = store().begin()) {
             T result = work.run(transaction);
@@ -55,10 +59,12 @@ public abstract class StoreFixture implements AutoCloseable {
         }
     }
 
+    /** Registers a topic and returns its id. */
     public int topic(String name) throws SQLException {
         return inTransaction(transaction -> store().createTopic(transaction, name));
     }
 
+    /** Registers a node without an expiry of its own and returns its id. */
     public int node(String name) throws SQLException {
         return inTransaction(transaction -> store().registerNode(transaction, name, "test"));
     }
@@ -78,10 +84,12 @@ public abstract class StoreFixture implements AutoCloseable {
         return Objects.requireNonNull(pushed.id(), () -> pushed + " stored no task");
     }
 
+    /** A task ready at once, with the payload {@code payload-<identifier>}. */
     public static NewTask task(String identifier) {
         return new NewTask(identifier, "payload-" + identifier, null, null, null, false, 0, null, null, null, Map.of());
     }
 
+    /** A task that waits this long from the push. */
     public static NewTask delayed(String identifier, Duration delay) {
         return new NewTask(identifier, null, null, null, delay, false, 0, null, null, null, Map.of());
     }
@@ -91,38 +99,47 @@ public abstract class StoreFixture implements AutoCloseable {
         return new NewTask(identifier, null, null, null, null, false, 0, null, null, null, Map.of(), runAt);
     }
 
+    /** A task pushed suspended. */
     public static NewTask suspended(String identifier) {
         return new NewTask(identifier, null, null, null, null, true, 0, null, null, null, Map.of());
     }
 
+    /** A task with this priority. */
     public static NewTask prioritized(String identifier, int priority) {
         return new NewTask(identifier, null, null, null, null, false, priority, null, null, null, Map.of());
     }
 
+    /** A task with this dedup key. */
     public static NewTask deduplicated(String identifier, String key) {
         return new NewTask(identifier, null, null, null, null, false, 0, key, null, null, Map.of());
     }
 
+    /** {@code count} tasks, identified {@code <prefix>0} on. */
     public static NewTask[] many(String prefix, int count) {
         return IntStream.range(0, count).mapToObj(index -> task(prefix + index)).toArray(NewTask[]::new);
     }
 
+    /** Pushes the tasks in one call and commits. */
     public List<Pushed> push(int topic, Insertion insertion, NewTask... tasks) throws SQLException {
         return inTransaction(transaction -> store().push(transaction, topic, insertion, List.of(tasks)));
     }
 
+    /** Appends one ready task and returns its id. */
     public long push(int topic, String identifier) throws SQLException {
         return id(push(topic, Insertion.APPEND, task(identifier)).getFirst());
     }
 
+    /** Claims up to {@code limit} tasks under the ordering and commits. */
     public List<ClaimedTask> claim(int topic, int node, Ordering ordering, int limit) throws SQLException {
         return inTransaction(transaction -> store().claim(transaction, new TaskStore.ClaimRequest(topic, node, ordering, limit)).tasks());
     }
 
+    /** Claims up to 100 tasks, first in first out. */
     public List<ClaimedTask> claim(int topic, int node) throws SQLException {
         return claim(topic, node, Ordering.FIFO, 100);
     }
 
+    /** Completes one claimed task and commits. */
     public void complete(int topic, int node, ClaimedTask task, Resolution resolution) throws SQLException {
         inTransaction(transaction -> {
             store().complete(transaction, topic, node, List.of(completion(task, resolution)));
@@ -130,6 +147,7 @@ public abstract class StoreFixture implements AutoCloseable {
         });
     }
 
+    /** The completion of a claimed task, fenced by its claim. */
     public static Completion completion(ClaimedTask task, Resolution resolution) {
         return new Completion(task.id(), task.attempt(), task.claimedAt(), resolution);
     }
@@ -139,6 +157,7 @@ public abstract class StoreFixture implements AutoCloseable {
         return requeueExpired(node, expiry, TaskStore.Expiries.UNCOUNTED);
     }
 
+    /** Requeues the expired nodes' tasks as {@code expiries} says, and returns the topics affected. */
     public List<Integer> requeueExpired(int node, Duration expiry, TaskStore.Expiries expiries) throws SQLException {
         return inTransaction(transaction -> store().requeueExpired(transaction, node, expiry, expiries));
     }
@@ -148,26 +167,32 @@ public abstract class StoreFixture implements AutoCloseable {
         return inTransaction(transaction -> store().promoteDue(transaction, 1000)).topics();
     }
 
+    /** Finished: succeeded. */
     public static Resolution succeeded() {
         return new Resolution.Finished(TaskStore.Outcome.SUCCEEDED, null);
     }
 
+    /** Finished: filtered, for this reason. */
     public static Resolution filtered(String reason) {
         return new Resolution.Finished(TaskStore.Outcome.FILTERED, reason);
     }
 
+    /** A counted failure that backs off this long. */
     public static Resolution retrying(Duration delay) {
         return new Resolution.Waiting(WaitState.RETRYING, delay, true, "{\"message\":\"boom\"}");
     }
 
+    /** A counted failure that dead-letters the task. */
     public static Resolution deadLetter() {
         return new Resolution.Waiting(WaitState.DEAD_LETTER, null, true, "{\"message\":\"gave up\"}");
     }
 
+    /** Suspended, until released. */
     public static Resolution suspension() {
         return new Resolution.Waiting(WaitState.SUSPENDED, null, false, null);
     }
 
+    /** Runs again after this delay, without counting an attempt. */
     public static Resolution later(Duration delay) {
         return new Resolution.Waiting(WaitState.SCHEDULED, delay, false, null);
     }
@@ -177,6 +202,7 @@ public abstract class StoreFixture implements AutoCloseable {
         return new Resolution.Waiting(WaitState.RETRYING, delay, false, null);
     }
 
+    /** The task as an operator sees it, if the store has it. */
     public Optional<TaskView> view(long task) throws SQLException {
         return inTransaction(transaction -> store().find(transaction, task));
     }
@@ -190,6 +216,7 @@ public abstract class StoreFixture implements AutoCloseable {
         }
     }
 
+    /** The task's attempt; fails if the store doesn't have it. */
     public int attempt(long task) {
         try {
             return view(task).orElseThrow().attempt();
@@ -198,10 +225,12 @@ public abstract class StoreFixture implements AutoCloseable {
         }
     }
 
+    /** The topic's unfinished tasks per state, counted now. */
     public QueueCounts counts(int topic) throws SQLException {
         return inTransaction(transaction -> store().count(transaction, topic));
     }
 
+    /** The ids of the claimed tasks, in order. */
     public static List<Long> ids(List<ClaimedTask> tasks) {
         return tasks.stream().map(ClaimedTask::id).toList();
     }

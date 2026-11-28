@@ -19,6 +19,7 @@ public final class TaskEngineLifecycle implements SmartLifecycle {
     private final boolean processing;
     private volatile boolean running;
 
+    /** Starts the engine with the application context and stops it, giving batches this long, when the context closes. */
     public TaskEngineLifecycle(TaskEngine engine, Duration shutdownTimeout) {
         this(engine, shutdownTimeout, true);
     }

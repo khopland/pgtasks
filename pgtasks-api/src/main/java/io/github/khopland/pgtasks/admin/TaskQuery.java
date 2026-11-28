@@ -44,22 +44,27 @@ public record TaskQuery(@Nullable Collection<Long> taskIds, long afterId, @Nulla
         }
     }
 
+    /** These tasks, if they are unfinished. */
     public static TaskQuery ids(Collection<Long> taskIds) {
         return ALL.withIds(Objects.requireNonNull(taskIds, "taskIds"));
     }
 
+    /** Only these tasks; null for all. */
     public TaskQuery withIds(@Nullable Collection<Long> taskIds) {
         return new TaskQuery(taskIds, afterId, identifier, reference, states, headerName, headerValue, createdFrom, createdUntil);
     }
 
+    /** Only tasks after this id: the next page, after the last id of this one. */
     public TaskQuery after(long id) {
         return new TaskQuery(taskIds, id, identifier, reference, states, headerName, headerValue, createdFrom, createdUntil);
     }
 
+    /** Only tasks with this identifier; null for any. */
     public TaskQuery withIdentifier(@Nullable String identifier) {
         return new TaskQuery(taskIds, afterId, identifier, reference, states, headerName, headerValue, createdFrom, createdUntil);
     }
 
+    /** Only tasks with this reference; null for any. */
     public TaskQuery withReference(@Nullable String reference) {
         return new TaskQuery(taskIds, afterId, identifier, reference, states, headerName, headerValue, createdFrom, createdUntil);
     }
@@ -69,6 +74,7 @@ public record TaskQuery(@Nullable Collection<Long> taskIds, long afterId, @Nulla
         return new TaskQuery(taskIds, afterId, identifier, reference, Set.copyOf(states), headerName, headerValue, createdFrom, createdUntil);
     }
 
+    /** Tasks in any of these states; none for any state. */
     public TaskQuery inStates(QueueState... states) {
         return inStates(List.of(states));
     }

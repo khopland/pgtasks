@@ -64,10 +64,12 @@ public record Creation<T>(
         headers = Headers.copy(headers);
     }
 
+    /** A task with this identifier and payload: appended, ready at once, priority 0, no headers. */
     public static <T> Creation<T> of(String identifier, T payload) {
         return new Creation<>(identifier, payload, null, null, false, 0, null, Map.of(), null);
     }
 
+    /** A correlation value to look the task up by; see {@link #reference()}. */
     public Creation<T> withReference(String reference) {
         return new Creation<>(identifier, payload, reference, delay, suspended, priority, dedupKey, headers, runAt);
     }
@@ -92,10 +94,12 @@ public record Creation<T>(
         return new Creation<>(identifier, payload, reference, null, true, priority, dedupKey, headers, null);
     }
 
+    /** Higher runs first among ready tasks; see {@link #priority()}. */
     public Creation<T> withPriority(int priority) {
         return new Creation<>(identifier, payload, reference, delay, suspended, priority, dedupKey, headers, runAt);
     }
 
+    /** At most one unfinished task per key and topic; see {@link #dedupKey()}. */
     public Creation<T> withDedupKey(String dedupKey) {
         return new Creation<>(identifier, payload, reference, delay, suspended, priority, dedupKey, headers, runAt);
     }

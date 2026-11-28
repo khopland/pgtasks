@@ -10,8 +10,10 @@ import java.util.Optional;
 @FunctionalInterface
 public interface TransactionBinding {
 
+    /** The application transaction the calling thread runs in, if any. */
     Optional<AppTransaction> current();
 
+    /** No application transactions: {@code Tasks.push} then throws, and pushes go through {@code on(connection)} or {@code independently()}. */
     static TransactionBinding none() {
         return Optional::empty;
     }

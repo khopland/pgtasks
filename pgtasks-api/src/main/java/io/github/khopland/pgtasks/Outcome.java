@@ -4,11 +4,25 @@ import java.util.Locale;
 
 /** How a finished task ended, as recorded in pgtasks.task. */
 public enum Outcome {
-    SUCCEEDED, FILTERED, FAILED, REDUNDANT, RECREATED,
+    /** Its handler decided {@link Decision#success()}. */
+    SUCCEEDED,
+    /** Its handler decided {@link Decision#filtered}: not needed, and nothing ran downstream. */
+    FILTERED,
+    /** A dead letter an operator discarded; see {@code TaskAdmin.discard}. */
+    FAILED,
+    /**
+     * Made redundant by a later push of its identifier: before it ran, by {@link Insertion#SUPERSEDE}
+     * or {@link Insertion#REPLACE}, or after it finished, by {@code REPLACE}, which keeps the
+     * outcome it had as {@code previous_outcome}.
+     */
+    REDUNDANT,
+    /** Only on tasks moved from 1.x with {@code LegacyImport}: a 1.x task that was recreated. pgtasks never ends a task so. */
+    RECREATED,
 
     /** Taken out of the queue by an operator before it ran to an end; see {@code TaskAdmin.cancel}. */
     CANCELLED;
 
+    /** The outcome as stored and shown, in lower case, such as {@code succeeded}. */
     public String label() {
         return name().toLowerCase(Locale.ROOT);
     }

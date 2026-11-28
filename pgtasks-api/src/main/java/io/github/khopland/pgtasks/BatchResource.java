@@ -21,6 +21,7 @@ import java.util.List;
  */
 public interface BatchResource<R> {
 
+    /** Opens the resource for a batch, before the handler runs; what it returns is {@link Batch#resource}. */
     R open(TopicRef<?> topic, List<Task<?>> tasks) throws Exception;
 
     /** Phase 1: may revise outcomes. Must not write anything. */

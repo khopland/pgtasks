@@ -11,8 +11,10 @@ public abstract class StoreTck {
 
     private @Nullable StoreFixture fixture;
 
+    /** A fixture on a fresh store, for one test. */
     protected abstract StoreFixture createFixture() throws Exception;
 
+    /** The test's fixture, created on first use. */
     protected final StoreFixture fixture() {
         if (fixture == null) {
             try {

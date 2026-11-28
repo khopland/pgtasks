@@ -12,8 +12,10 @@ import org.jspecify.annotations.Nullable;
  */
 public interface PayloadCodec<T> {
 
+    /** The text to store for a payload. */
     String encode(T payload);
 
+    /** The payload stored as this text. A codec that can't decode it throws, and the task becomes a dead letter at once. */
     T decode(String data);
 
     /** Stored in {@code payload_type}, for versioning. {@code null} by default. */
@@ -21,6 +23,7 @@ public interface PayloadCodec<T> {
         return null;
     }
 
+    /** Strings as they are. */
     static PayloadCodec<String> string() {
         return of(Function.identity(), Function.identity());
     }
@@ -43,6 +46,7 @@ public interface PayloadCodec<T> {
         return binary(Function.identity(), Function.identity());
     }
 
+    /** A codec from two functions, with no {@link #type()}. */
     static <T> PayloadCodec<T> of(Function<T, String> encoder, Function<String, T> decoder) {
         Objects.requireNonNull(encoder, "encoder");
         Objects.requireNonNull(decoder, "decoder");

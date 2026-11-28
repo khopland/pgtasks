@@ -10,35 +10,49 @@ import org.jspecify.annotations.Nullable;
  */
 public interface Work<T> {
 
+    /** The task being decided. */
     Task<T> task();
 
+    /** The task's id; see {@link Task#id()}. */
     default long id() {
         return task().id();
     }
 
+    /** The task's identifier, the application's key; see {@link Task#identifier()}. */
     default String identifier() {
         return task().identifier();
     }
 
+    /** The task's decoded payload; see {@link Task#payload()}. */
     default @Nullable T payload() {
         return task().payload();
     }
 
+    /** The counted attempt this claim belongs to, from 1; see {@link Task#attempt()}. */
     default int attempt() {
         return task().attempt();
     }
 
+    /** A key that stays the same across retries of the task, for external effects; see {@link Task#idempotencyKey()}. */
     default String idempotencyKey() {
         return task().idempotencyKey();
     }
 
+    /** Stages a downstream task, appended; see {@link #push(TopicRef, Insertion, Creation)}. */
     default <C> void push(TopicRef<C> topic, String identifier, C payload) {
         push(topic, Insertion.APPEND, Creation.of(identifier, payload));
     }
 
+    /** Stages a downstream task with an insertion policy; see {@link #push(TopicRef, Insertion, Creation)}. */
     default <C> void push(TopicRef<C> topic, String identifier, C payload, Insertion insertion) {
         push(topic, insertion, Creation.of(identifier, payload));
     }
 
+    /**
+     * Stages a downstream task. It is written in the transaction that records this batch's
+     * completion, and only if this task's final decision continues ({@link Decision#continues()}),
+     * so it exists exactly when the task succeeded. The topic must be registered or declared with
+     * {@code pushesTo}.
+     */
     <C> void push(TopicRef<C> topic, Insertion insertion, Creation<C> creation);
 }

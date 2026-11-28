@@ -73,6 +73,7 @@ public final class SettingKey<T> {
         this.check = check;
     }
 
+    /** A key that takes every value of its type; the same as the constructor. Add a check with {@link #checking}. */
     public static <T> SettingKey<T> of(String name, Class<T> type, T defaultValue, Function<String, ? extends T> parser) {
         return new SettingKey<>(name, type, defaultValue, parser);
     }

@@ -22,6 +22,7 @@ public record TopicRef<T>(String name, Class<T> payloadType) {
         }
     }
 
+    /** A reference to the topic of this name, whose tasks carry payloads of this type. */
     public static <T> TopicRef<T> of(String name, Class<T> payloadType) {
         return new TopicRef<>(name, payloadType);
     }

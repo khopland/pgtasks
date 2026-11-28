@@ -12,5 +12,6 @@ package io.github.khopland.pgtasks;
 @FunctionalInterface
 public interface TaskHandler<T> {
 
+    /** Handles the task: returning succeeds, throwing fails it. */
     void handle(Work<T> task) throws Exception;
 }

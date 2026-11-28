@@ -20,6 +20,7 @@ import io.github.khopland.pgtasks.spi.StoreTransaction;
 @FunctionalInterface
 public interface CompletionHook {
 
+    /** The batch's completion is about to commit; throwing rolls it back. */
     void completing(Completing batch) throws Exception;
 
     /**
@@ -27,6 +28,7 @@ public interface CompletionHook {
      */
     interface Completing {
 
+        /** The topic the batch ran in. */
         TopicRef<?> topic();
 
         /** What becomes of each task the batch ran, as a {@link BatchListener} is told after commit. */

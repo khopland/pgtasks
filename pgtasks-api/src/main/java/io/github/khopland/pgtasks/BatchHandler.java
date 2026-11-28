@@ -12,6 +12,7 @@ import java.util.Objects;
 @FunctionalInterface
 public interface BatchHandler<T> {
 
+    /** One decision per task of the batch, usually from {@link Batch#decide}. */
     Decisions handle(Batch<T> batch) throws Exception;
 
     /**

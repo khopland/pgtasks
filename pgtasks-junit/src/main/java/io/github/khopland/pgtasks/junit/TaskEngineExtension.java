@@ -106,26 +106,32 @@ public final class TaskEngineExtension implements BeforeEachCallback, AfterEachC
         }
     }
 
+    /** The current test's engine, started. */
     public TaskEngine engine() {
         return started(engine);
     }
 
+    /** Pushes to the current test's engine. */
     public Tasks tasks() {
         return engine().tasks();
     }
 
+    /** A tester for the current test's engine. */
     public TaskTester tester() {
         return started(tester);
     }
 
+    /** The operator's side of the current test's engine. */
     public TaskAdmin admin() {
         return engine().admin();
     }
 
+    /** The current test's clock, which only moves when told to. */
     public ManualClock clock() {
         return started(clock);
     }
 
+    /** The transactions {@code tasks.push(...)} joins in the current test. */
     public LocalTransactions transactions() {
         return started(transactions);
     }

@@ -102,11 +102,14 @@ public final class Recurring implements Extension {
         this.schedules = schedules;
     }
 
+    /** The extension, firing these schedules; see {@link #of(Collection)}. */
     public static Recurring of(Schedule<?>... schedules) {
         return of(List.of(schedules));
     }
 
     /**
+     * The extension, firing these schedules on every node it is installed on.
+     *
      * @throws IllegalArgumentException if two schedules of a topic have the same name
      */
     public static Recurring of(Collection<? extends Schedule<?>> schedules) {
@@ -120,6 +123,7 @@ public final class Recurring implements Extension {
         return new Recurring(Collections.unmodifiableMap(byKey));
     }
 
+    /** The schedules this node declares. */
     public List<Schedule<?>> schedules() {
         return List.copyOf(schedules.values());
     }

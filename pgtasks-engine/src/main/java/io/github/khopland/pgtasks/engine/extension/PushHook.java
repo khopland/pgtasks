@@ -23,6 +23,7 @@ import io.github.khopland.pgtasks.spi.StoreTransaction;
 @FunctionalInterface
 public interface PushHook {
 
+    /** The push is about to be written; throwing refuses it. */
     void pushing(Pushing push) throws Exception;
 
     /**
@@ -30,8 +31,10 @@ public interface PushHook {
      */
     interface Pushing {
 
+        /** The topic pushed to. */
         TopicRef<?> topic();
 
+        /** What the push does to earlier tasks with the same identifiers. */
         Insertion insertion();
 
         /** The tasks as they were given, payloads not yet encoded. */

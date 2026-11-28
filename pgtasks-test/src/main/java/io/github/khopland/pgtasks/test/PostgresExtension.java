@@ -13,7 +13,7 @@ import org.junit.jupiter.api.extension.ParameterResolver;
  *
  * <pre>{@code
  * @RegisterExtension
- * static PostgresExtension postgres = PostgresExtension.migrated(database -> Schema.migrate(database.dataSource()));
+ * static PostgresExtension postgres = PostgresExtension.migrated(database -> TaskSchema.migrate(database.dataSource()));
  *
  * @Test
  * void something(PostgresDatabase database) { ... }
@@ -26,6 +26,7 @@ public final class PostgresExtension implements BeforeEachCallback, AfterEachCal
     /** Prepares a freshly created database, typically by running a changelog. */
     @FunctionalInterface
     public interface Preparation {
+        /** Prepares the database before its test runs. */
         void prepare(PostgresDatabase database) throws Exception;
     }
 
@@ -35,10 +36,12 @@ public final class PostgresExtension implements BeforeEachCallback, AfterEachCal
         this.preparation = Objects.requireNonNull(preparation);
     }
 
+    /** A fresh, empty database per test. */
     public static PostgresExtension empty() {
         return new PostgresExtension(database -> { });
     }
 
+    /** A fresh database per test, prepared before the test runs, such as with the pgtasks schema. */
     public static PostgresExtension migrated(Preparation preparation) {
         return new PostgresExtension(preparation);
     }

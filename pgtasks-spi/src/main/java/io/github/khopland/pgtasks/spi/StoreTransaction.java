@@ -10,8 +10,10 @@ import java.sql.SQLException;
  */
 public interface StoreTransaction extends AutoCloseable {
 
+    /** Commits what the transaction did. A joined transaction is its owner's to commit, so this does nothing to it. */
     void commit() throws SQLException;
 
+    /** Rolls back what the transaction did, and runs the {@link #onRollback} actions. */
     void rollback() throws SQLException;
 
     /**

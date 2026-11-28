@@ -11,6 +11,7 @@ public final class ManualClock implements InstantSource {
 
     private final AtomicReference<Instant> now;
 
+    /** Starts at this time. */
     public ManualClock(Instant start) {
         now = new AtomicReference<>(Objects.requireNonNull(start));
     }
@@ -25,6 +26,10 @@ public final class ManualClock implements InstantSource {
         return now.get();
     }
 
+    /**
+     * Moves the clock forward and returns the new time. Nothing that waits for a time wakes up by
+     * itself; {@code TaskTester.advance} moves this clock and runs what came due.
+     */
     public Instant advance(Duration duration) {
         if (duration.isNegative()) {
             throw new IllegalArgumentException("Time only moves forward");

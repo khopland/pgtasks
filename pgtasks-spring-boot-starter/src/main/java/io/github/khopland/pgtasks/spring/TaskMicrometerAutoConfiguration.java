@@ -30,6 +30,7 @@ import org.springframework.context.annotation.Bean;
 @ConditionalOnClass({TaskObservations.class, ObservationRegistry.class})
 public class TaskMicrometerAutoConfiguration {
 
+    /** Observations of pushes, batches and tasks, with the application's meter registry if it has one. */
     @Bean
     @ConditionalOnBean(ObservationRegistry.class)
     @ConditionalOnMissingBean

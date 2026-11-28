@@ -106,6 +106,7 @@ public class TaskEndpoint {
         this.roles = Set.copyOf(roles);
     }
 
+    /** {@code GET /actuator/tasks}: the topics by module, the nodes, the extensions' views and settings. */
     @ReadOperation
     public Map<String, Object> overview() throws Exception {
         Map<String, Object> body = new LinkedHashMap<>();
@@ -139,6 +140,7 @@ public class TaskEndpoint {
         return body;
     }
 
+    /** {@code GET /actuator/tasks/topics/{topic}}, {@code tasks/{id}} and {@code extensions/{view}}. */
     @ReadOperation
     public WebEndpointResponse<Object> read(@Selector String kind, @Selector String name, @Nullable SecurityContext security) throws Exception {
         boolean shown = show.isShown(security == null ? SecurityContext.NONE : security, roles);

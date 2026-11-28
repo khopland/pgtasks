@@ -65,6 +65,7 @@ public class TaskAutoConfiguration {
 
     static final String NO_MEMORY_STORE = "pgtasks.store=memory needs io.github.khopland.pgtasks:pgtasks-memory on the classpath";
 
+    /** The engine, from every {@code TaskConfigurer}, {@code Extension} and {@code TaskGlobals} bean and the {@code pgtasks.*} properties. */
     @Bean(destroyMethod = "") // the lifecycle drains it; close() would drain it a second time
     @ConditionalOnMissingBean
     public TaskEngine taskEngine(TaskProperties properties, ObjectProvider<DataSource> dataSources, ConfigurableListableBeanFactory beans,
@@ -185,6 +186,7 @@ public class TaskAutoConfiguration {
         }
     }
 
+    /** Starts the engine with the application context, or only prepares it with {@code pgtasks.enabled=false}, and stops it when the context closes. */
     @Bean
     @ConditionalOnMissingBean
     public TaskEngineLifecycle taskEngineLifecycle(TaskEngine engine, TaskProperties properties) {

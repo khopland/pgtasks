@@ -76,6 +76,7 @@ public interface TaskStore {
     /** Registers a topic and creates its storage, if it doesn't exist yet. Returns its id. */
     int createTopic(StoreTransaction transaction, String name) throws SQLException;
 
+    /** The id of the topic of this name, if it is registered. */
     OptionalInt findTopic(StoreTransaction transaction, String name) throws SQLException;
 
     /** Every registered topic, by id. Nodes compare it with the topics they run on every heartbeat. */
@@ -405,6 +406,7 @@ public interface TaskStore {
      */
     List<Long> discard(StoreTransaction transaction, int topicId, DeadLetterQuery query, int limit) throws SQLException;
 
+    /** Discards these dead letters, or all of the topic's for null; see {@link #discard(StoreTransaction, int, DeadLetterQuery, int)}. */
     default List<Long> discard(StoreTransaction transaction, int topicId, @Nullable Collection<Long> taskIds, int limit) throws SQLException {
         return discard(transaction, topicId, taskIds == null ? DeadLetterQuery.ALL : DeadLetterQuery.ids(taskIds), limit);
     }
@@ -496,6 +498,14 @@ public interface TaskStore {
         }
     }
 
+    /**
+     * What a claim asks for.
+     *
+     * @param topicId  the topic to claim from
+     * @param nodeId   the node claiming, which the claimed tasks are marked with
+     * @param ordering the topic's ordering, which decides which ready tasks may run
+     * @param limit    the most tasks to claim, at least 1
+     */
     record ClaimRequest(int topicId, int nodeId, Ordering ordering, int limit) {
         public ClaimRequest {
             Objects.requireNonNull(ordering, "ordering");
@@ -505,6 +515,13 @@ public interface TaskStore {
         }
     }
 
+    /**
+     * A task a claim took, as stored; the engine decodes its payload.
+     *
+     * @param attempt       the counted attempt this claim belongs to, from 1
+     * @param failures      the task's failures in a row so far, for the retry policy's backoff
+     * @param firstFailedAt when the first of those failures was, or null if the last run didn't fail
+     */
     record ClaimedTask(
         long id,
         String identifier,
@@ -531,12 +548,19 @@ public interface TaskStore {
         public static final Claim EMPTY = new Claim(List.of());
     }
 
+    /**
+     * What becomes of one claimed task; see {@link #complete} for how it is fenced.
+     *
+     * @param attempt   the attempt it was claimed with
+     * @param claimedAt when it was claimed, for the time it ran
+     */
     record Completion(long taskId, int attempt, Instant claimedAt, Resolution resolution) {
         public Completion {
             Objects.requireNonNull(resolution, "resolution");
         }
     }
 
+    /** Whether a completed task leaves the queue or waits in it. */
     sealed interface Resolution {
 
         /** The task leaves the queue with this outcome. */
@@ -561,10 +585,15 @@ public interface TaskStore {
         }
     }
 
+    /** How a completion finishes a task; the other outcomes come from operators and pushes. */
     enum Outcome {
-        SUCCEEDED, FILTERED
+        /** Its handler decided success. */
+        SUCCEEDED,
+        /** Its handler decided it wasn't needed. */
+        FILTERED
     }
 
+    /** What a task that stays in the queue waits in. */
     enum WaitState {
         /** Delayed; runs at a time, doesn't hold back later tasks under SINGULAR ordering. */
         SCHEDULED,
@@ -576,6 +605,10 @@ public interface TaskStore {
         DEAD_LETTER
     }
 
+    /**
+     * A task a node holds active, as the store records it: for releasing claims the node lost
+     * track of, and for leaving an error on one whose handler outlived its deadline.
+     */
     record ActiveClaim(int topicId, long taskId, int attempt, Instant claimedAt) {
     }
 

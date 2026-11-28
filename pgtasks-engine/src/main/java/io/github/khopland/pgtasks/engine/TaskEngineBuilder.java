@@ -132,6 +132,7 @@ public final class TaskEngineBuilder {
         return this;
     }
 
+    /** A module's topics, named after the configurer's class. */
     public TaskEngineBuilder configure(TaskConfigurer configurer) {
         return configure(nameOf(configurer), configurer);
     }
@@ -142,10 +143,12 @@ public final class TaskEngineBuilder {
         return this;
     }
 
+    /** The engine-wide options, at most one per engine; named after its class. */
     public TaskEngineBuilder globals(TaskGlobals globals) {
         return globals(nameOf(globals), globals);
     }
 
+    /** The engine-wide options, at most one per engine, under this name in errors. */
     public TaskEngineBuilder globals(String name, TaskGlobals globals) {
         this.globals.add(new Named<>(name, Objects.requireNonNull(globals)));
         return this;
@@ -181,6 +184,12 @@ public final class TaskEngineBuilder {
         return this;
     }
 
+    /**
+     * How to find the application transaction that {@code tasks.push(...)} joins, such as
+     * {@link JdbcTransactions}, {@link LocalTransactions} or the Spring starter's. Without one,
+     * {@code tasks.push(...)} throws, and pushes go through {@code on(connection)} or
+     * {@code independently()}.
+     */
     public TaskEngineBuilder transactions(TransactionBinding transactions) {
         this.transactions = Objects.requireNonNull(transactions);
         return this;
@@ -257,6 +266,10 @@ public final class TaskEngineBuilder {
         return this;
     }
 
+    /**
+     * How payloads of this type are stored, in every topic. A configurer that gives the type a
+     * codec of its own ({@link TaskRegistry#codec}) must give this one, or the build fails.
+     */
     public <T> TaskEngineBuilder codec(Class<T> type, PayloadCodec<T> codec) {
         codecs.put(type, Objects.requireNonNull(codec));
         return this;
@@ -452,6 +465,14 @@ public final class TaskEngineBuilder {
         }
     }
 
+    /**
+     * Merges and checks every configurer, override and extension, and builds the engine, not yet
+     * started.
+     *
+     * @throws IllegalStateException listing every problem found, such as a topic two configurers
+     *                               register, an override for a topic nobody defines, or a payload
+     *                               type without a codec
+     */
     public TaskEngine build() {
         List<String> problems = new ArrayList<>();
         if (store == null && dataSource == null) {

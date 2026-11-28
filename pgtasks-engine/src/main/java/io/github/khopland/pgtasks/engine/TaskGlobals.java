@@ -4,5 +4,6 @@ package io.github.khopland.pgtasks.engine;
 @FunctionalInterface
 public interface TaskGlobals {
 
+    /** Sets the engine-wide options. */
     void configure(GlobalOptions globals);
 }

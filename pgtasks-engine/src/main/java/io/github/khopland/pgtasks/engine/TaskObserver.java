@@ -23,6 +23,7 @@ import org.jspecify.annotations.Nullable;
  */
 public interface TaskObserver {
 
+    /** Observes nothing. */
     TaskObserver NONE = new TaskObserver() {
     };
 
@@ -85,15 +86,26 @@ public interface TaskObserver {
 
     /** What became of a task when its batch completed. */
     enum Result {
-        SUCCEEDED, FILTERED, SUSPENDED, DELAYED,
+        /** Decided {@code success}. */
+        SUCCEEDED,
+        /** Decided {@code filtered}. */
+        FILTERED,
+        /** Decided {@code suspended}: waits until it is released. */
+        SUSPENDED,
+        /** Decided {@code later}: runs again after the delay. */
+        DELAYED,
         /** Failed without using up an attempt: a failure type the retry policy doesn't count. */
         UNAVAILABLE,
-        RETRYING, DEAD_LETTERED
+        /** Failed, counted, and backs off before its next attempt. */
+        RETRYING,
+        /** Failed and became a dead letter: out of attempts, or a failure dead-lettered at once. */
+        DEAD_LETTERED
     }
 
     /** Something made current on a thread until closed. */
     interface Scope extends AutoCloseable {
 
+        /** Makes nothing current. */
         Scope NONE = () -> {
         };
 
@@ -101,8 +113,10 @@ public interface TaskObserver {
         void close();
     }
 
+    /** One push, from {@link #pushing}: the headers it adds, closed once the write is done. */
     interface PushObservation extends AutoCloseable {
 
+        /** Adds no headers. */
         PushObservation NONE = new PushObservation() {
             @Override
             public void close() {
@@ -121,8 +135,10 @@ public interface TaskObserver {
         void close();
     }
 
+    /** One batch, from {@link #batch}, told how it went until it is closed. */
     interface BatchObservation {
 
+        /** Observes nothing. */
         BatchObservation NONE = new BatchObservation() {
         };
 
@@ -177,6 +193,7 @@ public interface TaskObserver {
     /** One task of a batch: see {@link BatchObservation#task}. */
     interface TaskObservation {
 
+        /** Observes nothing. */
         TaskObservation NONE = new TaskObservation() {
         };
 

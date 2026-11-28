@@ -7,14 +7,18 @@ import org.jspecify.annotations.Nullable;
 /** A claimed batch of tasks from one topic. */
 public interface Batch<T> {
 
+    /** The topic the tasks were claimed from. */
     TopicRef<T> topic();
 
+    /** The claimed tasks, lowest id first; at most the topic's batch size. */
     List<Task<T>> tasks();
 
+    /** Each task's payload, in the order of {@link #tasks()}. */
     default List<@Nullable T> payloads() {
         return tasks().stream().<@Nullable T>map(Task::payload).toList();
     }
 
+    /** Each task's identifier, in the order of {@link #tasks()}. */
     default List<String> identifiers() {
         return tasks().stream().map(Task::identifier).toList();
     }
@@ -36,8 +40,10 @@ public interface Batch<T> {
      */
     Decisions decideConcurrently(int parallelism, Decider<T> decider);
 
+    /** Decides one task of the batch, for {@link #decide} and {@link #decideConcurrently}. */
     @FunctionalInterface
     interface Decider<T> {
+        /** The task's decision; an exception fails only this task. */
         Decision decide(Work<T> task) throws Exception;
     }
 }

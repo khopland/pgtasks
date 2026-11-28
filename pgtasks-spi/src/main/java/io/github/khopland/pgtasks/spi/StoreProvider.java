@@ -16,6 +16,7 @@ public interface StoreProvider {
         return 0;
     }
 
+    /** Whether this provider makes a store for the DataSource, such as one that reaches Postgres. */
     boolean supports(DataSource dataSource);
 
     /** @param options store options, such as {@code schema-mode=validate} */
