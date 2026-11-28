@@ -8,24 +8,6 @@ break the API; the schema only ever moves forward, with migrations the store app
 
 ### Added
 
-- `@EveryStore` in `pgtasks-junit` runs a test once on the in-memory store and once on an
-  embedded Postgres (with `pgtasks-postgres` and `pgtasks-test` on the test class path), giving it
-  the run's `TaskStore`: an extension tested on every store it meets. `pgtasks-test` is in the BOM.
-- `examples/tenant-quota`: an extension written outside pgtasks (a per-tenant daily quota, with a
-  push hook, extension data, a setting, a job and an operator view), tested with `@EveryStore`.
-- The extension API (`io.github.khopland.pgtasks.engine.extension`) is marked incubating until 1.0.
-
-- Pausing a topic: `admin().pause(topic)` and `resume(topic)`, the endpoint's `pause` and `resume`
-  actions, and Pause and Resume on the dashboard's topic page. A paused topic takes pushes and no
-  node claims from it, across restarts, until it is resumed; then every node claims at once.
-  `TopicStatus.pausedAt` and the endpoint show it.
-
-- Extension data: `context.data()` keeps an extension's values in the engine's store, by key, the
-  same on every store and shared by every node, with writes that roll back with their
-  transaction, compare-and-set (`putIf`, `update`) and listing by prefix. An extension that keeps
-  its state there needs no table, migration or code per store of its own. `context.onDataChange`
-  reloads on every node when an entry changes.
-
 - Cancelling tasks: `admin().cancel(...)` by id or `TaskQuery`, the endpoint's `cancel` action and
   the dashboard take unfinished tasks out of the queue, so they never run. Ready, delayed,
   retrying, suspended and dead-lettered tasks finish with the new outcome `cancelled`
@@ -35,16 +17,20 @@ break the API; the schema only ever moves forward, with migrations the store app
   and the dashboard's Run now button make delayed and retrying tasks ready at once, as if their
   time had come. They keep their attempts and failures, so a further failure backs off from where
   it was.
+- Pausing a topic: `admin().pause(topic)` and `resume(topic)`, the endpoint's `pause` and `resume`
+  actions, and Pause and Resume on the dashboard's topic page. A paused topic takes pushes and no
+  node claims from it, across restarts, until it is resumed; then every node claims at once.
+  `TopicStatus.pausedAt` and the endpoint show it.
 - Recurring tasks: `pgtasks-recurring` pushes tasks on cron schedules (`Recurring`, `Schedule`,
-  `Cron`), keeping the schedules in its extension data, so it works on every store with no table
-  or module of its own. Every node fires the schedules it declares, each run once across the
-  cluster: the move to the next run is a write at the version it was read at, and the run's push
-  commits with it. Missed runs are
-  made up once, a run whose push fails is retried a minute later, and runs that wait supersede each
-  other unless the schedule appends. How often a node looks for due runs is the engine-wide
-  setting `recurring.interval` (1 s; `pgtasks.extensions.recurring.interval`). Its `schedules` view
-  shows every stored schedule in the endpoint and dashboard, with Run now, which pushes the run at
-  once. On the in-memory store, `TaskTester.advance` fires the runs that came due.
+  `Cron`), keeping the schedules in its extension data, so it works on every store with no table or
+  module of its own. Every node fires the schedules it declares, each run once across the cluster:
+  the move to the next run is a write at the version it was read at, and the run's push commits
+  with it. Missed runs are made up once, a run whose push fails is retried a minute later, and runs
+  that wait supersede each other unless the schedule appends. How often a node looks for due runs
+  is the engine-wide setting `recurring.interval` (1 s; `pgtasks.extensions.recurring.interval`).
+  Its `schedules` view shows every stored schedule in the endpoint and dashboard, with Run now,
+  which pushes the run at once. On the in-memory store, `TaskTester.advance` fires the runs that
+  came due.
 - `pgtasks-circuit-breaker`: a per-node circuit breaker, as an extension. A topic whose recent tasks
   mostly fail (80 % of the last 50, from at least 5 tasks) stops claiming on that node and sends
   one probe task every 30 s, whose failure doesn't use up an attempt; the probe's success closes
@@ -52,6 +38,16 @@ break the API; the schema only ever moves forward, with migrations the store app
   left) don't count. Settings `breaker.enabled`, `breaker.opens-at`, `breaker.window`,
   `breaker.min-tasks` and `breaker.probe-every`. The endpoint and dashboard show the open breakers
   (view `breaker`) and close one on an operator's word.
+- Extension data: `context.data()` keeps an extension's values in the engine's store, by key, the
+  same on every store and shared by every node, with writes that roll back with their
+  transaction, compare-and-set (`putIf`, `update`) and listing by prefix. An extension that keeps
+  its state there needs no table, migration or code per store of its own. `context.onDataChange`
+  reloads on every node when an entry changes.
+- Push and completion hooks run inside the engine's transactions: a `PushHook` is asked before every
+  push's tasks are written and can refuse the push or write with it (a quota, validation); a
+  `CompletionHook` is told of every batch completion before it commits and writes with it (an
+  audit row, a workflow's next step). Each gets a context object, which can grow without
+  breaking the hook.
 - Extensions can show operators what they know and let them act on it: an `OperatorView` (a
   table with actions on its rows, and a status and actions per topic) shows in the endpoint
   (`GET /actuator/tasks/extensions/{view}`, `POST .../{view}/{action}`, and on each topic) and the
@@ -63,11 +59,6 @@ break the API; the schema only ever moves forward, with migrations the store app
   extension's own transaction, `admin()`, `topics()`, `wake(topic)`, probe permits
   (`Permit.probe`, whose counted failures don't use up an attempt), `Extension.of(name, install)`
   and `engine.extension(Type.class)`.
-- Push and completion hooks run inside the engine's transactions: a `PushHook` is asked before every
-  push's tasks are written and can refuse the push or write with it (a quota, validation); a
-  `CompletionHook` is told of every batch completion before it commits and writes with it (an
-  audit row, a workflow's next step). Each gets a context object, which can grow without
-  breaking the hook.
 - `context.job(...)` returns the `Job`: `runsHere()` says whether this node runs it now, and
   `runSoon()` runs it now besides its schedule, on the node that holds a leader job's lease even
   when asked on another, told through the store's notifications. `context.channel(...)` returns
@@ -81,9 +72,9 @@ break the API; the schema only ever moves forward, with migrations the store app
 - Seeing what extensions do: `EngineHealth.held()` (and the health indicator, the endpoint, the
   dashboard and the `pgtasks.claims.held` metric) shows topics an extension's claim gate holds
   back: at once for a wait with a reason, and once the topic has gone a poll interval without a
-  claim for one without, so a rate limit spacing claims out doesn't show.
-  `EngineHealth.jobs()` shows when each job last ran and failed. Observers are told of every wait
-  with `TaskObserver.held`.
+  claim for one without, so a rate limit spacing claims out doesn't show. `EngineHealth.jobs()`
+  shows when each job last ran and failed. Observers are told of every wait with
+  `TaskObserver.held`.
 - `SettingKey.checking(...)`: a check every value of a setting passes, whether it comes from
   the default, code or an override; checks add up. The rate limits use it.
 - For extension stores: `StoreTransaction.onRollback(undo)`, `TaskStore.shared(type, create)` for
@@ -91,9 +82,22 @@ break the API; the schema only ever moves forward, with migrations the store app
   test. The release snapshots every `*SchemaSnapshot` test class.
 - `TaskTester.advance` runs the extensions' every-node jobs too, and `drain` moves the clock past
   a claim gate's wait.
+- `@EveryStore` in `pgtasks-junit` runs a test once on the in-memory store and once on an
+  embedded Postgres (with `pgtasks-postgres` and `pgtasks-test` on the test class path), giving it
+  the run's `TaskStore`: an extension tested on every store it meets. `pgtasks-test` is in the BOM.
+- `examples/tenant-quota`: an extension written outside pgtasks (a per-tenant daily quota, with a
+  push hook, extension data, a setting, a job and an operator view), tested with `@EveryStore`.
+- The extension API (`io.github.khopland.pgtasks.engine.extension`) is marked incubating until 1.0.
 
 ### Changed
 
+- Schema version 2 (`V002__cancelled_outcome.sql`) adds the `cancelled` outcome. The store applies
+  it on start; with schema mode `validate`, apply it with your migration tool first. Nodes of 0.1.0
+  keep running against it during a rolling deploy.
+- Schema version 3 (`V003__extension_data.sql`) adds the `extension_data` table, for the values
+  extensions keep, and version 4 (`V004__topic_pause.sql`) the `topic.paused_at` column. Applied like
+  version 2. Earlier nodes ignore both, so they go on claiming from a paused topic: pause topics
+  once every node runs this version.
 - `ClusterRateLimit` keeps its counters in its extension data, one entry per topic, on every
   store, and nodes take turns on a topic's counter with writes at the version they read. The
   `pgtasks-rate-limit-postgres` module is gone, with its `SlidingWindowStore` capability and
@@ -104,7 +108,6 @@ break the API; the schema only ever moves forward, with migrations the store app
   transactions: a node that goes silent in one is cut off after `STUCK_TRANSACTION_TIMEOUT`.
 - `ClusterRateLimit` logs through SLF4J like the rest of pgtasks, so its warning about a counter
   that failed reaches the application's logging without a bridge for `java.util.logging`.
-
 - An extension's `onStart` actions run before its engine's channel reloads, jobs and topics do, so
   nothing is claimed before it is ready, and one that fails the start leaves no node behind. A
   message on a channel that arrives meanwhile waits for them. They take a `Callback`, which may
@@ -132,20 +135,12 @@ break the API; the schema only ever moves forward, with migrations the store app
 - Hooks are taken only while an extension installs, and two extensions with the same `name()`
   can't be installed in one engine.
 - Channel reloads are told the messages' payloads: `channel(name, payloads -> ...)`.
-- `TaskStore` has a new method, `shared`, and `StoreTransaction` a new default one, `onRollback`.
-
-- Schema version 2 (`V002__cancelled_outcome.sql`) adds the `cancelled` outcome. The store applies
-  it on start; with schema mode `validate`, apply it with your migration tool first. Nodes of 0.1.0
-  keep running against it during a rolling deploy.
-- Schema version 3 (`V003__extension_data.sql`) adds the `extension_data` table, for the values
-  extensions keep, and version 4 (`V004__topic_pause.sql`) the `topic.paused_at` column. Applied like
-  version 2. Earlier nodes ignore both, so they go on claiming from a paused topic: pause topics
-  once every node runs this version.
 - `TaskStore` has new methods: `cancel`, `runNow`, `pauseTopic` and `resumeTopic` (a `claim` on a
   paused topic gets nothing, and `TopicInfo` has `pausedAt`), and `extensionEntry`,
   `extensionEntries`, `putExtensionEntry` and `deleteExtensionEntry` for extension data. A store of
   your own must implement them, and pass the `OperatorTck`, `TopicTck` and `ExtensionDataTck` cases
   for them.
+- `TaskStore` has a new method, `shared`, and `StoreTransaction` a new default one, `onRollback`.
 
 ### Fixed
 
@@ -160,11 +155,6 @@ The first release: a rewrite of [Skatteetaten's task library](https://github.com
 (1.x) for Java 25 and PostgreSQL 17 to 19.
 
 ### Added
-
-- Pausing a topic: `admin().pause(topic)` and `resume(topic)`, the endpoint's `pause` and `resume`
-  actions, and Pause and Resume on the dashboard's topic page. A paused topic takes pushes and no
-  node claims from it, across restarts, until it is resumed; then every node claims at once.
-  `TopicStatus.pausedAt` and the endpoint show it.
 
 - Pushing tasks in the application's own transaction: `tasks.push(...)` joins the current
   transaction, `tasks.on(connection)` an explicit JDBC one, and `tasks.independently()` commits

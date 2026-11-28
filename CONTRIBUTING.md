@@ -49,9 +49,8 @@ and the release check on every pull request.
   store's tests.
 - **Code that passes the compiler's checks.** Error Prone and NullAway run when the main code
   compiles and fail the build. Every package is `@NullMarked`; mark what may be null with
-  JSpecify's `@Nullable`.
-  Formatting follows [.editorconfig](.editorconfig): four spaces, and imports grouped as `java`
-  and `javax`, then pgtasks, then the rest, then static imports.
+  JSpecify's `@Nullable`. Formatting follows [.editorconfig](.editorconfig): four spaces, and
+  imports grouped as `java` and `javax`, then pgtasks, then the rest, then static imports.
 - **A line in [CHANGELOG.md](CHANGELOG.md)** under `[Unreleased]` for anything a user would notice.
 - **Docs.** If behaviour or configuration changes, update the README or the page in `docs/` that
   describes it.

@@ -7,7 +7,7 @@ housekeeping jobs, retries, reviving, metrics and wiring. It runs on Postgres on
 
 ## What maps to what
 
-| 1.x | 2.0 |
+| 1.x | pgtasks |
 |---|---|
 | `TaskManager` with its 12 constructor arguments, one per topic | `TaskEngine.builder()`, or the Spring starter, with one `TaskConfigurer` per module |
 | Your own heartbeat, expire, scheduled, purge and purgeOwners jobs | Built in: one node leads housekeeping by a lease, retention per topic and outcome |
@@ -42,7 +42,7 @@ Behaviour that changes:
 `pgtasks` schema.
 
 1. Stop every 1.x node, so nothing claims or completes while you copy.
-2. Apply the `pgtasks` schema: start a 2.0 engine once with `schema-mode=migrate`, or run
+2. Apply the `pgtasks` schema: start a pgtasks engine once with `schema-mode=migrate`, or run
    `TaskSchema.migrate(dataSource)`, or your Flyway or Liquibase setup. If the engine uses another
    schema name (`pgtasks.schema`), pass the same name to `LegacyImport.Options.withSchema(...)`.
 3. Run the import:
@@ -53,7 +53,7 @@ Behaviour that changes:
    // .withTable("legacy.task") if the table isn't on the search path
    ```
 
-4. Start the 2.0 application. Each topic needs a codec that reads what 1.x stored in `INPUT`.
+4. Start the application on pgtasks. Each topic needs a codec that reads what 1.x stored in `INPUT`.
    A topic of strings reads it directly. Otherwise, write a codec for the 1.x format, or convert
    the payloads with a small job first.
 
@@ -65,7 +65,7 @@ What it does:
   still to come. SUSPENDED tasks stay suspended. FAILED tasks become dead letters, with the error
   type `task1.failed`.
 - Tasks keep their sequence order, so ordering by identifier carries on as it was.
-- Each topic is copied in one transaction. A topic that already has 2.0 tasks is skipped and
+- Each topic is copied in one transaction. A topic that already has pgtasks tasks is skipped and
   reported, so running the import again does no harm. The 1.x table is only read.
 
 ## Coordinates
