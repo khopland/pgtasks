@@ -212,7 +212,7 @@ public interface TaskStore {
      *                     most 100 days, so the longest wait stays within what Postgres can hold
      */
     record Expiries(int deadLetterAt, Duration backoff) {
-        /** Ready at once, never dead-lettered: how expiry worked before it was counted. */
+        /** Ready at once and never dead-lettered: an expiry that costs the task nothing. */
         public static final Expiries UNCOUNTED = new Expiries(Integer.MAX_VALUE, Duration.ZERO);
 
         public Expiries {

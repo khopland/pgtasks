@@ -966,8 +966,8 @@ public final class PostgresTaskStore implements TaskStore {
             case SINGULAR_BY_IDENTIFIER_ON_FAILURE -> "'ready', 'retrying', 'dead_letter'";
             case SINGULAR_BY_IDENTIFIER_UNTIL_SUCCESS -> "'ready', 'retrying', 'dead_letter', 'suspended', 'scheduled'";
         };
-        // Only tasks in the same topic count (finding #6), and only earlier ones (finding #7),
-        // except that an active task blocks its identifier in both directions.
+        // Only tasks in the same topic count, and only earlier ones, except that an active task
+        // blocks its identifier in both directions.
         //
         // The check must be one lookup of the candidate's identifier in queue_identifier_idx,
         // whatever the statistics say:

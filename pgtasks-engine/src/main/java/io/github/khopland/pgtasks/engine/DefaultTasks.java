@@ -335,7 +335,7 @@ final class DefaultTasks implements Tasks {
         for (int index = 0; index < tasks.size(); index++) {
             TaskStore.NewTask task = tasks.get(index);
             Pushed.Status status = results.get(index).status();
-            if ((status == Pushed.Status.QUEUED || status == Pushed.Status.PENDING) && !task.suspended() && due(task)) {
+            if (status == Pushed.Status.QUEUED && !task.suspended() && due(task)) {
                 return true;
             }
         }

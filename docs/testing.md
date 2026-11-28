@@ -6,7 +6,7 @@ store. It passes the same TCK as Postgres, so ordering, insertion policies, fenc
 and retries behave the same. Keep a few tests on Postgres for what only Postgres can
 prove: that a push commits and rolls back with your own tables.
 
-## JUnit 5, without Spring
+## JUnit, without Spring
 
 `pgtasks-junit` gives each test a fresh engine on the in-memory store with a manual clock (and,
 for extensions, `@EveryStore` runs a test on every store; see [Writing an extension](extensions.md#testing-an-extension)):

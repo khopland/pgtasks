@@ -47,8 +47,12 @@ import org.junit.jupiter.params.provider.ValueSource;
 import static io.github.khopland.pgtasks.engine.EngineFixture.await;
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** The milestone 1 acceptance tests from plan section 15, on real Postgres with several workers. */
-class MilestoneOneTest {
+/**
+ * The guarantees the engine is built on, end to end on real Postgres with several workers: a push
+ * and a completion commit or roll back with their effects, a stale worker can't complete, and
+ * orderings hold.
+ */
+class GuaranteesTest {
 
     @RegisterExtension
     static PostgresExtension postgres = EngineFixture.extension();
@@ -92,7 +96,7 @@ class MilestoneOneTest {
     }
 
     @Test
-    @DisplayName("1. A feed rollback leaves neither a task nor an advanced pointer")
+    @DisplayName("A feed rollback leaves neither a task nor an advanced pointer")
     void feed_rollback_leaves_neither_task_nor_pointer() throws Exception {
         PartsRegister register = new PartsRegister().register("anna", 30).register("bjorn", 40);
         AssessmentLedger ledger = new AssessmentLedger(database.dataSource());
@@ -123,7 +127,7 @@ class MilestoneOneTest {
     }
 
     @Test
-    @DisplayName("2. A completion rollback leaves neither a JDBC publication nor a child task")
+    @DisplayName("A completion rollback leaves neither a JDBC publication nor a child task")
     void completion_rollback_leaves_neither_publication_nor_child() throws Exception {
         FeedPublisher publisher = new FeedPublisher();
         publisher.failures.set(1);
@@ -148,7 +152,7 @@ class MilestoneOneTest {
     }
 
     @Test
-    @DisplayName("3. A stale worker can't complete a reclaimed task or enqueue its children")
+    @DisplayName("A stale worker can't complete a reclaimed task or enqueue its children")
     void stale_worker_cannot_complete_or_enqueue() throws Exception {
         PartsRegister register = new PartsRegister().register("anna", 30);
         AssessmentLedger ledger = new AssessmentLedger(database.dataSource());
@@ -191,7 +195,7 @@ class MilestoneOneTest {
 
     @ParameterizedTest(name = "{0}")
     @EnumSource(value = Ordering.class, names = "SINGULAR.*", mode = EnumSource.Mode.MATCH_ALL)
-    @DisplayName("4. The topic keeps its identifier ordering across several workers")
+    @DisplayName("The topic keeps its identifier ordering across several workers")
     void identifier_ordering_holds_across_workers(Ordering ordering) throws Exception {
         TopicRef<String> topic = TopicRef.of("ordered", String.class);
         Map<String, AtomicInteger> running = new ConcurrentHashMap<>();
@@ -233,7 +237,7 @@ class MilestoneOneTest {
 
     @ParameterizedTest(name = "{0}")
     @EnumSource(value = Ordering.class, names = {"SINGULAR_BY_IDENTIFIER", "SINGULAR_BY_IDENTIFIER_ON_FAILURE"})
-    @DisplayName("4. A dead-lettered task lets later ones run under SINGULAR, and holds them under ON_FAILURE")
+    @DisplayName("A dead-lettered task lets later ones run under SINGULAR, and holds them under ON_FAILURE")
     void dead_letter_follows_the_ordering_table(Ordering ordering) throws Exception {
         TopicRef<String> topic = TopicRef.of("ordered", String.class);
         List<String> events = new CopyOnWriteArrayList<>();
@@ -295,7 +299,7 @@ class MilestoneOneTest {
 
     @ParameterizedTest(name = "veto as failure: {0}")
     @ValueSource(booleans = {true, false})
-    @DisplayName("6. No child or publication for a parent another resource stopped, in either resource order")
+    @DisplayName("No child or publication for a parent another resource stopped, in either resource order")
     void a_vetoed_parent_gets_no_child_or_publication(boolean asFailure) throws Exception {
         for (boolean publisherFirst : List.of(true, false)) {
             database.execute("TRUNCATE published_feed");
@@ -341,7 +345,7 @@ class MilestoneOneTest {
     }
 
     @Test
-    @DisplayName("7. A batch with mixed outcomes and several downstream topics completes correctly")
+    @DisplayName("A batch with mixed outcomes and several downstream topics completes correctly")
     void mixed_outcomes_with_several_downstream_topics() throws Exception {
         TopicRef<String> mixed = TopicRef.of("mixed", String.class);
         TopicRef<String> first = TopicRef.of("first-target", String.class);
