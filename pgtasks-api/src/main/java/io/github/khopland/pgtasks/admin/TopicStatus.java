@@ -10,9 +10,15 @@ import org.jspecify.annotations.Nullable;
  *
  * @param processing  whether this node processes it now
  * @param module      the configurer that registered the topic on this node, or null
+ * @param pausedAt    when an operator paused it, so no node claims from it, or null while it runs
  * @param counts      from the last snapshot, or null if none was taken yet
  * @param countedAt   when that snapshot was taken, or null
  */
-public record TopicStatus(String name, boolean processing, @Nullable String module, @Nullable QueueCounts counts,
+public record TopicStatus(String name, boolean processing, @Nullable String module, @Nullable Instant pausedAt, @Nullable QueueCounts counts,
                           @Nullable Instant countedAt) {
+
+    /** Whether it is paused: it takes pushes, and no node claims from it until it is resumed. */
+    public boolean paused() {
+        return pausedAt != null;
+    }
 }

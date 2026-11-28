@@ -73,12 +73,12 @@ public interface TaskObserver {
 
     /**
      * An extension's claim gate held a topic's claim back on this node, for this long or until the
-     * topic is woken: a rate limit, a pause or an open circuit breaker. Called on the topic's poll
+     * topic is woken: a rate limit, a quota or an open circuit breaker. Called on the topic's poll
      * thread on every claim held back, however short the wait, so a topic held for a while is
      * reported once per poll interval at most.
      *
      * @param gate   the name of the extension whose gate held it back
-     * @param reason why, as the gate said with its wait, such as "paused"; null if it didn't say
+     * @param reason why, as the gate said with its wait, such as "breaker open"; null if it didn't say
      */
     default void held(TopicRef<?> topic, String gate, @Nullable String reason, Duration delay) {
     }

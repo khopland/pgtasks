@@ -82,6 +82,23 @@ public interface TaskStore {
     List<TopicInfo> topics(StoreTransaction transaction) throws SQLException;
 
     /**
+     * Pauses a topic: from the commit on, a {@link #claim} on it gets nothing, on every node,
+     * until it is resumed. Pushes still go in, and claims already made finish. It stays paused
+     * across restarts.
+     *
+     * @return false if it was paused already
+     */
+    boolean pauseTopic(StoreTransaction transaction, int topicId) throws SQLException;
+
+    /**
+     * Resumes a paused topic, and wakes its workers on every node once the transaction commits,
+     * as a push of ready work does.
+     *
+     * @return false if it wasn't paused
+     */
+    boolean resumeTopic(StoreTransaction transaction, int topicId) throws SQLException;
+
+    /**
      * Pushes all tasks in one step, in order, applying the insertion policy. Other nodes are woken
      * when the transaction commits, whoever commits it.
      */
@@ -126,8 +143,8 @@ public interface TaskStore {
     void notify(StoreTransaction transaction, String channel, String payload) throws SQLException;
 
     /**
-     * Claims up to {@code request.limit()} ready tasks, honouring the ordering. Each claim
-     * increments the task's attempt.
+     * Claims up to {@code request.limit()} ready tasks, honouring the ordering, and none from a
+     * {@linkplain #pauseTopic paused} topic. Each claim increments the task's attempt.
      */
     Claim claim(StoreTransaction transaction, ClaimRequest request) throws SQLException;
 
@@ -459,7 +476,13 @@ public interface TaskStore {
         }
     }
 
-    record TopicInfo(int id, String name) {
+    /** @param pausedAt when the topic was paused, or null while it isn't; see {@link #pauseTopic} */
+    record TopicInfo(int id, String name, @Nullable Instant pausedAt) {
+
+        /** Whether no node claims from it until it is resumed. */
+        public boolean paused() {
+            return pausedAt != null;
+        }
     }
 
     record ClaimRequest(int topicId, int nodeId, Ordering ordering, int limit) {

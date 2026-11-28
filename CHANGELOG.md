@@ -8,6 +8,11 @@ break the API; the schema only ever moves forward, with migrations the store app
 
 ### Added
 
+- Pausing a topic: `admin().pause(topic)` and `resume(topic)`, the endpoint's `pause` and `resume`
+  actions, and Pause and Resume on the dashboard's topic page. A paused topic takes pushes and no
+  node claims from it, across restarts, until it is resumed; then every node claims at once.
+  `TopicStatus.pausedAt` and the endpoint show it.
+
 - Extension data: `context.data()` keeps an extension's values in the engine's store, by key, the
   same on every store and shared by every node, with writes that roll back with their
   transaction, compare-and-set (`putIf`, `update`) and listing by prefix. An extension that keeps
@@ -94,8 +99,11 @@ break the API; the schema only ever moves forward, with migrations the store app
   it on start; with schema mode `validate`, apply it with your migration tool first. Nodes of 0.1.0
   keep running against it during a rolling deploy.
 - Schema version 3 (`V003__extension_data.sql`) adds the `extension_data` table, for the values
-  extensions keep. Applied like version 2; earlier nodes ignore it.
-- `TaskStore` has new methods: `cancel`, and `extensionEntry`, `extensionEntries`,
+  extensions keep, and version 4 (`V004__topic_pause.sql`) the `topic.paused_at` column. Applied like
+  version 2. Earlier nodes ignore both, so they go on claiming from a paused topic: pause topics
+  once every node runs this version.
+- `TaskStore` has new methods: `cancel`, `pauseTopic` and `resumeTopic` (a `claim` on a paused
+  topic gets nothing, and `TopicInfo` has `pausedAt`), and `extensionEntry`, `extensionEntries`,
   `putExtensionEntry` and `deleteExtensionEntry` for extension data. A store of your own must
   implement them, and pass the `OperatorTck` and `ExtensionDataTck` cases for them.
 
@@ -105,6 +113,11 @@ The first release: a rewrite of [Skatteetaten's task library](https://github.com
 (1.x) for Java 25 and PostgreSQL 17 to 19.
 
 ### Added
+
+- Pausing a topic: `admin().pause(topic)` and `resume(topic)`, the endpoint's `pause` and `resume`
+  actions, and Pause and Resume on the dashboard's topic page. A paused topic takes pushes and no
+  node claims from it, across restarts, until it is resumed; then every node claims at once.
+  `TopicStatus.pausedAt` and the endpoint show it.
 
 - Pushing tasks in the application's own transaction: `tasks.push(...)` joins the current
   transaction, `tasks.on(connection)` an explicit JDBC one, and `tasks.independently()` commits

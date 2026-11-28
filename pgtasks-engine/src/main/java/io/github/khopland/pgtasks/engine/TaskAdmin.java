@@ -105,7 +105,7 @@ public final class TaskAdmin {
                 .sorted(Comparator.comparing(TaskStore.TopicInfo::name))
                 .map(topic -> {
                     TopicSnapshot snapshot = counts.get(topic.name());
-                    return new TopicStatus(topic.name(), processing.contains(topic.name()), modules.get(topic.name()),
+                    return new TopicStatus(topic.name(), processing.contains(topic.name()), modules.get(topic.name()), topic.pausedAt(),
                         snapshot == null ? null : snapshot.counts(), snapshot == null ? null : snapshot.takenAt());
                 })
                 .toList();
@@ -291,6 +291,45 @@ public final class TaskAdmin {
                 engine.wake(topic);
             }
             return cancelled;
+        });
+    }
+
+    /**
+     * Pauses a topic on every node: once this returns, no node claims from it until it is
+     * {@linkplain #resume resumed}. Pushes still go in and wait; batches already running finish.
+     * It stays paused across restarts and deploys. Every node of a version that knows pausing
+     * honours it; pause only once every node does.
+     *
+     * @return false if it was paused already
+     * @throws IllegalArgumentException for a topic the store doesn't have
+     */
+    public boolean pause(String topic) {
+        return Unchecked.call("Pausing " + topic, () -> {
+            int id = topicId(topic);
+            boolean paused = EngineCore.transact(store, transaction -> store.pauseTopic(transaction, id));
+            if (paused) {
+                LOGGER.info("Paused topic {} on every node", topic);
+            }
+            return paused;
+        });
+    }
+
+    /**
+     * Resumes a paused topic: every node claims from it again at once, the tasks pushed meanwhile
+     * first, in their usual order.
+     *
+     * @return false if it wasn't paused
+     * @throws IllegalArgumentException for a topic the store doesn't have
+     */
+    public boolean resume(String topic) {
+        return Unchecked.call("Resuming " + topic, () -> {
+            int id = topicId(topic);
+            boolean resumed = EngineCore.transact(store, transaction -> store.resumeTopic(transaction, id));
+            if (resumed) {
+                LOGGER.info("Resumed topic {} on every node", topic);
+                engine.wake(topic);
+            }
+            return resumed;
         });
     }
 

@@ -49,7 +49,7 @@ import org.slf4j.LoggerFactory;
  *   <li>{@value #SNAPSHOT_AGE}: seconds since the counts were taken. If it grows past a few
  *       snapshot intervals, no node is running housekeeping.</li>
  *   <li>{@value #HELD}: seconds an extension's claim gate has held the topic back on this node
- *       without a break, such as a pause, a rate limit or an open circuit breaker; 0 while it
+ *       without a break, such as an open circuit breaker or a rate limit; 0 while it
  *       claims. Read from this node's memory, not the snapshot, when bound to an engine.</li>
  * </ul>
  */

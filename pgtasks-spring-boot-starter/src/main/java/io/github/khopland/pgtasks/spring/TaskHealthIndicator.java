@@ -25,7 +25,7 @@ import org.springframework.boot.health.contributor.Health;
  * </ul>
  *
  * Disconnected notifications, claims stuck past their deadline, topics an extension's claim gate
- * holds back (a pause, a rate limit, an open circuit breaker) and jobs whose last run failed are
+ * holds back (an open circuit breaker, a rate limit) and jobs whose last run failed are
  * in the details, without changing the status: the engine still works without notifications, only
  * later, a stuck handler holds one batch while the rest of the node goes on, and a held topic is
  * held on purpose.

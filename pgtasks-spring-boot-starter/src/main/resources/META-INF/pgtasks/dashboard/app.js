@@ -19,6 +19,8 @@ const ROUTES = {
   cancel: ["POST", "/topics/{topic}/cancel"],
   purge: ["POST", "/topics/{topic}/purge"],
   deleteTopic: ["DELETE", "/topics/{topic}"],
+  pause: ["POST", "/topics/{topic}/pause"],
+  resume: ["POST", "/topics/{topic}/resume"],
   task: ["GET", "/tasks/{id}"],
   extension: ["GET", "/extensions/{view}"],
   extensionAction: ["POST", "/extensions/{view}/{action}"],
@@ -555,8 +557,34 @@ function stat(label, val, kind) {
 function topicStatus(topic) {
   const extensions = Object.entries(topic.extensions || {}).filter(([, said]) => said.status);
   return h("span", { class: "chips" },
+    topic.pausedAt ? chip("paused", "warn", "Paused on every node since " + new Date(topic.pausedAt).toLocaleString()) : null,
     topic.processing ? chip("running", "ok", "This node processes it") : chip("not here", null, "This node doesn't process it"),
     extensions.map(([view, said]) => chip(said.status, "warn", "From the " + view + " extension")));
+}
+
+/** Pauses a topic on every node, after the operator confirms. */
+async function pauseTopic(topic) {
+  const result = await ask({
+    title: "Pause " + topic,
+    message: ["No node claims from ", h("strong", null, topic), " until it is resumed. Pushes still go in and wait; batches already running finish."],
+    action: "Pause",
+    run: () => api("pause", { topic }, { body: {} }),
+  });
+  if (result) {
+    toast(result.paused ? "Paused " + topic + "." : topic + " was paused already.");
+    setTimeout(refresh, 300);
+  }
+}
+
+/** Resumes a paused topic at once: every node claims from it again. */
+async function resumeTopic(topic) {
+  try {
+    const result = await api("resume", { topic }, { body: {} });
+    toast(result.resumed ? "Resumed " + topic + "." : topic + " wasn't paused.");
+    setTimeout(refresh, 300);
+  } catch (e) {
+    toast("Resume failed: " + e.message, "bad");
+  }
 }
 
 /** Buttons for the actions the extensions offer on a topic, as each view says. */
@@ -644,6 +672,9 @@ async function topicView(name) {
     h("div", { class: "page-head" }, h("h1", null, topic.name), topicStatus(topic),
       h("div", { class: "actions" },
         topicExtensionActions(topic),
+        topic.pausedAt
+          ? h("button", { type: "button", onclick: () => resumeTopic(name) }, "Resume")
+          : h("button", { type: "button", onclick: () => pauseTopic(name) }, "Pause…"),
         h("button", { type: "button", class: "danger", onclick: () => purge(name) }, "Purge…"),
         h("button", { type: "button", class: "danger", onclick: () => deleteTopic(name) }, "Delete topic…"))));
 

@@ -10,7 +10,7 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Asked before every claim on this node: how many tasks a topic may claim now, or how long it
- * waits first. A local rate limit, a pause or a circuit breaker is a gate. With several gates the
+ * waits first. A local rate limit, a quota or a circuit breaker is a gate. With several gates the
  * strictest wins, and the claim is a {@linkplain Permit#probe probe} if any of them says so.
  * Called on the topic's poll thread, often: keep it quick, and return {@link Permit#ANY} rather
  * than a new permit when nothing limits the claim.
@@ -19,7 +19,7 @@ import org.jspecify.annotations.Nullable;
  * that must hold claims back when its own storage fails catches the error and returns a wait.
  * While a gate holds a topic back, the engine's health, the starter's endpoint and the metrics
  * show it under the name of the extension that registered it: at once for a wait that gives a
- * {@linkplain Permit#waitFor(Duration, String) reason}, such as a pause, and otherwise once the
+ * {@linkplain Permit#waitFor(Duration, String) reason}, such as an open breaker, and otherwise once the
  * topic has been held for its poll interval without a claim, so a rate limit spacing claims out
  * doesn't show.
  */
@@ -71,7 +71,7 @@ public interface ClaimGate {
                 throw new IllegalArgumentException("A permit claims at least one task, or waits a positive time");
             }
             if (reason != null && reason.isBlank()) {
-                throw new IllegalArgumentException("A reason to wait says something, such as \"paused\"");
+                throw new IllegalArgumentException("A reason to wait says something, such as \"breaker open\"");
             }
             this.maxTasks = maxTasks;
             this.delay = delay;
@@ -89,8 +89,8 @@ public interface ClaimGate {
         }
 
         /**
-         * Like {@link #waitFor(Duration)}, saying why in a few words, such as {@code "paused"} or
-         * {@code "breaker open"}: a hold rather than a throttle. The health, the endpoint and the
+         * Like {@link #waitFor(Duration)}, saying why in a few words, such as {@code "breaker open"}
+         * or {@code "over quota"}: a hold rather than a throttle. The health, the endpoint and the
          * dashboard show the topic held back at once, with the reason, where a wait without one
          * shows only once the topic has been held for its poll interval.
          */

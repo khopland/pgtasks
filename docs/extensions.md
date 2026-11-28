@@ -1,7 +1,7 @@
 # Writing an extension
 
 The engine's core is small: topics, pushing in the caller's transaction, claiming, retries, dead
-letters and housekeeping. Features beyond that, such as a rate limit, a pause, a circuit breaker
+letters and housekeeping. Features beyond that, such as a rate limit, a quota, a circuit breaker
 or recurring tasks, belong in extensions. An extension uses the same hooks the engine's own
 housekeeping uses, so it needs no change to the engine. Everything an extension implements or
 receives is in the package `io.github.khopland.pgtasks.engine.extension`.
@@ -29,7 +29,7 @@ lambda with a name: `Extension.of("audit", context -> context.batchListener(audi
   `TaskTester` on one store), so keep what belongs to one engine in what `install` creates, not in
   the instance's fields. Two extensions with the same `name()` can't be installed in one engine:
   a feature installed twice usually counts twice. `TaskEngine.extensions()` lists the installed
-  ones, and `TaskEngine.extension(Pause.class)` finds one.
+  ones, and `TaskEngine.extension(Recurring.class)` finds one.
 - **Hooks are registered in `install`.** A hook registered after it returns throws. The rest of
   the context (the store, `transact`, `wake`, the settings) works for as long as the engine lives.
 - **`onStart` runs before the channel reloads, jobs and topics**, each time the engine starts,
@@ -79,7 +79,7 @@ minor releases add methods to them, so don't implement them.
 
 A gate is asked on the topic's poll thread before every claim, so it must be quick. A gate that
 holds a topic back says how long; the topic asks again then, once a poll interval at the latest,
-or at once when it is woken. A wait can say why: `Permit.waitFor(delay, "paused")`. That makes it
+or at once when it is woken. A wait can say why: `Permit.waitFor(delay, "breaker open")`. That makes it
 a hold rather than a throttle: the engine's health (`EngineHealth.held()`), the endpoint, the
 dashboard and the `pgtasks.claims.held` metric show the topic at once, under the name of the
 extension that registered the gate and with the reason. A wait without a reason, as a rate limit
@@ -144,7 +144,7 @@ in the same transaction and do the rest in a batch listener.
 
 `HousekeepingJob.everyNode(name, interval, action)` runs on every node that has it;
 `HousekeepingJob.leader(...)` on one node at a time, the one holding the job's own lease. That
-lease is named after the extension and the job, `<extension>/<job>` such as `Pause/pause cleanup`,
+lease is named after the extension and the job, `<extension>/<job>` such as `Audit/cleanup`,
 and only nodes with the job ask for it: a leader job runs even when another application, without
 the extension, shares the schema and runs the engine's housekeeping, and two extensions' jobs of
 one name don't share a lease. Leases show with each node in the endpoint and the dashboard.
@@ -225,26 +225,25 @@ starter knowing the extension. It has two parts, each optional:
 - **a table**: `columns()` and `rows()`, each row with a key and the actions it offers, such as
   recurring tasks with "Run now";
 - **what it says about a topic**: `topic(name)` returns a short status and the actions it offers
-  on that topic, such as "paused" with "Resume", or "Pause" on a topic that isn't. The endpoint
+  on that topic, such as "breaker open" with "Close". The endpoint
   asks `topics(names)` once per request for every topic it shows; it calls `topic` for each by
   default, so a view that reads its state from the store overrides it to read them all in one go.
 
 ```java
 context.operatorView(new OperatorView() {
-    public String name() { return "pause"; }
-    public String title() { return "Paused topics"; }
+    public String name() { return "breaker"; }
+    public String title() { return "Open circuit breakers"; }
     public List<Column> columns() {
-        return List.of(Column.of("topic", "Topic", Column.Kind.TOPIC), Column.of("since", "Paused", Column.Kind.TIME));
+        return List.of(Column.of("topic", "Topic", Column.Kind.TOPIC), Column.of("since", "Open since", Column.Kind.TIME));
     }
     public List<Row> rows() {
-        return paused().stream().map(p -> Row.of(p.topic(), Map.of("topic", p.topic(), "since", p.at()), "resume")).toList();
+        return open().stream().map(b -> Row.of(b.topic(), Map.of("topic", b.topic(), "since", b.openedAt()), "close")).toList();
     }
     public TopicState topic(String topic) {
-        return isPaused(topic) ? TopicState.of("paused", "resume") : TopicState.of(null, "pause");
+        return isOpen(topic) ? TopicState.of("breaker open", "close") : null;
     }
     public List<Action> actions() {
-        return List.of(Action.of("pause", "Pause", "No node claims from it until it is resumed.", this::pause),
-            Action.of("resume", "Resume", null, this::resume));
+        return List.of(Action.of("close", "Close", "Claims start again before the next probe.", this::close));
     }
 });
 ```

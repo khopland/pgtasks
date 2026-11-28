@@ -84,7 +84,7 @@ public final class PostgresTaskStore implements TaskStore {
     private final DatabaseClock clock = new DatabaseClock();
     /** What extensions keep in memory next to the store, by type; see {@link #shared}. */
     private final Map<Class<?>, Object> shared = new ConcurrentHashMap<>();
-    private final NamedSql createTopic, findTopic, listTopics, registerNode, heartbeat;
+    private final NamedSql createTopic, findTopic, listTopics, pauseTopic, resumeTopic, registerNode, heartbeat;
     private final NamedSql finish, wait, noteError, promote, expire, findTask, countQueue, activeClaims, settledClaims, purge, snapshot, snapshots, claimPlanning;
     private final NamedSql deadLetters, revive, discard, notifyReady, notifyChannel, purgeAll, lockTopic, topicHasTasks, deleteTopic;
     private final NamedSql searchTasks, releaseSuspended, cancel;
@@ -171,7 +171,9 @@ public final class PostgresTaskStore implements TaskStore {
         // next to 50,000 finished tasks of the same topic.
         createTopic = sql("SELECT pgtasks.create_topic(:name)");
         findTopic = sql("SELECT id FROM pgtasks.topic WHERE name = :name");
-        listTopics = sql("SELECT id, name FROM pgtasks.topic ORDER BY id");
+        listTopics = sql("SELECT id, name, paused_at FROM pgtasks.topic ORDER BY id");
+        pauseTopic = sql("UPDATE pgtasks.topic SET paused_at = now() WHERE id = :topic::integer AND paused_at IS NULL");
+        resumeTopic = sql("UPDATE pgtasks.topic SET paused_at = NULL WHERE id = :topic::integer AND paused_at IS NOT NULL");
         // Both also read the database's time, which sets this store's clock (DatabaseClock).
         registerNode = sql("""
             INSERT INTO pgtasks.node (name, version, expiry) VALUES (:name, :version, :expiry::bigint * interval '1 millisecond')
@@ -964,6 +966,8 @@ public final class PostgresTaskStore implements TaskStore {
                 FROM pgtasks.queue c
                 WHERE c.topic_id = :topic::integer
                   AND c.state = 'ready'
+                  -- A paused topic claims nothing: one primary key lookup per claim, not per row.
+                  AND NOT EXISTS (SELECT 1 FROM pgtasks.topic p WHERE p.id = :topic::integer AND p.paused_at IS NOT NULL)
             """ + condition + """
                 ORDER BY c.priority DESC, c.task_id
                 LIMIT :limit::integer
@@ -1008,10 +1012,30 @@ public final class PostgresTaskStore implements TaskStore {
         try (PreparedStatement statement = listTopics.prepare(transaction.connection(), NamedSql.parameters());
              ResultSet resultSet = statement.executeQuery()) {
             while (resultSet.next()) {
-                topics.add(new TopicInfo(resultSet.getInt(1), resultSet.getString(2)));
+                topics.add(new TopicInfo(resultSet.getInt(1), resultSet.getString(2), instant(resultSet, "paused_at")));
             }
         }
         return topics;
+    }
+
+    @Override
+    public boolean pauseTopic(StoreTransaction transaction, int topicId) throws SQLException {
+        try (PreparedStatement statement = pauseTopic.prepare(transaction.connection(), NamedSql.parameters().set("topic", topicId))) {
+            return statement.executeUpdate() > 0;
+        }
+    }
+
+    @Override
+    public boolean resumeTopic(StoreTransaction transaction, int topicId) throws SQLException {
+        boolean resumed;
+        try (PreparedStatement statement = resumeTopic.prepare(transaction.connection(), NamedSql.parameters().set("topic", topicId))) {
+            resumed = statement.executeUpdate() > 0;
+        }
+        if (resumed) {
+            // Its ready tasks waited for this: every node's worker claims at once, not at its next poll.
+            notifyReady(transaction, List.of(topicId));
+        }
+        return resumed;
     }
 
     @Override

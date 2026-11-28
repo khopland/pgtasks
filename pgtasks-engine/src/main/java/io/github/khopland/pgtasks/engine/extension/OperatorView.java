@@ -14,7 +14,7 @@ import org.jspecify.annotations.Nullable;
 /**
  * What an extension shows operators and lets them do, in two parts, each optional: a table of
  * rows with actions on a row, such as recurring tasks with "Run now", and what it says about each
- * topic, a short status and actions on the topic, such as "paused" with "Resume". The starter's
+ * topic, a short status and actions on the topic, such as "breaker open" with "Close". The starter's
  * endpoint serves it: the overview ({@code GET /actuator/tasks}) lists the views and what each
  * says about each topic, and {@code GET /actuator/tasks/extensions/{name}} a view's rows. Its
  * dashboard draws the table as a panel on the overview, the status next to each topic, and the
@@ -23,20 +23,19 @@ import org.jspecify.annotations.Nullable;
  *
  * <pre>{@code
  * context.operatorView(new OperatorView() {
- *     public String name() { return "pause"; }
- *     public String title() { return "Paused topics"; }
+ *     public String name() { return "breaker"; }
+ *     public String title() { return "Open circuit breakers"; }
  *     public List<Column> columns() {
- *         return List.of(Column.of("topic", "Topic", Column.Kind.TOPIC), Column.of("since", "Paused", Column.Kind.TIME));
+ *         return List.of(Column.of("topic", "Topic", Column.Kind.TOPIC), Column.of("since", "Open since", Column.Kind.TIME));
  *     }
  *     public List<Row> rows() {
- *         return paused().stream().map(p -> Row.of(p.topic(), Map.of("topic", p.topic(), "since", p.at()), "resume")).toList();
+ *         return open().stream().map(b -> Row.of(b.topic(), Map.of("topic", b.topic(), "since", b.openedAt()), "close")).toList();
  *     }
  *     public TopicState topic(String topic) {
- *         return isPaused(topic) ? TopicState.of("paused", "resume") : TopicState.of(null, "pause");
+ *         return isOpen(topic) ? TopicState.of("breaker open", "close") : null;
  *     }
  *     public List<Action> actions() {
- *         return List.of(Action.of("pause", "Pause", "No node claims from it until it is resumed.", this::pause),
- *             Action.of("resume", "Resume", null, this::resume));
+ *         return List.of(Action.of("close", "Close", "Claims start again before the next probe.", this::close));
  *     }
  * });
  * }</pre>

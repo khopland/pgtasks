@@ -53,7 +53,7 @@ Outside the extension, `new InMemoryTaskStore(clock, dataSource)` does the same.
 - `awaitIdle()`: waits until nothing is left to do now, without moving the clock.
 - `drain(topic)`: runs until nothing in the topic can run, jumping the clock past delays,
   backoffs and the waits of extensions' claim gates (such as a circuit breaker's next probe).
-  Suspended tasks, dead letters and a topic a gate holds for good (a paused one) stay. Every topic
+  Suspended tasks, dead letters, a paused topic and one a gate holds for good stay. Every topic
   of the engine runs meanwhile, not only this one, and the clock jumps for all of them: to check
   what waits on a step, push that step's input in the test rather than draining the topic before it.
 - `advance(duration)`: moves the clock and runs housekeeping once, as if that much time passed,

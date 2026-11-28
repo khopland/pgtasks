@@ -126,7 +126,7 @@ public final class TaskTester {
      * Runs until nothing in the topic can run any more, jumping the clock past delays, backoffs
      * and the waits of claim gates (such as a circuit breaker's next probe) when the store has a
      * {@link ManualClock}. Suspended and dead-lettered tasks stay, and a topic a gate holds back
-     * for good, such as a paused one, doesn't drain. Every engine's topics run meanwhile, not only
+     * for good doesn't drain, nor does a paused topic. Every engine's topics run meanwhile, not only
      * this one, and see the clock jumps too.
      */
     public QueueCounts drain(TopicRef<?> topic) {

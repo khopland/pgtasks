@@ -126,6 +126,11 @@ class SchemaUpgradeTest {
         // An extension keeps an entry, in a table newer than some releases.
         Optional<ExtensionEntry> entry = fixture.inTransaction(transaction -> fixture.store().putExtensionEntry(transaction, "upgrade", "key", "value", 0L));
         assertThat(entry.map(ExtensionEntry::version)).contains(1L);
+
+        // A topic is paused, with a column newer than some releases, and claims nothing until resumed.
+        fixture.inTransaction(transaction -> fixture.store().pauseTopic(transaction, topic));
+        assertThat(fixture.claim(topic, fixture.node("after-pause"))).isEmpty();
+        fixture.inTransaction(transaction -> fixture.store().resumeTopic(transaction, topic));
     }
 
     /** Before the first release: the rows the current code writes, dumped from a scratch schema. */

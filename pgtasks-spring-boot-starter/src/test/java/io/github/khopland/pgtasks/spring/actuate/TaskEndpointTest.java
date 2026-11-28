@@ -245,6 +245,26 @@ class TaskEndpointTest {
     }
 
     @Test
+    @DisplayName("A paused topic shows as paused, claims nothing, and claims again once resumed")
+    void a_topic_is_paused_and_resumed() throws Exception {
+        Response paused = send("POST", "/tasks/topics/work/pause", "{}");
+        assertThat(paused.status()).isEqualTo(200);
+        assertThat(paused.body().path("paused").asBoolean()).isTrue();
+        assertThat(send("POST", "/tasks/topics/work/pause", "{}").body().path("paused").asBoolean()).as("paused already").isFalse();
+        assertThat(get("/tasks/topics/work").body().path("pausedAt").asString()).isNotEmpty();
+        long id = tasks.independently().push(WORK, "waits", "while paused").id();
+        Thread.sleep(300);
+        assertThat(engine.admin().find(id).orElseThrow().state()).as("pushed, not claimed").isEqualTo("ready");
+
+        Response resumed = send("POST", "/tasks/topics/work/resume", "{}");
+        assertThat(resumed.body().path("resumed").asBoolean()).isTrue();
+        assertThat(get("/tasks/topics/work").body().path("pausedAt").isNull()).isTrue();
+        EngineFixture.await("the resumed topic to run its task", Duration.ofSeconds(5),
+            () -> unchecked(() -> engine.admin().find(id).orElseThrow().finished()));
+        assertThat(send("POST", "/tasks/topics/missing/pause", "{}").status()).isEqualTo(404);
+    }
+
+    @Test
     void a_topic_shows_its_settings_and_where_they_came_from() throws Exception {
         Response topic = get("/tasks/topics/work");
 

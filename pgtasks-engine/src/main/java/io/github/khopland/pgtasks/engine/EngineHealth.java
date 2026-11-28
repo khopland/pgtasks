@@ -159,7 +159,7 @@ public final class EngineHealth {
             return gate;
         }
 
-        /** Why, as the gate said with its wait, such as "paused"; null if it didn't say. */
+        /** Why, as the gate said with its wait, such as "breaker open"; null if it didn't say. */
         public @Nullable String reason() {
             return reason;
         }

@@ -469,7 +469,7 @@ public final class TaskEngine implements AutoCloseable {
     }
 
     /**
-     * The topics an extension's claim gate holds back on this node now, such as a pause or an open
+     * The topics an extension's claim gate holds back on this node now, such as an over-quota or an open
      * circuit breaker, with why and since when; none once the engine has stopped. A hold shows if
      * its gate gave a {@linkplain ClaimGate.Permit#waitFor(Duration, String) reason}, or if it lasts
      * the topic's poll interval, from when it began to when the gate's wait ends: a rate limit that

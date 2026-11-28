@@ -173,6 +173,7 @@ GET    /actuator/tasks/topics/{topic}/tasks?after=&limit=&identifier=&reference=
 POST   /actuator/tasks/topics/{topic}/revive | discard   {"ids": "1,2"}, or {"error": "...", "failedFrom": "...", "failedUntil": "..."}, or {"all": "true"}
 POST   /actuator/tasks/topics/{topic}/release            suspended tasks: {"ids": "1,2"}, or {"identifier": "order-7"}, or {"all": "true"}
 POST   /actuator/tasks/topics/{topic}/cancel             unfinished tasks but active ones: {"ids": "1,2"}, or {"identifier": "order-7"}, or {"all": "true"}
+POST   /actuator/tasks/topics/{topic}/pause | resume     no node claims from it until it is resumed: {}
 POST   /actuator/tasks/topics/{topic}/purge              {"outcome": "succeeded", "before": "2026-01-01T00:00:00Z"}
 DELETE /actuator/tasks/topics/{topic}                    a topic no longer used, with its history
 GET    /actuator/tasks/tasks/{id}                        a task
@@ -183,7 +184,7 @@ POST   /actuator/tasks/extensions/{view}/{action}        an extension's action: 
 Extensions show what they know through views ([Operator views](extensions.md#operator-views)).
 The overview lists the views without their rows, which `extensions/{view}` serves, and each topic
 says what each view says about it, with the actions it offers there, such as
-`"extensions": {"pause": {"status": "paused", "actions": [{"name": "resume", "label": "Resume", "confirm": null}]}}`.
+`"extensions": {"breaker": {"status": "breaker open", "actions": [{"name": "close", "label": "Close", "confirm": null}]}}`.
 An action runs only on a row or topic that offers it (404 otherwise, 409 with the message when it
 fails). A view that fails shows its `"error"` in its place (on a topic, under `extensionErrors`;
 its rows answer 500) and the rest of the response as usual, and is logged once until it works
@@ -203,7 +204,7 @@ can still tell failures apart and revive them by type. Everything here is also l
 The `tasks` health indicator is UP while the engine runs and its heartbeat is on time. It is
 DOWN if the heartbeat is late or the database can't be reached, and OUT_OF_SERVICE before start
 and after stop. Its details show leadership, notifications, claims stuck past their deadline,
-topics an extension's claim gate holds back (`held`: a pause or an open circuit breaker at once,
+topics an extension's claim gate holds back (`held`: an open circuit breaker at once,
 with its `reason`; a rate limit once the topic has gone a poll interval without a claim) and jobs
 whose last run failed (`failingJobs`), without changing the status.
 
@@ -235,7 +236,7 @@ Then open `http://<host>/pgtasks/`. It shows:
   task, failing tasks and dead letters, and whether this node runs it.
   Every registered node with its heartbeat (marked late after the lease term) and what it leads.
 - **Topic**: counts, a paged list of dead letters to revive or discard by id (or all of them), the topic's effective settings
-  and where each came from, purge and delete.
+  and where each came from, pause or resume, purge and delete.
 - **Unfinished tasks** (on the topic page): search by identifier, reference, state, a header and
   when they were pushed. A search runs when you ask and on a page change or after a change, not on every refresh, since
   one without an identifier or reference reads the topic's backlog. A task in the results that
@@ -423,6 +424,27 @@ with `Creation.asSuspended()`. Nothing releases it on its own. Once what it wait
   and the new one runs.
 
 The `pgtasks.queue{state="suspended"}` gauge shows how many wait in each topic.
+
+## Pausing a topic
+
+A topic whose downstream system is down for maintenance, or whose tasks shouldn't run for now,
+can be paused: `admin().pause(topic)`, the endpoint's `pause` action, or Pause on the topic's page
+in the dashboard. From the commit on, no node claims from it; pushes still go in and wait, and
+batches already running finish. It stays paused across restarts and deploys, until
+`admin().resume(topic)` (or `resume`, or Resume) lets every node claim from it again at once,
+the tasks pushed meanwhile first, in their usual order.
+
+```java
+admin.pause("invoices");    // false if it was paused already
+admin.resume("invoices");   // false if it wasn't paused
+```
+
+The pause is a column of the topic's row (`pgtasks.topic.paused_at`, schema version 4) that every
+claim checks, so nothing needs to reach the other nodes for it to hold. `admin().topics()` and the
+endpoint show `pausedAt`, and the dashboard marks the topic "paused". Nodes of a version before the
+pause don't know the column and go on claiming from a paused topic: pause topics once every node
+runs a version that has it. `TaskTester.drain` returns at once for a paused topic, its tasks still
+ready.
 
 ## Cancelling tasks
 

@@ -196,7 +196,7 @@ public final class InMemoryTaskStore implements TaskStore {
             return existing.getAsInt();
         }
         int id = nextTopic++;
-        memory.put(topics, id, new Rows.Topic(id, name, now(), null));
+        memory.put(topics, id, new Rows.Topic(id, name, now(), null, null));
         memory.send(Notifier.TOPIC, name);
         return id;
     }
@@ -204,7 +204,30 @@ public final class InMemoryTaskStore implements TaskStore {
     @Override
     public List<TopicInfo> topics(StoreTransaction transaction) {
         memory(transaction);
-        return topics.values().stream().map(topic -> new TopicInfo(topic.id(), topic.name())).toList();
+        return topics.values().stream().map(topic -> new TopicInfo(topic.id(), topic.name(), topic.pausedAt())).toList();
+    }
+
+    @Override
+    public boolean pauseTopic(StoreTransaction transaction, int topicId) {
+        MemoryTransaction memory = memory(transaction);
+        Rows.Topic topic = topics.get(topicId);
+        if (topic == null || topic.pausedAt() != null) {
+            return false;
+        }
+        memory.put(topics, topicId, topic.withPausedAt(now()));
+        return true;
+    }
+
+    @Override
+    public boolean resumeTopic(StoreTransaction transaction, int topicId) {
+        MemoryTransaction memory = memory(transaction);
+        Rows.Topic topic = topics.get(topicId);
+        if (topic == null || topic.pausedAt() == null) {
+            return false;
+        }
+        memory.put(topics, topicId, topic.withPausedAt(null));
+        memory.ready(topicId);
+        return true;
     }
 
     @Override
@@ -284,6 +307,10 @@ public final class InMemoryTaskStore implements TaskStore {
     @Override
     public Claim claim(StoreTransaction transaction, ClaimRequest request) {
         MemoryTransaction memory = memory(transaction);
+        Rows.Topic topic = topics.get(request.topicId());
+        if (topic != null && topic.pausedAt() != null) {
+            return Claim.EMPTY;
+        }
         Instant now = now();
         Set<State> blocking = blocking(request.ordering());
         List<Rows.Queued> picked = queue.values().stream()
