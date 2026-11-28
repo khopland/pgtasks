@@ -8,7 +8,8 @@ prove: that a push commits and rolls back with your own tables.
 
 ## JUnit 5, without Spring
 
-`pgtasks-junit` gives each test a fresh engine on the in-memory store with a manual clock:
+`pgtasks-junit` gives each test a fresh engine on the in-memory store with a manual clock (and,
+for extensions, `@EveryStore` runs a test on every store; see [Writing an extension](extensions.md#testing-an-extension)):
 
 ```java
 class NotifyTasksTest {

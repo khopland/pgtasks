@@ -135,11 +135,12 @@ engine.close();                                // drains running batches, then s
 ## Further reading
 
 - [Quickstart](examples/quickstart/README.md): a runnable Spring Boot application and a five-minute tour.
+- [Tenant quota](examples/tenant-quota/README.md): an extension of your own, written outside pgtasks and tested on every store.
 - [When to use pgtasks, and when not](docs/choosing.md): what it is good at, where another tool fits better, and how it compares with db-scheduler, JobRunr, Quartz and brokers.
 - [Concepts](docs/concepts.md): topics, pushing, handlers and decisions, ordering, insertion and retries.
 - [Patterns](docs/patterns.md): effects that must happen exactly once, fan-out and fan-in, producers and consumers in separate services.
 - [Testing](docs/testing.md): the JUnit extension, `TaskTester`, and Spring tests.
-- [Writing an extension](docs/extensions.md): adding a feature through the engine's hooks: claim gates, batch listeners, jobs, channels, settings, operator views and store capabilities.
+- [Writing an extension](docs/extensions.md): adding a feature through the engine's hooks: claim gates, push and completion hooks, batch listeners, jobs, channels, settings, its own data in the store, and operator views.
 - [Operations](docs/operations.md): schema, endpoint, dashboard, health, metrics and alerts, dead letters, retention, pool sizing and deploys.
 - [Migrating from 1.x](docs/migrating-from-1.x.md): mapping the concepts, and moving queued tasks with `LegacyImport`.
 - [Changelog](CHANGELOG.md) and [how releases are made](RELEASING.md).

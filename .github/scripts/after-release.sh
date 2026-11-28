@@ -41,6 +41,7 @@ def edit(path, pattern, replacement, flags=0):
 edit("README.md", r"(<artifactId>pgtasks-bom</artifactId>\s*<version>)[^<]*(</version>)", rf"\g<1>{version}\g<2>")
 edit("examples/quickstart/pom.xml", r"<pgtasks.version>[^<]*</pgtasks.version>", f"<pgtasks.version>{version}</pgtasks.version>")
 edit("examples/order-service/pom.xml", r"<pgtasks.version>[^<]*</pgtasks.version>", f"<pgtasks.version>{next_version}</pgtasks.version>")
+edit("examples/tenant-quota/pom.xml", r"<pgtasks.version>[^<]*</pgtasks.version>", f"<pgtasks.version>{next_version}</pgtasks.version>")
 edit("pgtasks-parent/pom.xml", r"<pgtasks.api.baseline>[^<]*</pgtasks.api.baseline>", f"<pgtasks.api.baseline>{version}</pgtasks.api.baseline>")
 edit("pgtasks-parent/pom.xml", r"<japicmp.skip>[^<]*</japicmp.skip>", "<japicmp.skip>false</japicmp.skip>")
 edit("pgtasks-parent/pom.xml", r"([ \t]*)<excludes>.*?</excludes>", r"\g<1><excludes>\n\g<1></excludes>", re.S)

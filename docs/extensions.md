@@ -18,6 +18,11 @@ public final class NightlyReport implements Extension {
 }
 ```
 
+> **Incubating until 1.0.** The extension API changes in minor releases while extensions show what
+> they need; each release's changelog says what changed. The interfaces the engine implements
+> (`ExtensionContext`, `Job`, `Channel`, `ExtensionData`, and the hooks' context objects) get new
+> methods in any release, so call them and don't implement them.
+
 Register it with `TaskEngine.builder().extension(new NightlyReport())`. With Spring, make it a
 bean: the starter installs every `Extension` bean, in `@Order`. A one-hook extension can be a
 lambda with a name: `Extension.of("audit", context -> context.batchListener(audit::record))`.
@@ -337,6 +342,26 @@ files and rows for the extension's upgrade test, like the engine's own: name the
 
 ## Testing an extension
 
+- Mark a test `@EveryStore` (in `pgtasks-junit`) to run it on every store an extension meets: once
+  on the in-memory store, with a `ManualClock`, and once on Postgres, on a database of its own on
+  an embedded server, when `pgtasks-postgres` and `pgtasks-test` are test dependencies. The test
+  takes the run's `TaskStore`, and a `StoreKind` if it needs to know which, and builds its engines
+  on it:
+
+  ```java
+  @EveryStore
+  void a_tenant_pushes_its_quota_and_no_more(TaskStore store) {
+      try (TaskEngine engine = TaskEngine.builder().store(store).extension(new TenantQuota())
+              .configure("orders", tasks -> tasks.eachTask(ORDERS, order -> { },
+                  options -> options.set(TenantQuota.PER_DAY, 2L)))
+              .build().prepare()) {
+          ...
+      }
+  }
+  ```
+
+  [examples/tenant-quota](../examples/tenant-quota/README.md) is a whole extension written outside
+  pgtasks, with its tests run this way.
 - Run it in an engine on the in-memory store with a `ManualClock`, through `TaskTester`:
   `advance` runs its jobs at the new time, `drain` moves the clock past its gates' waits, and
   several engines on one store share its capability, as nodes do.

@@ -91,6 +91,11 @@
       </dependency>
       <dependency>
         <groupId>io.github.khopland.pgtasks</groupId>
+        <artifactId>pgtasks-test</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.pgtasks</groupId>
         <artifactId>pgtasks-spring-boot-starter</artifactId>
         <version>${project.version}</version>
       </dependency>

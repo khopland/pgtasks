@@ -8,6 +8,13 @@ break the API; the schema only ever moves forward, with migrations the store app
 
 ### Added
 
+- `@EveryStore` in `pgtasks-junit` runs a test once on the in-memory store and once on an
+  embedded Postgres (with `pgtasks-postgres` and `pgtasks-test` on the test class path), giving it
+  the run's `TaskStore`: an extension tested on every store it meets. `pgtasks-test` is in the BOM.
+- `examples/tenant-quota`: an extension written outside pgtasks (a per-tenant daily quota, with a
+  push hook, extension data, a setting, a job and an operator view), tested with `@EveryStore`.
+- The extension API (`io.github.khopland.pgtasks.engine.extension`) is marked incubating until 1.0.
+
 - Pausing a topic: `admin().pause(topic)` and `resume(topic)`, the endpoint's `pause` and `resume`
   actions, and Pause and Resume on the dashboard's topic page. A paused topic takes pushes and no
   node claims from it, across restarts, until it is resumed; then every node claims at once.
