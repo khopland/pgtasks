@@ -10,6 +10,16 @@ break the API; the schema only ever moves forward, with migrations the store app
 
 ### Added
 
+- Strict rolling-window mode, live runtime overrides, and an operator view in `pgtasks-rate-limit`:
+  `ClusterRateLimit.MODE` (`cluster.mode`, defaulting to `SLIDING`) adds an opt-in `STRICT` mode
+  that tracks exact rolling-window admissions in `extension_data` so admitted claims across all
+  nodes in any rolling window never exceed `PER_WINDOW`, with conservative compaction above 512
+  entries and clean switching between `SLIDING` and `STRICT`. `override`, `overrides`,
+  `setOverride` and `clearOverride` persist per-topic runtime overrides (`LimitOverride`) with
+  optimistic concurrency (`expectedVersion`), cached locally per engine and propagated immediately
+  across nodes through `onDataChange` and `wake`. The `rate-limit` `OperatorView` exposes
+  configured limits, modes, active overrides, current shared usage, per-topic status summaries and
+  the `clear-override` action in the endpoint and dashboard.
 - Operator authorization and audit hooks in `pgtasks-spring-boot-starter`: `management.endpoint.tasks.write-roles`
   restricts mutating operator actions (`revive`, `discard`, `release`, `run-now`, `cancel`, `pause`,
   `resume`, `purge`, `delete` and extension actions) separately from read-only inspection, and a

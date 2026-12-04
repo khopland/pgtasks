@@ -1,6 +1,8 @@
 /**
- * {@link io.github.khopland.pgtasks.ratelimit.RateLimit}, an extension that limits how fast this
- * node claims tasks from a topic. Nothing here is null unless marked {@code @Nullable}.
+ * {@link io.github.khopland.pgtasks.ratelimit.RateLimit} and
+ * {@link io.github.khopland.pgtasks.ratelimit.ClusterRateLimit}, extensions that limit how fast
+ * tasks are claimed from a topic per node or across the cluster. Nothing here is null unless marked
+ * {@code @Nullable}.
  */
 @NullMarked
 package io.github.khopland.pgtasks.ratelimit;
