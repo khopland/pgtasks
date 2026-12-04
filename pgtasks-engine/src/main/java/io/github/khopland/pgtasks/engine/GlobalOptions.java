@@ -37,6 +37,20 @@ public interface GlobalOptions {
         /** Keeps finished tasks with this outcome for good. */
         HousekeepingOptions retainForever(Outcome outcome);
 
+        /**
+         * Drops finished tasks instead of keeping history for every topic: sets retention of
+         * {@link Outcome#SUCCEEDED}, {@link Outcome#FILTERED}, {@link Outcome#REDUNDANT} and
+         * {@link Outcome#RECREATED} to {@link Period#ZERO}, leaving {@link Outcome#FAILED} and
+         * {@link Outcome#CANCELLED} unchanged. Failed and dead-lettered tasks are never
+         * auto-deleted on completion.
+         */
+        default HousekeepingOptions ephemeral() {
+            return retain(Outcome.SUCCEEDED, Period.ZERO)
+                .retain(Outcome.FILTERED, Period.ZERO)
+                .retain(Outcome.REDUNDANT, Period.ZERO)
+                .retain(Outcome.RECREATED, Period.ZERO);
+        }
+
         /** How often delayed and retrying tasks whose time has come become ready; 1 s by default. */
         HousekeepingOptions promoteEvery(Duration interval);
 

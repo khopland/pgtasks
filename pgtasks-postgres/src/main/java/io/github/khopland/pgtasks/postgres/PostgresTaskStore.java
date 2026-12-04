@@ -85,7 +85,7 @@ public final class PostgresTaskStore implements TaskStore {
     /** What extensions keep in memory next to the store, by type; see {@link #shared}. */
     private final Map<Class<?>, Object> shared = new ConcurrentHashMap<>();
     private final NamedSql createTopic, findTopic, listTopics, pauseTopic, resumeTopic, registerNode, heartbeat;
-    private final NamedSql finish, finishKeepingOutput, wait, noteError, promote, expire, findTask, countQueue, activeClaims, settledClaims, purge, snapshot, snapshots, claimPlanning;
+    private final NamedSql finish, finishKeepingOutput, finishEphemeralQueue, finishEphemeralQueueKeepingOutput, finishEphemeralTask, wait, noteError, promote, expire, findTask, countQueue, activeClaims, settledClaims, purge, snapshot, snapshots, claimPlanning;
     private final NamedSql lockWaiting, updateWaiting;
     private final NamedSql deadLetters, revive, discard, notifyReady, notifyChannel, purgeAll, lockTopic, topicHasTasks, deleteTopic;
     private final NamedSql searchTasks, makeReady, cancel;
@@ -362,6 +362,55 @@ public final class PostgresTaskStore implements TaskStore {
             WHERE t.id = ANY (ARRAY(SELECT task_id FROM done))
               AND t.id = done.task_id
             RETURNING t.id
+            """);
+        // Ephemeral completion: fenced delete from queue, followed in the same transaction by
+        // deleting the matched task rows. Two statements satisfy queue.task_id -> task(id) cleanly
+        // without CTE foreign-key visibility issues, while keeping exact StaleClaimException semantics.
+        finishEphemeralQueue = sql("""
+            WITH d AS (
+                SELECT * FROM unnest(:ids::bigint[], :attempts::integer[])
+                    AS d(task_id, attempt)
+            )
+            DELETE FROM pgtasks.queue q
+            USING d
+            WHERE q.task_id = ANY (:ids::bigint[])
+              AND q.task_id = d.task_id
+              AND q.attempt = d.attempt
+              AND q.node_id = :node::integer
+              AND q.topic_id = :topic::integer
+              AND q.state = 'active'
+            RETURNING q.task_id
+            """);
+        finishEphemeralQueueKeepingOutput = sql("""
+            WITH d AS (
+                SELECT * FROM unnest(:ids::bigint[], :attempts::integer[], :outcomes::text[], :outputs::text[])
+                    AS d(task_id, attempt, outcome, output)
+            ),
+            done AS (
+                DELETE FROM pgtasks.queue q
+                USING d
+                WHERE q.task_id = ANY (:ids::bigint[])
+                  AND q.task_id = d.task_id
+                  AND q.attempt = d.attempt
+                  AND q.node_id = :node::integer
+                  AND q.topic_id = :topic::integer
+                  AND q.state = 'active'
+                RETURNING q.task_id, q.identifier, d.outcome, d.output
+            ),
+            saved_state AS (
+                INSERT INTO pgtasks.identifier_state (topic_id, identifier, last_output, updated_at)
+                SELECT DISTINCT ON (done.identifier) :topic::integer, done.identifier, done.output, now()
+                FROM done
+                WHERE done.outcome = 'succeeded' AND done.output IS NOT NULL
+                ORDER BY done.identifier, done.task_id DESC
+                ON CONFLICT (topic_id, identifier) DO UPDATE
+                SET last_output = excluded.last_output, updated_at = excluded.updated_at
+            )
+            SELECT task_id FROM done
+            """);
+        finishEphemeralTask = sql("""
+            DELETE FROM pgtasks.task
+            WHERE id = ANY (:ids::bigint[])
             """);
         // Non-counted waits (suspended, later, uncounted failures) give the attempt back. That is safe for
         // fencing: only the current owner can do it, so a stale claim's attempt never comes back.
@@ -1399,20 +1448,24 @@ public final class PostgresTaskStore implements TaskStore {
     }
 
     private Set<Long> apply(Connection connection, int topicId, int nodeId, List<Completion> completions, boolean keepLastOutput) throws SQLException {
-        List<Completion> finished = new ArrayList<>(), waiting = new ArrayList<>();
+        List<Completion> retained = new ArrayList<>(), ephemeral = new ArrayList<>(), waiting = new ArrayList<>();
         Set<Long> unique = new HashSet<>();
         for (Completion completion : completions) {
             if (!unique.add(completion.taskId())) {
                 throw new IllegalArgumentException("Task " + completion.taskId() + " is completed twice");
             }
-            (completion.resolution() instanceof Resolution.Finished ? finished : waiting).add(completion);
+            if (completion.resolution() instanceof Resolution.Finished finished) {
+                (finished.deleteOnComplete() ? ephemeral : retained).add(completion);
+            } else {
+                waiting.add(completion);
+            }
         }
         Set<Long> matched = new HashSet<>();
-        if (!finished.isEmpty()) {
-            int size = finished.size();
+        if (!retained.isEmpty()) {
+            int size = retained.size();
             @Nullable Object[] ids = new @Nullable Object[size], attempts = new @Nullable Object[size], outcomes = new @Nullable Object[size], outputs = new @Nullable Object[size];
             for (int index = 0; index < size; index++) {
-                Completion completion = finished.get(index);
+                Completion completion = retained.get(index);
                 Resolution.Finished resolution = (Resolution.Finished) completion.resolution();
                 ids[index] = completion.taskId();
                 attempts[index] = completion.attempt();
@@ -1427,6 +1480,39 @@ public final class PostgresTaskStore implements TaskStore {
                 .array("outcomes", "text", outcomes)
                 .array("outputs", "text", outputs);
             collect(keepLastOutput ? finishKeepingOutput : finish, connection, parameters, matched);
+        }
+        if (!ephemeral.isEmpty()) {
+            int size = ephemeral.size();
+            @Nullable Object[] ids = new @Nullable Object[size], attempts = new @Nullable Object[size];
+            @Nullable Object[] outcomes = keepLastOutput ? new @Nullable Object[size] : null;
+            @Nullable Object[] outputs = keepLastOutput ? new @Nullable Object[size] : null;
+            for (int index = 0; index < size; index++) {
+                Completion completion = ephemeral.get(index);
+                ids[index] = completion.taskId();
+                attempts[index] = completion.attempt();
+                if (outcomes != null && outputs != null) {
+                    Resolution.Finished resolution = (Resolution.Finished) completion.resolution();
+                    outcomes[index] = resolution.outcome().label();
+                    outputs[index] = storable(resolution.output());
+                }
+            }
+            NamedSql.Parameters parameters = NamedSql.parameters()
+                .set("topic", topicId)
+                .set("node", nodeId)
+                .array("ids", "bigint", ids)
+                .array("attempts", "integer", attempts);
+            if (outcomes != null && outputs != null) {
+                parameters.array("outcomes", "text", outcomes).array("outputs", "text", outputs);
+            }
+            Set<Long> deleted = new LinkedHashSet<>();
+            collect(keepLastOutput ? finishEphemeralQueueKeepingOutput : finishEphemeralQueue, connection, parameters, deleted);
+            if (!deleted.isEmpty()) {
+                try (PreparedStatement statement = finishEphemeralTask.prepare(connection,
+                    NamedSql.parameters().array("ids", "bigint", deleted.toArray()))) {
+                    statement.executeUpdate();
+                }
+                matched.addAll(deleted);
+            }
         }
         if (!waiting.isEmpty()) {
             int size = waiting.size();

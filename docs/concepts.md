@@ -272,9 +272,12 @@ Each layer overrides the one before it:
 5. Overrides: `pgtasks.topics.<topic>.<setting>` in Spring, or `builder.overrides(map)`. The keys
    are `concurrency`, `batch-size`, `ordering`, `poll-interval`, `batch-deadline`,
    `keep-last-output`, `retry.max-attempts`, `retry.give-up-after`, `retry.first-backoff`,
-   `retry.max-backoff` and `retain.<outcome>`. Each `retry.*` key changes one part of the
+   `retry.max-backoff`, `ephemeral` and `retain.<outcome>`. Each `retry.*` key changes one part of the
    topic's policy. Keys that contradict each other fail the build: `retry.max-attempts` with
-   `retry.give-up-after`, or a first backoff above the max backoff.
+   `retry.give-up-after`, or a first backoff above the max backoff. `ephemeral: true` sets
+   retention of `succeeded`, `filtered`, `redundant` and `recreated` to zero (leaving `failed` and
+   `cancelled` alone), so succeeded and filtered tasks are deleted directly in the completion
+   transaction instead of keeping history.
 
 `engine.effectiveSettings()`, and the endpoint, show each topic's values and the layer each one
 came from.

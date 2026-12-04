@@ -568,6 +568,22 @@ for good, and anything else fails the build. Each run deletes for at most 30 s a
 goes on from where it stopped, so a large backlog after downtime can't hold up housekeeping. A
 topic whose retention fails is logged and passed over, and the run goes on with the next.
 
+### Ephemeral topics
+
+When a topic sets `Period.ZERO` (`P0D` or `0d`) retention for `Outcome.SUCCEEDED` or
+`Outcome.FILTERED`, completed tasks of that outcome delete their `pgtasks.task` row directly in the
+completion transaction instead of updating it as finished history and waiting for housekeeping to
+purge it. For high-churn topics this removes the completion update on `pgtasks.task` and avoids
+accumulating history between purge runs.
+
+`options.ephemeral()` (or `pgtasks.topics.<t>.ephemeral: true`) is a shorthand that sets retention
+of `SUCCEEDED`, `FILTERED`, `REDUNDANT` and `RECREATED` to `Period.ZERO` while leaving `FAILED`
+retained forever and `CANCELLED` at its default: failed and dead-lettered tasks are never
+auto-deleted on completion, so operators can still inspect and revive them. `BatchResource.beforeCommit`,
+`CompletionHook`, `BatchListener` and `TaskObserver` still see the full decisions and outputs in
+memory. Any leftover `REDUNDANT` or `RECREATED` rows (from `SUPERSEDE` or `REPLACE` pushes) are
+cleaned up by housekeeping's regular purge.
+
 If retention empties `pgtasks.task` and Postgres analyzes it before vacuum gives its pages back,
 the statistics say the table has pages but no rows. Until the next analyze, the planner can then
 read every task for a claim or a completion. So the engine checks at start and with each count
@@ -702,7 +718,7 @@ them from the starter's metadata.
 | `pgtasks.node-expiry` | `10m` | How long a node may stay silent before another requeues its tasks; see [deploys and shutdown](#deploys-and-shutdown). |
 | `pgtasks.notifications` | `true` | Wake workers through `LISTEN`/`NOTIFY`; `false` relies on polling alone. |
 | `pgtasks.shutdown-timeout` | `20s` | How long running batches may finish when the application stops. |
-| `pgtasks.topics.<topic>.<setting>` | | A topic's settings per environment: `concurrency`, `batch-size`, `ordering`, `poll-interval`, `batch-deadline`, `keep-last-output`, `retry.*`, `retain.<outcome>` ([where settings come from](concepts.md#where-settings-come-from)), and extensions' per-topic settings. |
+| `pgtasks.topics.<topic>.<setting>` | | A topic's settings per environment: `concurrency`, `batch-size`, `ordering`, `poll-interval`, `batch-deadline`, `keep-last-output`, `retry.*`, `ephemeral`, `retain.<outcome>` ([where settings come from](concepts.md#where-settings-come-from)), and extensions' per-topic settings. |
 | `pgtasks.extensions.<name>` | | An extension's engine-wide setting, such as `recurring.interval`. |
 | `pgtasks.mdc-headers` | none | MDC keys that follow the work; see [tracing and correlation](#tracing-and-correlation). |
 | `pgtasks.testing` | `false` | Adds a `TaskTester` bean, for tests. |

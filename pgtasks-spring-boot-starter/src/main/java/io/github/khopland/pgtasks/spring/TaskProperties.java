@@ -99,7 +99,8 @@ public final class TaskProperties {
     /**
      * Per topic: concurrency, batch-size, ordering, poll-interval, batch-deadline,
      * keep-last-output, retry.max-attempts (a number or forever), retry.give-up-after (such as 7d,
-     * or never), retry.first-backoff, retry.max-backoff, and retention by outcome.
+     * or never), retry.first-backoff, retry.max-backoff, ephemeral (true or false), and retention
+     * by outcome.
      */
     private final Map<String, Map<String, String>> topics;
 

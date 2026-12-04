@@ -1077,18 +1077,23 @@ public interface TaskStore {
 
             private final Outcome outcome;
             private final @Nullable String output;
+            private final boolean deleteOnComplete;
 
-            private Finished(Outcome outcome, @Nullable String output) {
+            private Finished(Outcome outcome, @Nullable String output, boolean deleteOnComplete) {
                 if (outcome != Outcome.SUCCEEDED && outcome != Outcome.FILTERED) {
                     throw new IllegalArgumentException("A completion finishes a task as succeeded or filtered, not " + outcome);
                 }
                 this.outcome = outcome;
                 this.output = output;
+                this.deleteOnComplete = deleteOnComplete;
             }
 
-            /** A finished resolution with the given outcome and optional output or filter reason. */
+            /**
+             * A finished resolution with the given outcome and optional output or filter reason,
+             * keeping the task's history in the task table until housekeeping purges it.
+             */
             public static Finished of(Outcome outcome, @Nullable String output) {
-                return new Finished(outcome, output);
+                return new Finished(outcome, output, false);
             }
 
             /** The outcome, {@link Outcome#SUCCEEDED} or {@link Outcome#FILTERED}. */
@@ -1101,21 +1106,38 @@ public interface TaskStore {
                 return output;
             }
 
+            /**
+             * Whether the store deletes the task row itself in the completion transaction instead
+             * of updating it as finished history.
+             */
+            public boolean deleteOnComplete() {
+                return deleteOnComplete;
+            }
+
+            /**
+             * Returns a copy specifying whether the store deletes the task row itself in the
+             * completion transaction instead of updating it as finished history.
+             */
+            public Finished withDeleteOnComplete(boolean deleteOnComplete) {
+                return new Finished(outcome, output, deleteOnComplete);
+            }
+
             @Override
             public boolean equals(@Nullable Object other) {
                 return other instanceof Finished that
                     && outcome == that.outcome
-                    && Objects.equals(output, that.output);
+                    && Objects.equals(output, that.output)
+                    && deleteOnComplete == that.deleteOnComplete;
             }
 
             @Override
             public int hashCode() {
-                return Objects.hash(outcome, output);
+                return Objects.hash(outcome, output, deleteOnComplete);
             }
 
             @Override
             public String toString() {
-                return "Finished[outcome=" + outcome + ", output=" + output + "]";
+                return "Finished[outcome=" + outcome + ", output=" + output + ", deleteOnComplete=" + deleteOnComplete + "]";
             }
         }
 

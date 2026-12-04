@@ -4,6 +4,7 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.Period;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumMap;
@@ -693,10 +694,13 @@ final class BatchRun<T> {
 
     /** @param asProbe whether the task ran on a probe's claim, so a counted failure isn't counted */
     private Completion completion(ClaimedTask claim, Decision decision, boolean asProbe) {
-        Retry retry = worker.topic().settings().retry();
+        TopicSettings settings = worker.topic().settings();
+        Retry retry = settings.retry();
         Resolution resolution = switch (decision) {
-            case Decision.Success success -> Resolution.Finished.of(Outcome.SUCCEEDED, capped(success.output()));
-            case Decision.Filtered filtered -> Resolution.Finished.of(Outcome.FILTERED, capped(filtered.reason()));
+            case Decision.Success success -> Resolution.Finished.of(Outcome.SUCCEEDED, capped(success.output()))
+                .withDeleteOnComplete(deleteOnComplete(settings, Outcome.SUCCEEDED));
+            case Decision.Filtered filtered -> Resolution.Finished.of(Outcome.FILTERED, capped(filtered.reason()))
+                .withDeleteOnComplete(deleteOnComplete(settings, Outcome.FILTERED));
             case Decision.Suspended ignored -> Resolution.Waiting.of(WaitState.SUSPENDED, null, false, null);
             case Decision.Later later -> Resolution.Waiting.of(WaitState.SCHEDULED, later.delay(), false, null);
             case Decision.Failed failed -> {
@@ -722,6 +726,11 @@ final class BatchRun<T> {
             }
         };
         return new Completion(claim.id(), claim.attempt(), claim.claimedAt(), resolution);
+    }
+
+    /** Zero retention deletes the task row directly in the completion transaction instead of keeping history. */
+    private static boolean deleteOnComplete(TopicSettings settings, Outcome outcome) {
+        return Period.ZERO.equals(settings.retention().get(outcome));
     }
 
     /**

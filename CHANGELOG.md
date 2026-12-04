@@ -27,6 +27,17 @@ break the API; the schema only ever moves forward, with migrations the store app
   topic. Engine-wide settings `rollup.zone` (UTC) and `rollup.compact-interval` (15 m); its
   `outcome-history` view shows today, last-30-days, and year-over-year totals in the endpoint and
   dashboard.
+- Ephemeral topics: a topic whose retention for `Outcome.SUCCEEDED` or `Outcome.FILTERED` is
+  `Period.ZERO` (or configured with `TopicOptions.ephemeral()`,
+  `GlobalOptions.HousekeepingOptions.ephemeral()` or `pgtasks.topics.<topic>.ephemeral: true`)
+  deletes its `pgtasks.task` row directly in the completion transaction instead of updating it as
+  finished history and waiting for housekeeping to purge it. `TopicOptions.ephemeral()` sets
+  `SUCCEEDED`, `FILTERED`, `REDUNDANT` and `RECREATED` to `Period.ZERO` while leaving `FAILED`
+  retained forever and `CANCELLED` at its default: failed and dead-lettered tasks are never
+  auto-deleted on completion. `BatchResource.beforeCommit`, `CompletionHook`, `BatchListener`,
+  `TaskObserver` and `keepLastOutput` still see every decision and output. For stores,
+  `TaskStore.Resolution.Finished` gains `deleteOnComplete()` and `withDeleteOnComplete(boolean)`
+  (defaulting to `false` in `Finished.of(outcome, output)`).
 
 ### Changed
 

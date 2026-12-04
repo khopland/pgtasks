@@ -157,9 +157,9 @@ public final class TaskEngineBuilder {
      * {@code topics.<topic>.batch-size}, {@code ordering}, {@code poll-interval},
      * {@code batch-deadline}, {@code keep-last-output}, {@code retry.max-attempts} (a number or
      * {@code forever}), {@code retry.give-up-after} (such as 7d, or {@code never}),
-     * {@code retry.first-backoff}, {@code retry.max-backoff}, {@code retain.<outcome>}; an
-     * extension's per-topic settings by their names, and its engine-wide ones as
-     * {@code extensions.<name>}. An unknown topic or key fails the build,
+     * {@code retry.first-backoff}, {@code retry.max-backoff}, {@code retain.<outcome>},
+     * {@code ephemeral}; an extension's per-topic settings by their names, and its engine-wide ones
+     * as {@code extensions.<name>}. An unknown topic or key fails the build,
      * and so do overrides that contradict each other: {@code retry.max-attempts} with
      * {@code retry.give-up-after}, or a first backoff above the max backoff. A first backoff alone
      * above the code's max backoff raises the max with it; a max backoff alone below the code's
@@ -584,7 +584,33 @@ public final class TaskEngineBuilder {
             if (conflict != null) {
                 problems.add("topics." + topic.name + ": " + conflict);
             }
+            String ephemeralOverride = own.get("ephemeral");
+            if (ephemeralOverride != null) {
+                try {
+                    if (parseBoolean(ephemeralOverride)) {
+                        for (Outcome outcome : EPHEMERAL_OUTCOMES) {
+                            String key = "retain." + outcome.label();
+                            values.put(key, Period.ZERO);
+                            sources.put(key, Source.OVERRIDE);
+                        }
+                    } else {
+                        for (Outcome outcome : EPHEMERAL_OUTCOMES) {
+                            String key = "retain." + outcome.label();
+                            if (Period.ZERO.equals(values.get(key))) {
+                                Period fallback = TopicSettings.DEFAULT_RETENTION.get(outcome);
+                                values.put(key, fallback == null ? "forever" : fallback);
+                                sources.put(key, Source.OVERRIDE);
+                            }
+                        }
+                    }
+                } catch (IllegalArgumentException e) {
+                    problems.add("topics." + topic.name + ".ephemeral: " + e.getMessage());
+                }
+            }
             own.forEach((key, value) -> {
+                if ("ephemeral".equals(key)) {
+                    return;
+                }
                 try {
                     SettingKey<?> extensionKey = keys.get(key);
                     Object parsed = extensionKey != null ? extensionKey.parse(value) : parseOverride(key, value, setting(values, "retry", Retry.class));
@@ -924,20 +950,22 @@ public final class TaskEngineBuilder {
                     yield value.trim().equalsIgnoreCase("forever") ? "forever" : TopicSettings.checkRetention(outcome, period(value));
                 }
                 throw new IllegalArgumentException("unknown setting; known: batch-size, concurrency, ordering, batch-deadline, "
-                    + "poll-interval, keep-last-output, retry.max-attempts, retry.give-up-after, retry.first-backoff, retry.max-backoff, retain.<outcome>");
+                    + "poll-interval, keep-last-output, retry.max-attempts, retry.give-up-after, retry.first-backoff, retry.max-backoff, retain.<outcome>, ephemeral");
             }
         };
     }
 
+    /** Outcomes whose retention {@link TopicOptions#ephemeral()} sets to {@link Period#ZERO}; failed and cancelled are left alone. */
+    private static final List<Outcome> EPHEMERAL_OUTCOMES = List.of(
+        Outcome.SUCCEEDED, Outcome.FILTERED, Outcome.REDUNDANT, Outcome.RECREATED
+    );
+
     private static boolean parseBoolean(String value) {
-        String trimmed = value.trim().toLowerCase(Locale.ROOT);
-        if (trimmed.equals("true")) {
-            return true;
-        }
-        if (trimmed.equals("false")) {
-            return false;
-        }
-        throw new IllegalArgumentException("expected true or false, not '" + value + "'");
+        return switch (value.trim().toLowerCase(Locale.ROOT)) {
+            case "true" -> true;
+            case "false" -> false;
+            default -> throw new IllegalArgumentException("must be true or false, not " + value);
+        };
     }
 
     private static @Nullable Outcome outcome(String label) {

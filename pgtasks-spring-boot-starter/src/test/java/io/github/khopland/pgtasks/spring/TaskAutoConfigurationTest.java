@@ -136,6 +136,33 @@ class TaskAutoConfigurationTest {
     }
 
     @Test
+    void ephemeral_and_zero_retention_properties_delete_completed_tasks_in_postgres() {
+        postgres().withUserConfiguration(Modules.class)
+            .withPropertyValues(
+                "pgtasks.topics.notify.ephemeral=true",
+                "pgtasks.topics.assessment.retain.succeeded=P0D")
+            .run(context -> {
+                assertThat(context).hasNotFailed();
+                TaskEngine engine = context.getBean(TaskEngine.class);
+                assertThat(setting(engine, "notify", "retain.succeeded")).isEqualTo(new EffectiveSettings.Setting("P0D", EffectiveSettings.Source.OVERRIDE));
+                assertThat(setting(engine, "notify", "retain.filtered")).isEqualTo(new EffectiveSettings.Setting("P0D", EffectiveSettings.Source.OVERRIDE));
+                assertThat(setting(engine, "notify", "retain.redundant")).isEqualTo(new EffectiveSettings.Setting("P0D", EffectiveSettings.Source.OVERRIDE));
+                assertThat(setting(engine, "notify", "retain.recreated")).isEqualTo(new EffectiveSettings.Setting("P0D", EffectiveSettings.Source.OVERRIDE));
+                assertThat(setting(engine, "notify", "retain.failed")).isEqualTo(new EffectiveSettings.Setting("forever", EffectiveSettings.Source.DEFAULT));
+                assertThat(setting(engine, "assessment", "retain.succeeded")).isEqualTo(new EffectiveSettings.Setting("P0D", EffectiveSettings.Source.OVERRIDE));
+
+                long notifyId = context.getBean(Tasks.class).independently().push(NOTIFY, "n-1", "ephemeral-msg").id();
+                long assessId = context.getBean(Tasks.class).independently().push(ASSESSMENT, "a-1", "zero-retention-msg").id();
+                EngineFixture.await("both tasks completed and deleted", Duration.ofSeconds(5),
+                    () -> context.getBean(Modules.class).handled.contains("ephemeral-msg")
+                        && database.count("SELECT count(*) FROM pgtasks.task WHERE id IN (" + notifyId + ", " + assessId + ")") == 0);
+
+                assertThat(engine.admin().find(notifyId)).isEmpty();
+                assertThat(engine.admin().find(assessId)).isEmpty();
+            });
+    }
+
+    @Test
     void the_node_is_named_after_the_application_and_its_host_and_leaves_no_row_when_it_stops() {
         postgres().withUserConfiguration(Modules.class)
             .withPropertyValues("spring.application.name=orders")

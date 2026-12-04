@@ -52,4 +52,19 @@ public interface TopicOptions {
     default TopicOptions keepLastOutput(boolean keep) {
         throw new UnsupportedOperationException("keepLastOutput is not supported by " + getClass().getName());
     }
+
+    /**
+     * Drops finished tasks instead of keeping history: sets retention of {@link Outcome#SUCCEEDED},
+     * {@link Outcome#FILTERED}, {@link Outcome#REDUNDANT} and {@link Outcome#RECREATED} to
+     * {@link Period#ZERO}, so succeeded and filtered tasks delete their row directly in the
+     * completion transaction instead of updating it and waiting for housekeeping.
+     * {@link Outcome#FAILED} (discarded dead letters) and {@link Outcome#CANCELLED} are left
+     * unchanged: failed and dead-lettered tasks are never auto-deleted on completion.
+     */
+    default TopicOptions ephemeral() {
+        return retain(Outcome.SUCCEEDED, Period.ZERO)
+            .retain(Outcome.FILTERED, Period.ZERO)
+            .retain(Outcome.REDUNDANT, Period.ZERO)
+            .retain(Outcome.RECREATED, Period.ZERO);
+    }
 }

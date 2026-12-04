@@ -470,8 +470,12 @@ public final class InMemoryTaskStore implements TaskStore {
                 switch (completion.resolution()) {
                     case Resolution.Finished finished -> {
                         memory.remove(queue, row.taskId());
-                        String outcome = finished.outcome().label();
-                        memory.put(tasks, task.id(), task.finish(outcome, finished.output(), row.attempt(), now));
+                        if (finished.deleteOnComplete()) {
+                            deleteTask(memory, task.id());
+                        } else {
+                            String outcome = finished.outcome().label();
+                            memory.put(tasks, task.id(), task.finish(outcome, finished.output(), row.attempt(), now));
+                        }
                         if (latestTaskByIdentifier != null && finished.outcome() == Outcome.SUCCEEDED && finished.output() != null) {
                             Long previous = latestTaskByIdentifier.get(row.identifier());
                             if (previous == null || row.taskId() > previous) {

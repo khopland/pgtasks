@@ -7,6 +7,7 @@ import java.util.List;
 
 import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.Ordering;
+import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.admin.QueueCounts;
 import io.github.khopland.pgtasks.admin.TaskView;
 import io.github.khopland.pgtasks.spi.StaleClaimException;
@@ -59,6 +60,119 @@ public abstract class CompletionTck extends StoreTck {
         TaskView view = fixture.view(id).orElseThrow();
         assertThat(view.state()).isEqualTo("filtered");
         assertThat(view.output()).isEqualTo("irrelevant");
+    }
+
+    @Test
+    void delete_on_complete_removes_both_queue_and_task_rows_while_retained_keeps_history() throws SQLException {
+        StoreFixture fixture = setUp();
+        long ephemeralSuccess = fixture.push(topic, "ephemeral-success");
+        long ephemeralFiltered = fixture.push(topic, "ephemeral-filtered");
+        long retainedSuccess = fixture.push(topic, "retained-success");
+        long retainedFiltered = fixture.push(topic, "retained-filtered");
+        List<ClaimedTask> claimed = fixture.claim(topic, node);
+        assertThat(claimed).hasSize(4);
+
+        fixture.inTransaction(transaction -> {
+            fixture.store().complete(transaction, topic, node, List.of(
+                completion(claimed.get(0), TaskStore.Resolution.Finished.of(Outcome.SUCCEEDED, "done").withDeleteOnComplete(true)),
+                completion(claimed.get(1), TaskStore.Resolution.Finished.of(Outcome.FILTERED, "skipped").withDeleteOnComplete(true)),
+                completion(claimed.get(2), TaskStore.Resolution.Finished.of(Outcome.SUCCEEDED, "kept")),
+                completion(claimed.get(3), TaskStore.Resolution.Finished.of(Outcome.FILTERED, "kept-reason"))
+            ));
+            return null;
+        });
+
+        assertThat(fixture.view(ephemeralSuccess)).as("ephemeral succeeded task deleted").isEmpty();
+        assertThat(fixture.view(ephemeralFiltered)).as("ephemeral filtered task deleted").isEmpty();
+        assertThat(fixture.view(retainedSuccess)).get().satisfies(view -> {
+            assertThat(view.state()).isEqualTo("succeeded");
+            assertThat(view.output()).isEqualTo("kept");
+        });
+        assertThat(fixture.view(retainedFiltered)).get().satisfies(view -> {
+            assertThat(view.state()).isEqualTo("filtered");
+            assertThat(view.output()).isEqualTo("kept-reason");
+        });
+        assertThat(fixture.counts(topic).total()).isZero();
+    }
+
+    @Test
+    void stale_claim_in_ephemeral_or_mixed_batch_throws_and_rolls_back_cleanly() throws SQLException {
+        StoreFixture fixture = setUp();
+        long liveEphemeral = fixture.push(topic, "live-ephemeral");
+        long liveRetained = fixture.push(topic, "live-retained");
+        long alreadyFinished = fixture.push(topic, "already-finished");
+        List<ClaimedTask> claimed = fixture.claim(topic, node);
+        fixture.complete(topic, node, claimed.get(2), StoreFixture.succeeded());
+
+        // Pure ephemeral batch with a stale claim: neither queue nor task is deleted.
+        assertThatThrownBy(() -> fixture.inTransaction(transaction -> {
+            fixture.store().complete(transaction, topic, node, List.of(
+                completion(claimed.get(0), TaskStore.Resolution.Finished.of(Outcome.SUCCEEDED, null).withDeleteOnComplete(true)),
+                completion(claimed.get(2), TaskStore.Resolution.Finished.of(Outcome.SUCCEEDED, null).withDeleteOnComplete(true))
+            ));
+            return null;
+        })).isInstanceOf(StaleClaimException.class)
+            .satisfies(e -> assertThat(((StaleClaimException) e).lost()).containsExactly(alreadyFinished));
+
+        assertThat(fixture.state(liveEphemeral)).isEqualTo("active");
+        assertThat(fixture.state(alreadyFinished)).isEqualTo("succeeded");
+
+        // Mixed ephemeral + retained batch with a stale claim: everything rolls back.
+        assertThatThrownBy(() -> fixture.inTransaction(transaction -> {
+            fixture.store().complete(transaction, topic, node, List.of(
+                completion(claimed.get(0), TaskStore.Resolution.Finished.of(Outcome.SUCCEEDED, null).withDeleteOnComplete(true)),
+                completion(claimed.get(1), TaskStore.Resolution.Finished.of(Outcome.SUCCEEDED, "kept")),
+                completion(claimed.get(2), TaskStore.Resolution.Finished.of(Outcome.FILTERED, "stale").withDeleteOnComplete(true))
+            ));
+            return null;
+        })).isInstanceOf(StaleClaimException.class)
+            .satisfies(e -> assertThat(((StaleClaimException) e).lost()).containsExactly(alreadyFinished));
+
+        assertThat(fixture.state(liveEphemeral)).isEqualTo("active");
+        assertThat(fixture.state(liveRetained)).isEqualTo("active");
+        assertThat(fixture.state(alreadyFinished)).isEqualTo("succeeded");
+        assertThat(fixture.counts(topic).active()).isEqualTo(2);
+    }
+
+    @Test
+    void rolling_back_an_ephemeral_completion_restores_both_queue_and_task_rows() throws SQLException {
+        StoreFixture fixture = setUp();
+        long id = fixture.push(topic, "rollback-me");
+        ClaimedTask claimed = fixture.claim(topic, node).getFirst();
+
+        try (StoreTransaction transaction = fixture.store().begin()) {
+            fixture.store().complete(transaction, topic, node, List.of(
+                completion(claimed, TaskStore.Resolution.Finished.of(Outcome.SUCCEEDED, "gone").withDeleteOnComplete(true))
+            ));
+            // Not committed: closing rolls back both the queue and task deletes.
+        }
+
+        TaskView view = fixture.view(id).orElseThrow();
+        assertThat(view.state()).isEqualTo("active");
+        assertThat(view.finished()).isFalse();
+        assertThat(view.payload()).isEqualTo("payload-rollback-me");
+        assertThat(fixture.counts(topic).active()).isEqualTo(1);
+    }
+
+    @Test
+    void delete_on_complete_with_keep_last_output_deletes_the_task_row_and_preserves_last_output() throws SQLException {
+        StoreFixture fixture = setUp();
+        long firstId = fixture.push(topic, "stateful-key");
+        ClaimedTask first = fixture.claim(topic, node).getFirst();
+
+        fixture.inTransaction(transaction -> {
+            fixture.store().complete(transaction, topic, node, List.of(
+                completion(first, TaskStore.Resolution.Finished.of(Outcome.SUCCEEDED, "v1").withDeleteOnComplete(true))
+            ), true);
+            return null;
+        });
+
+        assertThat(fixture.view(firstId)).as("ephemeral task row deleted").isEmpty();
+
+        fixture.push(topic, "stateful-key");
+        ClaimedTask second = fixture.inTransaction(transaction -> fixture.store().claim(
+            transaction, TaskStore.ClaimRequest.of(topic, node, Ordering.FIFO, 10).withIncludePreviousOutput(true))).tasks().getFirst();
+        assertThat(second.previousOutput()).isEqualTo("v1");
     }
 
     @Test

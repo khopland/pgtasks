@@ -301,4 +301,58 @@ class BuilderTest {
         assertThat(engine.topics()).extracting(topic -> topic.ref().name()).containsExactly("assessment-2025", "assessment-2026");
         assertThat(engine.topics()).extracting(topic -> topic.settings().concurrency()).containsOnly(4);
     }
+
+    @Test
+    void ephemeral_options_zero_non_failure_outcomes_and_leave_failed_and_cancelled_intact() {
+        engine = TaskEngine.builder()
+            .store(new InMemoryTaskStore())
+            .configure("events", tasks -> tasks
+                .topic("ephemeral-code", String.class, batch -> batch.decide(task -> Decision.success()), TopicOptions::ephemeral)
+                .topic("ephemeral-override", String.class, batch -> batch.decide(task -> Decision.success()))
+                .topic("ephemeral-disabled", String.class, batch -> batch.decide(task -> Decision.success()), TopicOptions::ephemeral)
+                .topic("retained-untouched", String.class, batch -> batch.decide(task -> Decision.success()),
+                    options -> options.retain(Outcome.SUCCEEDED, Period.ofDays(90))))
+            .overrides(Map.of(
+                "topics.ephemeral-override.ephemeral", "true",
+                "topics.ephemeral-override.retain.filtered", "7d",
+                "topics.ephemeral-disabled.ephemeral", "false",
+                "topics.retained-untouched.ephemeral", "false"))
+            .build();
+
+        EffectiveSettings fromCode = settings(engine, "ephemeral-code");
+        assertThat(fromCode.get("retain.succeeded")).isEqualTo(new EffectiveSettings.Setting("P0D", Source.TOPIC));
+        assertThat(fromCode.get("retain.filtered")).isEqualTo(new EffectiveSettings.Setting("P0D", Source.TOPIC));
+        assertThat(fromCode.get("retain.redundant")).isEqualTo(new EffectiveSettings.Setting("P0D", Source.TOPIC));
+        assertThat(fromCode.get("retain.recreated")).isEqualTo(new EffectiveSettings.Setting("P0D", Source.TOPIC));
+        assertThat(fromCode.get("retain.failed")).isEqualTo(new EffectiveSettings.Setting("forever", Source.DEFAULT));
+        assertThat(fromCode.get("retain.cancelled")).isEqualTo(new EffectiveSettings.Setting("P30D", Source.DEFAULT));
+
+        EffectiveSettings fromOverride = settings(engine, "ephemeral-override");
+        assertThat(fromOverride.get("retain.succeeded")).isEqualTo(new EffectiveSettings.Setting("P0D", Source.OVERRIDE));
+        assertThat(fromOverride.get("retain.filtered")).isEqualTo(new EffectiveSettings.Setting("P7D", Source.OVERRIDE));
+        assertThat(fromOverride.get("retain.redundant")).isEqualTo(new EffectiveSettings.Setting("P0D", Source.OVERRIDE));
+        assertThat(fromOverride.get("retain.recreated")).isEqualTo(new EffectiveSettings.Setting("P0D", Source.OVERRIDE));
+        assertThat(fromOverride.get("retain.failed")).isEqualTo(new EffectiveSettings.Setting("forever", Source.DEFAULT));
+        assertThat(fromOverride.get("retain.cancelled")).isEqualTo(new EffectiveSettings.Setting("P30D", Source.DEFAULT));
+
+        EffectiveSettings disabled = settings(engine, "ephemeral-disabled");
+        assertThat(disabled.get("retain.succeeded")).isEqualTo(new EffectiveSettings.Setting("P30D", Source.OVERRIDE));
+        assertThat(disabled.get("retain.filtered")).isEqualTo(new EffectiveSettings.Setting("P7D", Source.OVERRIDE));
+        assertThat(disabled.get("retain.redundant")).isEqualTo(new EffectiveSettings.Setting("P7D", Source.OVERRIDE));
+        assertThat(disabled.get("retain.recreated")).isEqualTo(new EffectiveSettings.Setting("P7D", Source.OVERRIDE));
+
+        EffectiveSettings untouched = settings(engine, "retained-untouched");
+        assertThat(untouched.get("retain.succeeded")).isEqualTo(new EffectiveSettings.Setting("P90D", Source.TOPIC));
+    }
+
+    @Test
+    void invalid_ephemeral_override_fails_the_build() {
+        assertThatThrownBy(() -> TaskEngine.builder()
+            .store(new InMemoryTaskStore())
+            .configure(notifyTasks())
+            .overrides(Map.of("topics.notify.ephemeral", "maybe"))
+            .build())
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("topics.notify.ephemeral: must be true or false, not maybe");
+    }
 }
