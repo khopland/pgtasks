@@ -117,7 +117,8 @@ Most extensions keep their state in the engine's own `extension_data` table (sch
 one row per extension and key, written through `ExtensionContext.data()`, so they bring no table
 or migration of their own. `SELECT extension, key, value, version, updated_at FROM
 pgtasks.extension_data` shows what each extension keeps, such as the cluster rate limit's counters
-(`extension = 'ClusterRateLimit'`, one row per topic) and recurring tasks' schedules
+and runtime overrides (`extension = 'ClusterRateLimit'`, `<topic>` for counters and
+`override/<topic>` for active overrides) and recurring tasks' schedules
 (`extension = 'Recurring'`); the rows are the extension's, so change them through the extension
 rather than by hand. A write holds its row's lock until its transaction ends, so the store's own
 transactions that write extension data are bound like its other locking ones: a node that goes
@@ -365,6 +366,11 @@ With [`pgtasks-circuit-breaker`](extensions.md#the-circuit-breaker), an open bre
 `pgtasks.claims.held` above zero for its topic on that node, in the `tasks` health indicator's
 `held` details (held by `CircuitBreaker`, reason "breaker open"), in the endpoint's `breaker` view and on the dashboard,
 which can close it, and as the warning each node logs when one opens.
+
+With [`pgtasks-rate-limit`](extensions.md#shipped-extensions), `ClusterRateLimit` exposes the
+`rate-limit` view in the endpoint (`GET /actuator/tasks/extensions/rate-limit`) and dashboard,
+listing every limited or overridden topic with its mode (`sliding` or `strict`), effective limit,
+current shared usage, and override version, and offering `clear-override` on overridden topics.
 
 ## Tracing and correlation
 

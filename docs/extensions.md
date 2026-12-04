@@ -397,10 +397,10 @@ The limit is per node, not per cluster: each node keeps its own bucket, so three
 to three times the configured rate. It limits claims, not completions, and a topic still claims no
 more often than its poll interval.
 
-`ClusterRateLimit` shares a sliding-window counter across every node, on any store. The counters
-are entries of its [data](#extension-data), one per topic: each claim reads its topic's, counts and
-writes it back at the version it read, in a short transaction of its own, so nodes take turns
-spending one allowance, and a node whose write finds another came first counts again from what
+`ClusterRateLimit` shares a window counter across every node, on any store. The counters and
+runtime overrides are entries of its [data](#extension-data): each claim reads its topic's counter,
+counts and writes it back at the version it read, in a short transaction of its own, so nodes take
+turns spending one allowance, and a node whose write finds another came first counts again from what
 that one left. It counts by the store's clock, the database's on Postgres, so nodes agree on where
 the window is. There is no table, migration or module of its own. If the counter fails, such as
 when the database can't be reached, the topic waits and asks again rather than claiming without a
@@ -411,28 +411,60 @@ TaskEngine engine = TaskEngine.builder()
     .dataSource(dataSource)
     .extension(new ClusterRateLimit())
     .configure("work", tasks -> tasks.eachTask(WORK, task -> handle(task),
-        options -> options.set(ClusterRateLimit.PER_WINDOW, 60L)))
+        options -> options
+            .set(ClusterRateLimit.PER_WINDOW, 60L)
+            .set(ClusterRateLimit.MODE, ClusterRateLimit.Mode.STRICT)))
     .build();
 ```
 
-`cluster.window` defaults to one minute (and must be at least a millisecond), and
-`cluster.per-window`, a whole number, to zero (unlimited). Here three nodes together claim at most
-60 tasks a minute. An idle topic can spend the whole minute's 60 at once; once the counter is busy,
-the previous window's count fades as the next one advances, so roughly one claim is freed every
-second instead of a fresh 60 appearing at the minute boundary. Both can also be set in YAML:
-`pgtasks.topics.work.cluster.per-window: 60`. For a rate below one per window, use a longer window.
+`cluster.window` defaults to one minute (and must be at least a millisecond), `cluster.per-window`,
+a whole number, to zero (unlimited), and `cluster.mode` to `sliding` (taking `sliding` or `strict`,
+case-insensitively). All three can also be set in YAML:
+`pgtasks.topics.work.cluster.per-window: 60`, `pgtasks.topics.work.cluster.mode: strict`. For a
+rate below one per window, use a longer window.
+
+- **`sliding` (default):** an approximate sliding window made from the previous and current fixed
+  windows. An idle topic can spend the whole window's allowance at once; once the counter is busy,
+  the previous window's count fades as the next one advances, so roughly one claim is freed at a
+  time instead of a fresh allowance appearing at the window boundary. Constant three-number storage.
+- **`strict`:** an exact rolling window that keeps sorted timestamped admissions in the topic's
+  counter entry, guaranteeing that admitted claims across all nodes in any rolling window of length
+  `cluster.window` never exceed `cluster.per-window`. If distinct timestamps exceed 512, the oldest
+  adjacent entries merge into the newer timestamp of the pair (a conservative ceiling, so the
+  rolling cap still holds while keeping the entry compact). Switching a topic between `sliding` and
+  `strict` detects the stored format cleanly.
 
 The engine tells each claim gate how many tasks the claim wants, so a reservation takes no more
 than the batch size (or what an earlier gate allowed). It is optimistic: the gate reserves, then
 returns what its claim didn't use, so another node can spend it. The engine settles every permit,
 with zero when another gate held the claim back or the claim failed, and the return comes off the
-window it was counted in even if the window has moved on since. A node that dies in between leaves
-its reservation in the counter until its windows pass. Every node counts by the database's clock,
-so nodes whose own clocks drift still agree on where the window is. A claim that uses exactly what
-it reserved costs one short transaction on the topic's counter row; one that uses less costs two.
+window or timestamp it was counted in even if time has moved on since. A node that dies in between
+leaves its reservation in the counter until its window passes. Every node counts by the database's
+clock, so nodes whose own clocks drift still agree on where the window is. A claim that uses
+exactly what it reserved costs one short transaction on the topic's counter row; one that uses less
+costs two.
 
-The counter is shared through the store, not through the notifier: a node that claims again after its delay reads the current state, so it needs no wake-up
-message from the other nodes.
+**Live runtime overrides.** `ClusterRateLimit` supports live per-topic overrides stored in its
+extension data under `override/<topic>`, with optimistic concurrency (`expectedVersion`):
+
+```java
+ClusterRateLimit limits = engine.extension(ClusterRateLimit.class).orElseThrow();
+ClusterRateLimit.LimitOverride v1 = limits.setOverride("work", 10L, Duration.ofMinutes(1), ClusterRateLimit.Mode.STRICT, 0L);
+limits.setOverride("work", 0L, null, null, v1.version());   // 0 disables the limit for this topic
+limits.clearOverride("work", 2L);                           // reverts to the topic's configured settings
+```
+
+An active override wins over the topic's static `cluster.per-window`, `cluster.window` (when
+non-null) and `cluster.mode` (when non-null). Setting `perWindow` to `0` disables the cluster rate
+limit for that topic; a positive value throttles it immediately. Every node caches active overrides
+locally, subscribes with `context.onDataChange(...)` to reload on change, and wakes affected topics
+at once (`context.wake(topic)`), so overrides take effect across the cluster without waiting for
+poll intervals or restarts.
+
+Its `rate-limit` operator view shows every topic with a configured cluster rate limit or an active
+override in the starter's endpoint and dashboard — its mode, effective limit, current shared usage,
+and override version — with a per-topic status summary (such as `50 / 1m (strict)` or
+`10 / 1m (override)`) and a `clear-override` action when an override is active.
 
 ### Recurring tasks
 
