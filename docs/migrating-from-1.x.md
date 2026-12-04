@@ -41,16 +41,22 @@ Behaviour that changes:
 `LegacyImport` (in `pgtasks-postgres`) copies a 1.x `TASK` table in the same database into the
 `pgtasks` schema.
 
-1. Stop every 1.x node, so nothing claims or completes while you copy.
+1. Stop every 1.x node for the topics being moved, so nothing claims or completes while you copy.
 2. Apply the `pgtasks` schema: start a pgtasks engine once with `schema-mode=migrate`, or run
    `TaskSchema.migrate(dataSource)`, or your Flyway or Liquibase setup. If the engine uses another
    schema name (`pgtasks.schema`), pass the same name to `LegacyImport.Options.withSchema(...)`.
-3. Run the import:
+3. Preview the import first (validates topic mappings and counts rows without creating topics or
+   writing anything), then run it:
 
    ```java
-   LegacyImport.Report report = LegacyImport.run(dataSource, LegacyImport.Options.defaults());
-   // .withHistory() to copy finished tasks too; .withTopicNames(name -> ...) to rename topics;
-   // .withTable("legacy.task") if the table isn't on the search path
+   LegacyImport.Options options = LegacyImport.Options.defaults();
+   // .withTopics(Set.of("ASSESSMENT")::contains) to move one topic at a time;
+   // .withLegacyZone(ZoneId.of("Europe/Oslo")) if 1.x wrote naive local timestamps;
+   // .withHistory().withHistoryBatchSize(25_000) to copy finished tasks in chunked transactions;
+   // .withTopicNames(name -> ...) to rename topics; .withTable("legacy.task") for another schema
+
+   LegacyImport.Preview preview = LegacyImport.preview(dataSource, options);
+   LegacyImport.Report report = LegacyImport.run(dataSource, options);
    ```
 
 4. Start the application on pgtasks. Each topic needs a codec that reads what 1.x stored in `INPUT`.
@@ -59,17 +65,20 @@ Behaviour that changes:
 
 What it does:
 
-- Topic names are lower-cased by default. A name that isn't a valid topic name, or two topics
-  that would get the same name, stop the import before anything is copied.
+- Topic names are lower-cased by default. A selected topic whose name isn't a valid topic name, or
+  two selected topics that would get the same name, stop the import before anything is copied.
 - READY, ACTIVE and EXPIRED tasks become ready, or delayed until their `SCHEDULED` time if it is
   still to come. SUSPENDED tasks stay suspended. FAILED tasks become dead letters, with the error
   type `task1.failed`.
 - Tasks keep their sequence order, so ordering by identifier carries on as it was.
-- Each topic is copied in one transaction. A topic that already has pgtasks tasks is skipped and
-  reported, so running the import again does no harm. The 1.x table is only read.
+- Each topic's unfinished tasks are copied in one transaction, and finished tasks (when requested)
+  in `sequence`-ordered chunks of `historyBatchSize` rows per transaction. A topic that already has
+  pgtasks tasks is skipped and reported, so running the import again does no harm. The 1.x table is
+  only read.
 
 ## Coordinates
 
 pgtasks has its own group (`io.github.khopland.pgtasks`), packages and artifact names (`pgtasks-*`), so
 it can run beside 1.x in one application while you move topic by topic: each library works in
-its own tables.
+its own tables. See [Integrations and SPI cookbook](integrations.md#incremental-topic-by-topic-migration-from-task-1x)
+for a walkthrough of topic-by-topic migration and other integration patterns.

@@ -124,6 +124,14 @@ break the API; the schema only ever moves forward, with migrations the store app
   the run's `TaskStore`: an extension tested on every store it meets. `pgtasks-test` is in the BOM.
 - `examples/tenant-quota`: an extension written outside pgtasks (a per-tenant daily quota, with a
   push hook, extension data, a setting, a job and an operator view), tested with `@EveryStore`.
+- `LegacyImport` incremental migration support: `LegacyImport.preview(...)` dry-run returning
+  per-topic unfinished/finished counts and skipped topics without writing, `Options.withTopics(...)`
+  to migrate topic by topic, `Options.withLegacyZone(...)` to interpret naive 1.x timestamps in a
+  configured time zone (while preserving existing `timestamptz` columns), and
+  `Options.withHistoryBatchSize(...)` (50,000 by default) to copy finished history in
+  `sequence`-ordered transactions.
+- SPI and integration cookbook (`docs/integrations.md`) covering batch HTTP prefetchers, atomic
+  feed ingestion, MDC/header propagation, incremental 1.x migration, and thin organization starters.
 - The extension API (`io.github.khopland.pgtasks.engine.extension`) is marked incubating until 1.0.
 
 ### Changed
