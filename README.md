@@ -146,6 +146,7 @@ engine.close();                                // drains running batches, then s
 - [When to use pgtasks, and when not](docs/choosing.md): what it is good at, where another tool fits better, and how it compares with db-scheduler, JobRunr, Quartz and brokers.
 - [Concepts](docs/concepts.md): topics, pushing, handlers and decisions, ordering, insertion and retries.
 - [Patterns](docs/patterns.md): effects that must happen exactly once, fan-out and fan-in, producers and consumers in separate services.
+- [Integrations and SPI cookbook](docs/integrations.md): batch HTTP prefetchers, atomic feed ingestion, MDC and header propagation, topic-by-topic 1.x migration, and thin organization starters.
 - [Testing](docs/testing.md): the JUnit extension, `TaskTester`, and Spring tests.
 - [Writing an extension](docs/extensions.md): adding a feature through the engine's hooks: claim gates, push and completion hooks, batch listeners, jobs, channels, settings, its own data in the store, and operator views.
 - [Operations](docs/operations.md): schema, endpoint, dashboard, health, metrics and alerts, dead letters, retention, pool sizing and deploys.
