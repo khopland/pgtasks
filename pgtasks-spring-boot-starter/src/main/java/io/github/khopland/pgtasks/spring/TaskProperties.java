@@ -52,7 +52,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  *                        cancellation included, fits in Kubernetes' default grace period of 30 s;
  *                        keep it about 10 s below the platform's
  * @param topics          per topic: concurrency, batch-size, ordering, poll-interval,
- *                        batch-deadline, retry.max-attempts (a number or forever),
+ *                        batch-deadline, keep-last-output, retry.max-attempts (a number or forever),
  *                        retry.give-up-after (such as 7d, or never), retry.first-backoff,
  *                        retry.max-backoff, and retention by outcome
  * @param testing         adds a TaskTester bean, which records every push, for tests

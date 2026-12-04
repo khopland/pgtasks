@@ -22,10 +22,13 @@ import org.jspecify.annotations.Nullable;
  * @param rootId    the first task of the flow this one belongs to, if it has a parent
  * @param createdAt when the task was pushed
  * @param claimedAt when this attempt was claimed
- * @param headers   names and values stored with the task when it was pushed: the creation's
- *                  own, and what the engine's observers added, such as the pushing code's
- *                  trace propagation headers ({@code traceparent}, {@code tracestate},
- *                  {@code baggage}, {@code b3}) or MDC values
+ * @param headers        names and values stored with the task when it was pushed: the creation's
+ *                       own, and what the engine's observers added, such as the pushing code's
+ *                       trace propagation headers ({@code traceparent}, {@code tracestate},
+ *                       {@code baggage}, {@code b3}) or MDC values
+ * @param previousOutput the latest non-null output from a previous succeeded task for the same
+ *                       identifier, when the topic has {@code keepLastOutput} enabled; {@code null}
+ *                       otherwise
  */
 public record Task<T>(
     TopicRef<T> topic,
@@ -38,13 +41,31 @@ public record Task<T>(
     @Nullable Long rootId,
     Instant createdAt,
     Instant claimedAt,
-    Map<String, String> headers
+    Map<String, String> headers,
+    @Nullable String previousOutput
 ) {
 
     public Task {
         Objects.requireNonNull(topic, "topic");
         Objects.requireNonNull(identifier, "identifier");
         headers = Headers.copy(headers);
+    }
+
+    /** A task without a previous output carried over. */
+    public Task(
+        TopicRef<T> topic,
+        long id,
+        String identifier,
+        @Nullable T payload,
+        int attempt,
+        @Nullable String reference,
+        @Nullable Long parentId,
+        @Nullable Long rootId,
+        Instant createdAt,
+        Instant claimedAt,
+        Map<String, String> headers
+    ) {
+        this(topic, id, identifier, payload, attempt, reference, parentId, rootId, createdAt, claimedAt, headers, null);
     }
 
     /**
@@ -58,6 +79,11 @@ public record Task<T>(
     /** The reference, if the task was pushed with one. */
     public Optional<String> findReference() {
         return Optional.ofNullable(reference);
+    }
+
+    /** The latest non-null output from a previous succeeded task for the same identifier, if kept. */
+    public Optional<String> findPreviousOutput() {
+        return Optional.ofNullable(previousOutput);
     }
 
     /** The value of a header the task was pushed with. */

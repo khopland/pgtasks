@@ -128,6 +128,34 @@ public interface TaskStore {
     }
 
     /**
+     * Acquires transaction-scoped locks on these identifiers in the topic, in a fixed order so
+     * concurrent coalescing, merging, superseding or replacing writes for overlapping identifiers
+     * serialize without deadlocking. Must be called before {@link #lockWaiting}.
+     */
+    default void lockIdentifiers(StoreTransaction transaction, int topicId, Collection<String> identifiers) throws SQLException {
+        throw new UnsupportedOperationException("lockIdentifiers is not supported by " + getClass().getName());
+    }
+
+    /**
+     * Finds and row-locks the latest waiting ({@code ready}, {@code scheduled}, or {@code retrying})
+     * task for this identifier in the topic, if any. Callers must call {@link #lockIdentifiers}
+     * first. Active, suspended and dead-lettered tasks are never returned or locked.
+     */
+    default Optional<WaitingTask> lockWaiting(StoreTransaction transaction, int topicId, String identifier) throws SQLException {
+        throw new UnsupportedOperationException("lockWaiting is not supported by " + getClass().getName());
+    }
+
+    /**
+     * Updates a locked waiting task in place (both its queue and task rows), replacing its payload,
+     * payload type, reference, headers, state, run time and priority, and resetting error backoff
+     * ({@code failures = 0, first_failed_at = NULL}) without touching its {@code attempt} or
+     * {@code dedup_key}. Returns {@code false} if the task is no longer waiting.
+     */
+    default boolean updateWaiting(StoreTransaction transaction, int topicId, long taskId, NewTask replacement, WakeUp wakeUp) throws SQLException {
+        throw new UnsupportedOperationException("updateWaiting is not supported by " + getClass().getName());
+    }
+
+    /**
      * Tells every node that these topics got ready work, in a transaction of the caller's own
      * that holds nothing else, for pushes made with {@link WakeUp#BY_CALLER} once they have
      * committed. A hint like any wake-up. Does nothing in a store that wakes at commit anyway.
@@ -156,6 +184,15 @@ public interface TaskStore {
      * {@link StaleClaimException} and the caller must roll back.
      */
     void complete(StoreTransaction transaction, int topicId, int nodeId, List<Completion> completions) throws SQLException;
+
+    /**
+     * Like {@link #complete(StoreTransaction, int, int, List)}, optionally recording each
+     * {@link Outcome#SUCCEEDED succeeded} task's non-null output as its identifier's latest output
+     * in the same transaction when {@code keepLastOutput} is {@code true}.
+     */
+    default void complete(StoreTransaction transaction, int topicId, int nodeId, List<Completion> completions, boolean keepLastOutput) throws SQLException {
+        complete(transaction, topicId, nodeId, completions);
+    }
 
     /**
      * Like {@link #complete}, but applies whatever still matches and skips the rest. For
@@ -501,28 +538,55 @@ public interface TaskStore {
     }
 
     /**
+     * A waiting ({@code ready}, {@code scheduled}, or {@code retrying}) task locked for in-place
+     * coalescing or merging; see {@link #lockWaiting} and {@link #updateWaiting}.
+     */
+    record WaitingTask(
+        long id,
+        String identifier,
+        @Nullable String payload,
+        @Nullable String payloadType,
+        @Nullable String reference,
+        int priority,
+        Map<String, String> headers
+    ) {
+        public WaitingTask {
+            Objects.requireNonNull(identifier, "identifier");
+            headers = Map.copyOf(headers);
+        }
+    }
+
+    /**
      * What a claim asks for.
      *
-     * @param topicId  the topic to claim from
-     * @param nodeId   the node claiming, which the claimed tasks are marked with
-     * @param ordering the topic's ordering, which decides which ready tasks may run
-     * @param limit    the most tasks to claim, at least 1
+     * @param topicId               the topic to claim from
+     * @param nodeId                the node claiming, which the claimed tasks are marked with
+     * @param ordering              the topic's ordering, which decides which ready tasks may run
+     * @param limit                 the most tasks to claim, at least 1
+     * @param includePreviousOutput whether to join each identifier's latest succeeded output
      */
-    record ClaimRequest(int topicId, int nodeId, Ordering ordering, int limit) {
+    record ClaimRequest(int topicId, int nodeId, Ordering ordering, int limit, boolean includePreviousOutput) {
         public ClaimRequest {
             Objects.requireNonNull(ordering, "ordering");
             if (limit < 1) {
                 throw new IllegalArgumentException("limit must be at least 1");
             }
         }
+
+        /** A claim without previous outputs carried over. */
+        public ClaimRequest(int topicId, int nodeId, Ordering ordering, int limit) {
+            this(topicId, nodeId, ordering, limit, false);
+        }
     }
 
     /**
      * A task a claim took, as stored; the engine decodes its payload.
      *
-     * @param attempt       the counted attempt this claim belongs to, from 1
-     * @param failures      the task's failures in a row so far, for the retry policy's backoff
-     * @param firstFailedAt when the first of those failures was, or null if the last run didn't fail
+     * @param attempt        the counted attempt this claim belongs to, from 1
+     * @param failures       the task's failures in a row so far, for the retry policy's backoff
+     * @param firstFailedAt  when the first of those failures was, or null if the last run didn't fail
+     * @param previousOutput the latest non-null output from a previous succeeded task for this
+     *                       identifier when requested, or null
      */
     record ClaimedTask(
         long id,
@@ -538,10 +602,32 @@ public interface TaskStore {
         Instant claimedAt,
         Map<String, String> headers,
         int failures,
-        @Nullable Instant firstFailedAt
+        @Nullable Instant firstFailedAt,
+        @Nullable String previousOutput
     ) {
         public ClaimedTask {
             headers = Map.copyOf(headers);
+        }
+
+        /** A claimed task without a previous output carried over. */
+        public ClaimedTask(
+            long id,
+            String identifier,
+            int attempt,
+            int priority,
+            @Nullable String payload,
+            @Nullable String payloadType,
+            @Nullable String reference,
+            @Nullable Long parentId,
+            @Nullable Long rootId,
+            Instant createdAt,
+            Instant claimedAt,
+            Map<String, String> headers,
+            int failures,
+            @Nullable Instant firstFailedAt
+        ) {
+            this(id, identifier, attempt, priority, payload, payloadType, reference, parentId, rootId, createdAt, claimedAt, headers, failures,
+                firstFailedAt, null);
         }
     }
 

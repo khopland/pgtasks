@@ -59,6 +59,35 @@ if (!lines.allDone(invoiceId)) {
 `later()` doesn't use up an attempt. The order-service example ships an order this way once it is
 both paid and reserved.
 
+## Entity reconciliation and debouncing
+
+When many updates can arrive for the same entity (an account, a search index document, an external
+sync target) while one sync is already waiting or running, combine `Ordering.SINGULAR_BY_IDENTIFIER`
+with `tasks.coalesce(...)` or `tasks.merge(...)` — and `keepLastOutput(true)` if the handler needs
+a small checkpoint or ETag from the previous succeeded run:
+
+```java
+// Producer (in its own business transaction):
+tasks.merge(INDEX_SYNC, Creation.of(entityId, changedFields).withDelay(Duration.ofSeconds(2)),
+    FieldSet::union);
+
+// Handler:
+tasks.topic(INDEX_SYNC, batch -> batch.decide(task -> {
+    String etag = syncExternal(task.identifier(), task.payload(), task.findPreviousOutput().orElse(null));
+    return Decision.success(etag);
+}), options -> options
+    .ordering(Ordering.SINGULAR_BY_IDENTIFIER)
+    .keepLastOutput(true));
+```
+
+- While a sync is waiting, each new update merges into that single waiting row in place (zero
+  `redundant` rows) and resets the debounce delay.
+- While a sync is actively running, the first arriving update queues a single follow-up row, and
+  every subsequent update during the run merges into that follow-up; it runs as soon as the active
+  sync finishes, with the active run's output carried over in `task.findPreviousOutput()`.
+- Active claims remain strictly fenced per `(task_id, attempt, node_id)`: a stale worker can never
+  overwrite or corrupt the follow-up.
+
 ## Producers and consumers in separate services
 
 A service that only pushes declares the topics it pushes to, so they exist whichever service is

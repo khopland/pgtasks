@@ -84,6 +84,11 @@ final class Rows {
             return new Task(topicId, id, identifier, reference, payload, payloadType, parentId, rootId, createdAt,
                 outcome, previousOutcome, output, error, attempts, completedAt, headers);
         }
+
+        Task coalesced(@Nullable String payload, @Nullable String payloadType, @Nullable String reference, Map<String, String> headers) {
+            return new Task(topicId, id, identifier, reference, payload, payloadType, parentId, rootId, createdAt,
+                outcome, previousOutcome, output, error, attempts, completedAt, Map.copyOf(headers));
+        }
     }
 
     record Queued(

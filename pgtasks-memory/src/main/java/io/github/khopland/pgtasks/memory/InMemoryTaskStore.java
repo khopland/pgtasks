@@ -7,6 +7,7 @@ import java.time.InstantSource;
 import java.time.Period;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.EnumSet;
@@ -32,6 +33,7 @@ import javax.sql.DataSource;
 
 import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.Ordering;
+import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.Pushed;
 import io.github.khopland.pgtasks.admin.NodeView;
 import io.github.khopland.pgtasks.admin.DeadLetterQuery;
@@ -91,6 +93,8 @@ public final class InMemoryTaskStore implements TaskStore {
     private final Map<Class<?>, Object> shared = new ConcurrentHashMap<>();
     /** Extensions' entries, by extension and key in code point order, as Postgres's "C" collation orders them. */
     private final TreeMap<DataKey, ExtensionEntry> extensionData = new TreeMap<>();
+    /** Latest non-null success output per (topicId, identifier) for topics with keepLastOutput enabled. */
+    private final Map<IdentifierKey, String> identifierState = new HashMap<>();
     private int nextTopic = 1, nextNode = 1;
     private long nextTask = 1;
 
@@ -307,6 +311,47 @@ public final class InMemoryTaskStore implements TaskStore {
     }
 
     @Override
+    public void lockIdentifiers(StoreTransaction transaction, int topicId, Collection<String> identifiers) {
+        memory(transaction);
+        Objects.requireNonNull(identifiers, "identifiers");
+    }
+
+    @Override
+    public Optional<WaitingTask> lockWaiting(StoreTransaction transaction, int topicId, String identifier) {
+        memory(transaction);
+        Objects.requireNonNull(identifier, "identifier");
+        for (Rows.Queued row : queue.descendingMap().values()) {
+            if (row.topicId() == topicId && row.identifier().equals(identifier)
+                && (row.state() == State.READY || row.state() == State.SCHEDULED || row.state() == State.RETRYING)) {
+                Rows.Task task = task(row.taskId());
+                return Optional.of(new WaitingTask(row.taskId(), row.identifier(), task.payload(), task.payloadType(),
+                    task.reference(), row.priority(), task.headers()));
+            }
+        }
+        return Optional.empty();
+    }
+
+    @Override
+    public boolean updateWaiting(StoreTransaction transaction, int topicId, long taskId, NewTask replacement, WakeUp wakeUp) {
+        MemoryTransaction memory = memory(transaction);
+        Rows.Queued row = queue.get(taskId);
+        if (row == null || row.topicId() != topicId || !row.identifier().equals(replacement.identifier())
+            || (row.state() != State.READY && row.state() != State.SCHEDULED && row.state() != State.RETRYING)) {
+            return false;
+        }
+        Instant now = now();
+        Instant runAt = replacement.runAt() != null ? replacement.runAt()
+            : replacement.delay() != null && !replacement.delay().isZero() ? now.plus(replacement.delay()) : null;
+        State state = replacement.suspended() ? State.SUSPENDED
+            : runAt != null && runAt.isAfter(now) ? State.SCHEDULED : State.READY;
+        putQueued(memory, new Rows.Queued(row.taskId(), row.topicId(), row.identifier(), state, replacement.priority(),
+            state == State.SCHEDULED ? runAt : null, row.attempt(), null, null, row.dedupKey(), 0, null, row.expiries()));
+        Rows.Task current = task(taskId);
+        memory.put(tasks, taskId, current.coalesced(replacement.payload(), replacement.payloadType(), replacement.reference(), replacement.headers()));
+        return true;
+    }
+
+    @Override
     public Claim claim(StoreTransaction transaction, ClaimRequest request) {
         MemoryTransaction memory = memory(transaction);
         Rows.Topic topic = topics.get(request.topicId());
@@ -326,8 +371,12 @@ public final class InMemoryTaskStore implements TaskStore {
             Rows.Queued active = row.with(State.ACTIVE, null, row.attempt() + 1, request.nodeId(), now);
             putQueued(memory, active);
             Rows.Task task = task(row.taskId());
+            String previousOutput = request.includePreviousOutput()
+                ? identifierState.get(new IdentifierKey(request.topicId(), row.identifier()))
+                : null;
             claimed.add(new ClaimedTask(row.taskId(), row.identifier(), active.attempt(), row.priority(), task.payload(), task.payloadType(),
-                task.reference(), task.parentId(), task.rootId(), task.createdAt(), now, task.headers(), row.failures(), row.firstFailedAt()));
+                task.reference(), task.parentId(), task.rootId(), task.createdAt(), now, task.headers(), row.failures(), row.firstFailedAt(),
+                previousOutput));
         }
         return claimed.isEmpty() ? Claim.EMPTY : new Claim(List.copyOf(claimed));
     }
@@ -351,7 +400,12 @@ public final class InMemoryTaskStore implements TaskStore {
 
     @Override
     public void complete(StoreTransaction transaction, int topicId, int nodeId, List<Completion> completions) throws SQLException {
-        Set<Long> matched = apply(memory(transaction), topicId, nodeId, completions);
+        complete(transaction, topicId, nodeId, completions, false);
+    }
+
+    @Override
+    public void complete(StoreTransaction transaction, int topicId, int nodeId, List<Completion> completions, boolean keepLastOutput) throws SQLException {
+        Set<Long> matched = apply(memory(transaction), topicId, nodeId, completions, keepLastOutput);
         if (matched.size() != completions.size()) {
             Set<Long> lost = new LinkedHashSet<>();
             completions.forEach(completion -> {
@@ -365,7 +419,7 @@ public final class InMemoryTaskStore implements TaskStore {
 
     @Override
     public int completeMatching(StoreTransaction transaction, int topicId, int nodeId, List<Completion> completions) {
-        return apply(memory(transaction), topicId, nodeId, completions).size();
+        return apply(memory(transaction), topicId, nodeId, completions, false).size();
     }
 
     @Override
@@ -385,7 +439,7 @@ public final class InMemoryTaskStore implements TaskStore {
         return marked;
     }
 
-    private Set<Long> apply(MemoryTransaction memory, int topicId, int nodeId, List<Completion> completions) {
+    private Set<Long> apply(MemoryTransaction memory, int topicId, int nodeId, List<Completion> completions, boolean keepLastOutput) {
         Set<Long> unique = new HashSet<>();
         for (Completion completion : completions) {
             if (!unique.add(completion.taskId())) {
@@ -394,6 +448,7 @@ public final class InMemoryTaskStore implements TaskStore {
         }
         Instant now = now();
         Set<Long> matched = new LinkedHashSet<>();
+        Map<String, Long> latestTaskByIdentifier = keepLastOutput ? new HashMap<>() : null;
         // Finished first, then waiting, like the two statements on Postgres.
         for (boolean finishing : List.of(true, false)) {
             for (Completion completion : completions) {
@@ -412,6 +467,13 @@ public final class InMemoryTaskStore implements TaskStore {
                         memory.remove(queue, row.taskId());
                         String outcome = finished.outcome().label();
                         memory.put(tasks, task.id(), task.finish(outcome, finished.output(), row.attempt(), now));
+                        if (latestTaskByIdentifier != null && finished.outcome() == Outcome.SUCCEEDED && finished.output() != null) {
+                            Long previous = latestTaskByIdentifier.get(row.identifier());
+                            if (previous == null || row.taskId() > previous) {
+                                latestTaskByIdentifier.put(row.identifier(), row.taskId());
+                                memory.put(identifierState, new IdentifierKey(topicId, row.identifier()), finished.output());
+                            }
+                        }
                     }
                     case Resolution.Waiting waiting -> {
                         State state = switch (waiting.state()) {
@@ -482,6 +544,9 @@ public final class InMemoryTaskStore implements TaskStore {
 
     /** A lease: who holds it and until when, in store time. */
     private record Held(int nodeId, Instant until) {
+    }
+
+    private record IdentifierKey(int topicId, String identifier) {
     }
 
     private record DataKey(String extension, String key) implements Comparable<DataKey> {
@@ -602,6 +667,11 @@ public final class InMemoryTaskStore implements TaskStore {
         Rows.Topic topic = topics.get(topicId);
         if (topic == null || tasks.values().stream().anyMatch(task -> task.topicId() == topicId)) {
             return false;
+        }
+        for (IdentifierKey key : List.copyOf(identifierState.keySet())) {
+            if (key.topicId() == topicId) {
+                memory.remove(identifierState, key);
+            }
         }
         memory.remove(snapshots, topicId);
         memory.remove(topics, topicId);

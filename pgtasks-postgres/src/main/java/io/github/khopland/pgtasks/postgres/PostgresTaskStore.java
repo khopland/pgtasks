@@ -86,7 +86,8 @@ public final class PostgresTaskStore implements TaskStore {
     /** What extensions keep in memory next to the store, by type; see {@link #shared}. */
     private final Map<Class<?>, Object> shared = new ConcurrentHashMap<>();
     private final NamedSql createTopic, findTopic, listTopics, pauseTopic, resumeTopic, registerNode, heartbeat;
-    private final NamedSql finish, wait, noteError, promote, expire, findTask, countQueue, activeClaims, settledClaims, purge, snapshot, snapshots, claimPlanning;
+    private final NamedSql finish, finishKeepingOutput, wait, noteError, promote, expire, findTask, countQueue, activeClaims, settledClaims, purge, snapshot, snapshots, claimPlanning;
+    private final NamedSql lockWaiting, updateWaiting;
     private final NamedSql deadLetters, revive, discard, notifyReady, notifyChannel, purgeAll, lockTopic, topicHasTasks, deleteTopic;
     private final NamedSql searchTasks, makeReady, cancel;
     private final NamedSql deleteDeadNodes, deregisterNode, listNodes;
@@ -114,6 +115,7 @@ public final class PostgresTaskStore implements TaskStore {
     private final Map<Insertion, NamedSql> pushes = new EnumMap<>(Insertion.class);
     private final Map<Insertion, NamedSql> pushesWokenByCaller = new EnumMap<>(Insertion.class);
     private final Map<Ordering, NamedSql> polls = new EnumMap<>(Ordering.class);
+    private final Map<Ordering, NamedSql> pollsWithPreviousOutput = new EnumMap<>(Ordering.class);
 
     /** A store that migrates the schema with the built-in runner when an engine starts. */
     public PostgresTaskStore(DataSource dataSource) {
@@ -232,8 +234,57 @@ public final class PostgresTaskStore implements TaskStore {
             + "CROSS JOIN (SELECT " + guard + " AS guard) AS guard\n" + topicShared);
         topicLockGuarded = sql("SELECT pg_advisory_xact_lock(" + PUSH_LOCK + ", :topic::integer), " + guard);
         for (Ordering ordering : Ordering.values()) {
-            polls.put(ordering, sql(pollSql(ordering)));
+            polls.put(ordering, sql(pollSql(ordering, false)));
+            pollsWithPreviousOutput.put(ordering, sql(pollSql(ordering, true)));
         }
+        // Finds and row-locks the latest waiting task for one identifier without SKIP LOCKED, so a
+        // producer waiting behind a concurrent claim sees it become active under READ COMMITTED
+        // re-evaluation and inserts a fresh follow-up instead of racing on an active row. ORDER BY
+        // task_id + 0 DESC prevents queue_pkey from competing with queue_identifier_idx when queue
+        // statistics say empty.
+        lockWaiting = sql("""
+            WITH waiting AS MATERIALIZED (
+                SELECT q.task_id, q.identifier, q.priority
+                FROM pgtasks.queue q
+                WHERE q.topic_id = :topic::integer
+                  AND q.identifier = :identifier::text
+                  AND q.state IN ('ready', 'scheduled', 'retrying')
+                ORDER BY q.task_id + 0 DESC
+                LIMIT 1
+                FOR UPDATE OF q
+            )
+            SELECT w.task_id, w.identifier, w.priority,
+                   t.payload, t.payload_type, t.reference, t.headers::text AS headers
+            FROM waiting w
+            JOIN pgtasks.task t ON t.id = w.task_id
+            WHERE t.id = ANY (ARRAY(SELECT task_id FROM waiting))
+            """);
+        updateWaiting = sql("""
+            WITH updated AS (
+                UPDATE pgtasks.queue q
+                SET state = CASE WHEN :state = 'scheduled' AND d.due <= statement_timestamp() THEN 'ready' ELSE :state END::pgtasks.queue_state,
+                    run_at = CASE WHEN :state = 'scheduled' AND d.due > statement_timestamp() THEN d.due END,
+                    priority = :priority::integer,
+                    failures = 0,
+                    first_failed_at = NULL
+                FROM (SELECT coalesce(:run_at::timestamptz, statement_timestamp() + :delay::bigint * interval '1 millisecond') AS due) AS d
+                WHERE q.task_id = :task_id::bigint
+                  AND q.topic_id = :topic::integer
+                  AND q.identifier = :identifier::text
+                  AND q.state IN ('ready', 'scheduled', 'retrying')
+                RETURNING q.task_id
+            ),
+            updated_task AS (
+                UPDATE pgtasks.task t
+                SET payload = :payload,
+                    payload_type = :type,
+                    reference = :reference,
+                    headers = :headers::jsonb
+                WHERE t.id = ANY (ARRAY(SELECT task_id FROM updated))
+                RETURNING t.id
+            )
+            SELECT task_id FROM updated
+            """);
         // A claim has one right plan: walk queue_ready_idx in order, look up each candidate's
         // identifier, update the picked rows by ctid, read their payloads by primary key. While
         // the queue's statistics say it is empty, the planner can't tell that plan from a bitmap
@@ -267,6 +318,41 @@ public final class PostgresTaskStore implements TaskStore {
                   AND q.topic_id = :topic::integer
                   AND q.state = 'active'
                 RETURNING q.task_id, q.attempt, d.outcome, d.output
+            )
+            UPDATE pgtasks.task t
+            SET outcome = done.outcome::pgtasks.task_outcome,
+                output = done.output,
+                attempts = done.attempt,
+                completed_at = now()
+            FROM done
+            WHERE t.id = ANY (ARRAY(SELECT task_id FROM done))
+              AND t.id = done.task_id
+            RETURNING t.id
+            """);
+        finishKeepingOutput = sql("""
+            WITH d AS (
+                SELECT * FROM unnest(:ids::bigint[], :attempts::integer[], :outcomes::text[], :outputs::text[])
+                    AS d(task_id, attempt, outcome, output)
+            ),
+            done AS (
+                DELETE FROM pgtasks.queue q
+                USING d
+                WHERE q.task_id = ANY (:ids::bigint[])
+                  AND q.task_id = d.task_id
+                  AND q.attempt = d.attempt
+                  AND q.node_id = :node::integer
+                  AND q.topic_id = :topic::integer
+                  AND q.state = 'active'
+                RETURNING q.task_id, q.identifier, q.attempt, d.outcome, d.output
+            ),
+            saved_state AS (
+                INSERT INTO pgtasks.identifier_state (topic_id, identifier, last_output, updated_at)
+                SELECT DISTINCT ON (done.identifier) :topic::integer, done.identifier, done.output, now()
+                FROM done
+                WHERE done.outcome = 'succeeded' AND done.output IS NOT NULL
+                ORDER BY done.identifier, done.task_id DESC
+                ON CONFLICT (topic_id, identifier) DO UPDATE
+                SET last_output = excluded.last_output, updated_at = excluded.updated_at
             )
             UPDATE pgtasks.task t
             SET outcome = done.outcome::pgtasks.task_outcome,
@@ -959,7 +1045,7 @@ public final class PostgresTaskStore implements TaskStore {
             """;
     }
 
-    private static String pollSql(Ordering ordering) {
+    private static String pollSql(Ordering ordering, boolean includePreviousOutput) {
         String blocking = switch (ordering) {
             case FIFO -> null;
             case SINGULAR_BY_IDENTIFIER -> "'ready', 'retrying'";
@@ -990,6 +1076,10 @@ public final class PostgresTaskStore implements TaskStore {
                                  ELSE false END
                       OFFSET 0)
             """.formatted(blocking);
+        String previousColumn = includePreviousOutput ? ",\n                   s.last_output AS previous_output" : "";
+        String previousJoin = includePreviousOutput
+            ? "\n            LEFT JOIN pgtasks.identifier_state s ON s.topic_id = :topic::integer AND s.identifier = c.identifier"
+            : "";
         return """
             WITH picked AS MATERIALIZED (
                 SELECT c.ctid AS row
@@ -1010,9 +1100,11 @@ public final class PostgresTaskStore implements TaskStore {
                 RETURNING q.task_id, q.identifier, q.attempt, q.priority, q.claimed_at, q.failures, q.first_failed_at
             )
             SELECT c.task_id, c.identifier, c.attempt, c.priority, c.claimed_at, c.failures, c.first_failed_at,
-                   t.payload, t.payload_type, t.reference, t.parent_id, t.root_id, t.created_at, t.headers::text AS headers
+                   t.payload, t.payload_type, t.reference, t.parent_id, t.root_id, t.created_at, t.headers::text AS headers""" + previousColumn + """
+
             FROM claimed c
-            JOIN pgtasks.task t ON t.id = c.task_id
+            JOIN pgtasks.task t ON t.id = c.task_id""" + previousJoin + """
+
             ORDER BY c.priority DESC, c.task_id
             """;
     }
@@ -1126,13 +1218,7 @@ public final class PostgresTaskStore implements TaskStore {
             .array("headers", "text", headers)
             .array("run_ats", "text", runAts);
         if (insertion != Insertion.APPEND) {
-            boolean owned = transaction instanceof PostgresTransaction own && own.owned();
-            boolean whole = new HashSet<>(Arrays.asList(identifiers)).size() > MAX_IDENTIFIER_LOCKS;
-            NamedSql locks = whole ? (owned ? topicLockGuarded : topicLock) : owned ? identifierLocksGuarded : identifierLocks;
-            try (PreparedStatement statement = locks.prepare(connection, NamedSql.parameters().set("topic", topicId).array("identifiers", "text", identifiers));
-                 ResultSet resultSet = statement.executeQuery()) {
-                resultSet.next();
-            }
+            acquireIdentifierLocks(transaction, connection, topicId, identifiers);
         }
         List<Pushed> results = new ArrayList<>(tasks.size());
         try (PreparedStatement statement = Objects.requireNonNull((wakeUp == WakeUp.BY_CALLER ? pushesWokenByCaller : pushes).get(insertion)).prepare(connection, parameters);
@@ -1155,6 +1241,68 @@ public final class PostgresTaskStore implements TaskStore {
         return results;
     }
 
+    private void acquireIdentifierLocks(StoreTransaction transaction, Connection connection, int topicId, @Nullable Object[] identifiers) throws SQLException {
+        boolean owned = transaction instanceof PostgresTransaction own && own.owned();
+        boolean whole = new HashSet<>(Arrays.asList(identifiers)).size() > MAX_IDENTIFIER_LOCKS;
+        NamedSql locks = whole ? (owned ? topicLockGuarded : topicLock) : owned ? identifierLocksGuarded : identifierLocks;
+        try (PreparedStatement statement = locks.prepare(connection, NamedSql.parameters().set("topic", topicId).array("identifiers", "text", identifiers));
+             ResultSet resultSet = statement.executeQuery()) {
+            resultSet.next();
+        }
+    }
+
+    @Override
+    public void lockIdentifiers(StoreTransaction transaction, int topicId, Collection<String> identifiers) throws SQLException {
+        if (identifiers.isEmpty()) {
+            return;
+        }
+        acquireIdentifierLocks(transaction, transaction.connection(), topicId, identifiers.toArray());
+    }
+
+    @Override
+    public Optional<WaitingTask> lockWaiting(StoreTransaction transaction, int topicId, String identifier) throws SQLException {
+        NamedSql.Parameters parameters = NamedSql.parameters()
+            .set("topic", topicId)
+            .set("identifier", identifier);
+        try (PreparedStatement statement = lockWaiting.prepare(transaction.connection(), parameters);
+             ResultSet resultSet = statement.executeQuery()) {
+            if (!resultSet.next()) {
+                return Optional.empty();
+            }
+            long taskId = resultSet.getLong("task_id");
+            return Optional.of(new WaitingTask(
+                taskId,
+                resultSet.getString("identifier"),
+                resultSet.getString("payload"),
+                resultSet.getString("payload_type"),
+                resultSet.getString("reference"),
+                resultSet.getInt("priority"),
+                HeaderJson.readOrNone(taskId, resultSet.getString("headers"))
+            ));
+        }
+    }
+
+    @Override
+    public boolean updateWaiting(StoreTransaction transaction, int topicId, long taskId, NewTask replacement, WakeUp wakeUp) throws SQLException {
+        String state = replacement.suspended() ? "suspended" : replacement.delayed() ? "scheduled" : "ready";
+        NamedSql.Parameters parameters = NamedSql.parameters()
+            .set("task_id", taskId)
+            .set("topic", topicId)
+            .set("identifier", replacement.identifier())
+            .set("state", state)
+            .set("delay", replacement.delay() == null ? null : replacement.delay().toMillis())
+            .set("run_at", replacement.runAt() == null ? null : replacement.runAt().toString())
+            .set("priority", replacement.priority())
+            .set("payload", replacement.payload())
+            .set("type", replacement.payloadType())
+            .set("reference", replacement.reference())
+            .set("headers", HeaderJson.write(replacement.headers()));
+        try (PreparedStatement statement = updateWaiting.prepare(transaction.connection(), parameters);
+             ResultSet resultSet = statement.executeQuery()) {
+            return resultSet.next();
+        }
+    }
+
     /**
      * Claims in the given transaction, which the engine starts for the claim alone: the claim sets
      * transaction-local planner settings that pin its plan (see {@code claimPlanning}).
@@ -1175,7 +1323,9 @@ public final class PostgresTaskStore implements TaskStore {
             .set("topic", request.topicId())
             .set("node", request.nodeId())
             .set("limit", request.limit());
-        try (PreparedStatement statement = Objects.requireNonNull(polls.get(request.ordering())).prepare(connection, parameters);
+        boolean includePreviousOutput = request.includePreviousOutput();
+        NamedSql poll = Objects.requireNonNull((includePreviousOutput ? pollsWithPreviousOutput : polls).get(request.ordering()));
+        try (PreparedStatement statement = poll.prepare(connection, parameters);
              ResultSet resultSet = statement.executeQuery()) {
             while (resultSet.next()) {
                 long taskId = resultSet.getLong("task_id");
@@ -1193,7 +1343,8 @@ public final class PostgresTaskStore implements TaskStore {
                     requiredInstant(resultSet, "claimed_at"),
                     HeaderJson.readOrNone(taskId, resultSet.getString("headers")),
                     resultSet.getInt("failures"),
-                    instant(resultSet, "first_failed_at")
+                    instant(resultSet, "first_failed_at"),
+                    includePreviousOutput ? resultSet.getString("previous_output") : null
                 ));
             }
         }
@@ -1202,8 +1353,13 @@ public final class PostgresTaskStore implements TaskStore {
 
     @Override
     public void complete(StoreTransaction transaction, int topicId, int nodeId, List<Completion> completions) throws SQLException {
+        complete(transaction, topicId, nodeId, completions, false);
+    }
+
+    @Override
+    public void complete(StoreTransaction transaction, int topicId, int nodeId, List<Completion> completions, boolean keepLastOutput) throws SQLException {
         Connection connection = transaction.connection();
-        Set<Long> matched = apply(connection, topicId, nodeId, completions);
+        Set<Long> matched = apply(connection, topicId, nodeId, completions, keepLastOutput);
         if (matched.size() != completions.size()) {
             Set<Long> lost = new LinkedHashSet<>();
             completions.forEach(completion -> {
@@ -1218,7 +1374,7 @@ public final class PostgresTaskStore implements TaskStore {
     @Override
     public int completeMatching(StoreTransaction transaction, int topicId, int nodeId, List<Completion> completions) throws SQLException {
         Connection connection = transaction.connection();
-        return apply(connection, topicId, nodeId, completions).size();
+        return apply(connection, topicId, nodeId, completions, false).size();
     }
 
     @Override
@@ -1237,7 +1393,7 @@ public final class PostgresTaskStore implements TaskStore {
         return marked.size();
     }
 
-    private Set<Long> apply(Connection connection, int topicId, int nodeId, List<Completion> completions) throws SQLException {
+    private Set<Long> apply(Connection connection, int topicId, int nodeId, List<Completion> completions, boolean keepLastOutput) throws SQLException {
         List<Completion> finished = new ArrayList<>(), waiting = new ArrayList<>();
         Set<Long> unique = new HashSet<>();
         for (Completion completion : completions) {
@@ -1265,7 +1421,7 @@ public final class PostgresTaskStore implements TaskStore {
                 .array("attempts", "integer", attempts)
                 .array("outcomes", "text", outcomes)
                 .array("outputs", "text", outputs);
-            collect(finish, connection, parameters, matched);
+            collect(keepLastOutput ? finishKeepingOutput : finish, connection, parameters, matched);
         }
         if (!waiting.isEmpty()) {
             int size = waiting.size();

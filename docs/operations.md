@@ -702,7 +702,7 @@ them from the starter's metadata.
 | `pgtasks.node-expiry` | `10m` | How long a node may stay silent before another requeues its tasks; see [deploys and shutdown](#deploys-and-shutdown). |
 | `pgtasks.notifications` | `true` | Wake workers through `LISTEN`/`NOTIFY`; `false` relies on polling alone. |
 | `pgtasks.shutdown-timeout` | `20s` | How long running batches may finish when the application stops. |
-| `pgtasks.topics.<topic>.<setting>` | | A topic's settings per environment: `concurrency`, `batch-size`, `ordering`, `poll-interval`, `batch-deadline`, `retry.*`, `retain.<outcome>` ([where settings come from](concepts.md#where-settings-come-from)), and extensions' per-topic settings. |
+| `pgtasks.topics.<topic>.<setting>` | | A topic's settings per environment: `concurrency`, `batch-size`, `ordering`, `poll-interval`, `batch-deadline`, `keep-last-output`, `retry.*`, `retain.<outcome>` ([where settings come from](concepts.md#where-settings-come-from)), and extensions' per-topic settings. |
 | `pgtasks.extensions.<name>` | | An extension's engine-wide setting, such as `recurring.interval`. |
 | `pgtasks.mdc-headers` | none | MDC keys that follow the work; see [tracing and correlation](#tracing-and-correlation). |
 | `pgtasks.testing` | `false` | Adds a `TaskTester` bean, for tests. |

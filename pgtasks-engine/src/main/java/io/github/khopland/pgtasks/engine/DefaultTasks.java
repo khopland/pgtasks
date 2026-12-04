@@ -11,9 +11,11 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BinaryOperator;
 import java.util.function.Function;
 import java.util.function.IntConsumer;
 
@@ -113,19 +115,7 @@ final class DefaultTasks implements Tasks {
 
     @Override
     public <T> List<Pushed> push(TopicRef<T> topic, Insertion insertion, List<Creation<T>> creations) {
-        String handler = HandlerThread.topic();
-        AppTransaction transaction = transactions.current().orElseThrow(() -> new IllegalStateException(handler != null
-            ? "tasks.push(...) to " + topic + " from a handler of " + handler + ": there is no transaction to join. Stage the push with "
-                + "task.push(...) on the task, so it commits with the task's completion and only if the task succeeds, "
-                + "or use tasks.independently() for a push of its own."
-            : "tasks.push(...) joins the current transaction, but there is none. Run it inside a transaction, "
-                + "use tasks.on(connection) to push on an explicit connection, or tasks.independently() to commit on its own."
-        ));
-        if (handler != null && warnedHandlers.add(handler + " -> " + topic.name())) {
-            LOGGER.warn("A handler of {} pushed to {} in a transaction of its own, which commits before the task completes: if the task "
-                + "fails or its completion is lost, the retry pushes again. Stage downstream work with task.push(...) unless that is what "
-                + "you want. (Logged once.)", handler, topic);
-        }
+        AppTransaction transaction = requireTransaction(topic, "push");
         if (store.joinsApplicationTransactions()) {
             Connection connection = transaction.connection().orElseThrow(() -> new IllegalStateException(
                 "The current transaction has no JDBC connection, so a push to " + store + " can't join it."));
@@ -160,6 +150,73 @@ final class DefaultTasks implements Tasks {
     }
 
     @Override
+    public <T> List<Pushed> coalesce(TopicRef<T> topic, List<Creation<T>> creations) {
+        return coalesceOrMergeInCurrentTransaction(topic, creations, null);
+    }
+
+    @Override
+    public <T> List<Pushed> merge(TopicRef<T> topic, List<Creation<T>> creations, BinaryOperator<T> merger) {
+        Objects.requireNonNull(merger, "merger");
+        return coalesceOrMergeInCurrentTransaction(topic, creations, merger);
+    }
+
+    private <T> List<Pushed> coalesceOrMergeInCurrentTransaction(TopicRef<T> topic, List<Creation<T>> creations, @Nullable BinaryOperator<T> merger) {
+        AppTransaction transaction = requireTransaction(topic, merger == null ? "coalesce" : "merge");
+        if (store.joinsApplicationTransactions()) {
+            Connection connection = transaction.connection().orElseThrow(() -> new IllegalStateException(
+                "The current transaction has no JDBC connection, so a push to " + store + " can't join it."));
+            Set<Integer> ready = new LinkedHashSet<>();
+            List<Pushed> results = writeCoalesced(join(connection), topic, creations, merger, ready);
+            transaction.afterCommit(() -> {
+                observed(topic, Insertion.SUPERSEDE, creations, results);
+                committed(ready);
+            });
+            return results;
+        }
+        // The store can't join the transaction: check now, store once it has committed.
+        List<Creation<T>> held = List.copyOf(creations);
+        PayloadCodec<T> codec = codec(topic);
+        held.forEach(creation -> encode(topic, codec, creation));
+        try {
+            EngineCore.transact(store, storeTransaction -> topics.id(storeTransaction, topic.name()));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new TaskStorageException("Could not look up topic " + topic, e);
+        }
+        transaction.afterCommit(() -> {
+            try {
+                if (merger == null) {
+                    independently().coalesce(topic, held);
+                } else {
+                    independently().merge(topic, held, merger);
+                }
+            } catch (RuntimeException e) {
+                LOGGER.error("Could not store coalesced pushes to {} after the transaction committed", topic, e);
+                throw e;
+            }
+        });
+        return held.stream().map(creation -> new Pushed(creation.identifier(), Pushed.Status.PENDING, null)).toList();
+    }
+
+    private AppTransaction requireTransaction(TopicRef<?> topic, String method) {
+        String handler = HandlerThread.topic();
+        AppTransaction transaction = transactions.current().orElseThrow(() -> new IllegalStateException(handler != null
+            ? "tasks." + method + "(...) to " + topic + " from a handler of " + handler + ": there is no transaction to join. Stage the push with "
+                + "task.push(...) on the task, so it commits with the task's completion and only if the task succeeds, "
+                + "or use tasks.independently() for a push of its own."
+            : "tasks." + method + "(...) joins the current transaction, but there is none. Run it inside a transaction, "
+                + "use tasks.on(connection) to push on an explicit connection, or tasks.independently() to commit on its own."
+        ));
+        if (handler != null && warnedHandlers.add(handler + " -> " + topic.name())) {
+            LOGGER.warn("A handler of {} pushed to {} in a transaction of its own, which commits before the task completes: if the task "
+                + "fails or its completion is lost, the retry pushes again. Stage downstream work with task.push(...) unless that is what "
+                + "you want. (Logged once.)", handler, topic);
+        }
+        return transaction;
+    }
+
+    @Override
     public TaskWriter on(Connection connection) {
         Objects.requireNonNull(connection, "connection");
         if (!store.joinsApplicationTransactions()) {
@@ -173,6 +230,21 @@ final class DefaultTasks implements Tasks {
                 // The engine doesn't see this commit, so the push notifies inside the caller's transaction.
                 List<Pushed> results = write(join(connection), topic, insertion, creations, null, parent -> TaskObserver.Scope.NONE, null);
                 observed(topic, insertion, creations, results);
+                return results;
+            }
+
+            @Override
+            public <T> List<Pushed> coalesce(TopicRef<T> topic, List<Creation<T>> creations) {
+                List<Pushed> results = writeCoalesced(join(connection), topic, creations, null, null);
+                observed(topic, Insertion.SUPERSEDE, creations, results);
+                return results;
+            }
+
+            @Override
+            public <T> List<Pushed> merge(TopicRef<T> topic, List<Creation<T>> creations, BinaryOperator<T> merger) {
+                Objects.requireNonNull(merger, "merger");
+                List<Pushed> results = writeCoalesced(join(connection), topic, creations, merger, null);
+                observed(topic, Insertion.SUPERSEDE, creations, results);
                 return results;
             }
         };
@@ -190,6 +262,21 @@ final class DefaultTasks implements Tasks {
                 // The engine doesn't see this commit, so the push wakes the workers at commit.
                 List<Pushed> results = write(transaction, topic, insertion, creations, null, parent -> TaskObserver.Scope.NONE, null);
                 observed(topic, insertion, creations, results);
+                return results;
+            }
+
+            @Override
+            public <T> List<Pushed> coalesce(TopicRef<T> topic, List<Creation<T>> creations) {
+                List<Pushed> results = writeCoalesced(transaction, topic, creations, null, null);
+                observed(topic, Insertion.SUPERSEDE, creations, results);
+                return results;
+            }
+
+            @Override
+            public <T> List<Pushed> merge(TopicRef<T> topic, List<Creation<T>> creations, BinaryOperator<T> merger) {
+                Objects.requireNonNull(merger, "merger");
+                List<Pushed> results = writeCoalesced(transaction, topic, creations, merger, null);
+                observed(topic, Insertion.SUPERSEDE, creations, results);
                 return results;
             }
         };
@@ -215,6 +302,37 @@ final class DefaultTasks implements Tasks {
                     throw new IllegalStateException(e);
                 }
                 observed(topic, insertion, creations, pushed);
+                committed(ready);
+                return pushed;
+            }
+
+            @Override
+            public <T> List<Pushed> coalesce(TopicRef<T> topic, List<Creation<T>> creations) {
+                return runCoalesced(topic, creations, null);
+            }
+
+            @Override
+            public <T> List<Pushed> merge(TopicRef<T> topic, List<Creation<T>> creations, BinaryOperator<T> merger) {
+                Objects.requireNonNull(merger, "merger");
+                return runCoalesced(topic, creations, merger);
+            }
+
+            private <T> List<Pushed> runCoalesced(TopicRef<T> topic, List<Creation<T>> creations, @Nullable BinaryOperator<T> merger) {
+                List<Pushed> pushed;
+                Set<Integer> ready = new LinkedHashSet<>();
+                try {
+                    pushed = EngineCore.transact(store, transaction -> {
+                        ready.clear();
+                        return writeCoalesced(transaction, topic, creations, merger, ready);
+                    });
+                } catch (SQLException e) {
+                    throw new TaskStorageException("Could not push to " + topic, e);
+                } catch (RuntimeException e) {
+                    throw e;
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+                observed(topic, Insertion.SUPERSEDE, creations, pushed);
                 committed(ready);
                 return pushed;
             }
@@ -292,6 +410,149 @@ final class DefaultTasks implements Tasks {
                 ready.add(topicId);
             }
             return results;
+        } catch (SQLException e) {
+            failed(topic.name(), topicId, e);
+            throw e;
+        } finally {
+            observations.reversed().forEach(TaskObserver.PushObservation::close);
+        }
+    }
+
+    private <T> List<Pushed> writeCoalesced(StoreTransaction transaction, TopicRef<T> topic, List<Creation<T>> creations,
+                                            @Nullable BinaryOperator<T> merger, @Nullable Set<Integer> ready) {
+        try {
+            return storeCoalesced(transaction, topic, creations, merger, ready);
+        } catch (SQLException e) {
+            throw new TaskStorageException("Could not push to " + topic, e);
+        }
+    }
+
+    private <T> List<Pushed> storeCoalesced(StoreTransaction transaction, TopicRef<T> topic, List<Creation<T>> creations,
+                                            @Nullable BinaryOperator<T> merger, @Nullable Set<Integer> ready) throws SQLException {
+        if (creations.isEmpty()) {
+            return List.of();
+        }
+        PayloadCodec<T> codec = codec(topic);
+        hooks(transaction, topic, Insertion.SUPERSEDE, creations);
+        int topicId = topics.id(transaction, topic.name());
+        List<TaskObserver.PushObservation> observations = new ArrayList<>();
+        try {
+            List<Map<String, String>> observed = observe(topic, creations.size(), null, parent -> TaskObserver.Scope.NONE, observations);
+            Map<String, List<Integer>> byIdentifier = new LinkedHashMap<>();
+            for (int index = 0; index < creations.size(); index++) {
+                byIdentifier.computeIfAbsent(creations.get(index).identifier(), ignored -> new ArrayList<>()).add(index);
+            }
+            store.lockIdentifiers(transaction, topicId, byIdentifier.keySet());
+            record PlannedUpdate(long taskId, TaskStore.NewTask task, List<Integer> indexes) {
+            }
+            record PlannedInsert(TaskStore.NewTask task, List<Integer> indexes) {
+            }
+            List<PlannedUpdate> updates = new ArrayList<>();
+            List<PlannedInsert> inserts = new ArrayList<>();
+            // Compute every merged payload before writing anything, so a merger failure leaves no partial writes.
+            for (Map.Entry<String, List<Integer>> entry : byIdentifier.entrySet()) {
+                String identifier = entry.getKey();
+                List<Integer> indexes = entry.getValue();
+                Optional<TaskStore.WaitingTask> existing = store.lockWaiting(transaction, topicId, identifier);
+                @Nullable T payload = null;
+                @Nullable String reference = null;
+                Map<String, String> headers = new LinkedHashMap<>();
+                boolean hasPayload = false;
+                if (existing.isPresent() && merger != null) {
+                    TaskStore.WaitingTask waiting = existing.get();
+                    payload = waiting.payload() == null ? null : codec.decode(waiting.payload());
+                    reference = waiting.reference();
+                    headers.putAll(waiting.headers());
+                    hasPayload = true;
+                }
+                for (int index : indexes) {
+                    Creation<T> creation = creations.get(index);
+                    if (merger == null) {
+                        payload = creation.payload();
+                        reference = creation.reference();
+                        headers = new LinkedHashMap<>(observed.get(index));
+                        headers.putAll(creation.headers());
+                    } else {
+                        T incomingPayload = creation.payload();
+                        if (!hasPayload) {
+                            payload = incomingPayload;
+                            hasPayload = true;
+                        } else if (payload == null) {
+                            payload = incomingPayload;
+                        } else if (incomingPayload != null) {
+                            payload = merger.apply(payload, incomingPayload);
+                        }
+                        if (creation.reference() != null) {
+                            reference = creation.reference();
+                        }
+                        headers.putAll(observed.get(index));
+                        headers.putAll(creation.headers());
+                    }
+                }
+                Creation<T> last = creations.get(indexes.getLast());
+                TaskStore.NewTask newTask = new TaskStore.NewTask(
+                    identifier,
+                    encodePayload(topic, codec, payload),
+                    codec.type(),
+                    reference,
+                    last.delay(),
+                    last.suspended(),
+                    last.priority(),
+                    last.dedupKey(),
+                    null,
+                    null,
+                    headers,
+                    last.runAt()
+                );
+                if (existing.isPresent()) {
+                    updates.add(new PlannedUpdate(existing.get().id(), newTask, indexes));
+                } else {
+                    inserts.add(new PlannedInsert(newTask, indexes));
+                }
+            }
+            TaskStore.WakeUp wakeUp = ready == null ? TaskStore.WakeUp.AT_COMMIT : TaskStore.WakeUp.BY_CALLER;
+            @Nullable Pushed[] results = new @Nullable Pushed[creations.size()];
+            boolean anyReady = false;
+            for (PlannedUpdate update : updates) {
+                if (store.updateWaiting(transaction, topicId, update.taskId(), update.task(), wakeUp)) {
+                    Pushed coalesced = new Pushed(update.task().identifier(), Pushed.Status.COALESCED, update.taskId());
+                    for (int index : update.indexes()) {
+                        results[index] = coalesced;
+                    }
+                    if (!update.task().suspended() && due(update.task())) {
+                        anyReady = true;
+                    }
+                } else {
+                    inserts.add(new PlannedInsert(update.task(), update.indexes()));
+                }
+            }
+            if (!inserts.isEmpty()) {
+                List<TaskStore.NewTask> toInsert = inserts.stream().map(PlannedInsert::task).toList();
+                List<Pushed> inserted = store.push(transaction, topicId, Insertion.APPEND, toInsert, wakeUp);
+                for (int i = 0; i < inserts.size(); i++) {
+                    PlannedInsert insert = inserts.get(i);
+                    Pushed first = inserted.get(i);
+                    if (first.status() == Pushed.Status.QUEUED && !insert.task().suspended() && due(insert.task())) {
+                        anyReady = true;
+                    }
+                    List<Integer> indexes = insert.indexes();
+                    results[indexes.getFirst()] = first;
+                    Pushed rest = first.status() == Pushed.Status.QUEUED
+                        ? new Pushed(first.identifier(), Pushed.Status.COALESCED, first.id())
+                        : first;
+                    for (int j = 1; j < indexes.size(); j++) {
+                        results[indexes.get(j)] = rest;
+                    }
+                }
+            }
+            if (ready != null && anyReady) {
+                ready.add(topicId);
+            }
+            List<Pushed> completed = new ArrayList<>(results.length);
+            for (Pushed each : results) {
+                completed.add(Objects.requireNonNull(each));
+            }
+            return List.copyOf(completed);
         } catch (SQLException e) {
             failed(topic.name(), topicId, e);
             throw e;
@@ -414,7 +675,10 @@ final class DefaultTasks implements Tasks {
      * fails the whole write there, so it fails here for every store alike.
      */
     static <T> @Nullable String encode(TopicRef<T> topic, PayloadCodec<T> codec, Creation<T> creation) {
-        T payload = creation.payload();
+        return encodePayload(topic, codec, creation.payload());
+    }
+
+    private static <T> @Nullable String encodePayload(TopicRef<T> topic, PayloadCodec<T> codec, @Nullable T payload) {
         if (payload == null) {
             return null;
         }

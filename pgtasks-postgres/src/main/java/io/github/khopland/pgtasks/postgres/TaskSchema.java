@@ -93,6 +93,7 @@ public final class TaskSchema {
         "V002__cancelled_outcome.sql",
         "V003__extension_data.sql",
         "V004__topic_pause.sql",
+        "V005__identifier_state.sql",
         "R__create_topic.sql",
         "R__notify_ready.sql",
         "R__notify_topic.sql",
@@ -100,7 +101,7 @@ public final class TaskSchema {
     );
 
     /** The schema version this library is built for. */
-    public static final int VERSION = 4;
+    public static final int VERSION = 5;
 
     /**
      * The oldest Postgres major version the store runs on. Its statements are written against the

@@ -39,6 +39,10 @@
         <sqlFile path="V004__topic_pause.sql" relativeToChangelogFile="true" splitStatements="false"/>
     </changeSet>
 
+    <changeSet id="${pgtasks_schema}-V005" author="pgtasks">
+        <sqlFile path="V005__identifier_state.sql" relativeToChangelogFile="true" splitStatements="false"/>
+    </changeSet>
+
     <changeSet id="${pgtasks_schema}-R__create_topic" author="pgtasks" runOnChange="true">
         <sqlFile path="R__create_topic.sql" relativeToChangelogFile="true" splitStatements="false"/>
     </changeSet>
