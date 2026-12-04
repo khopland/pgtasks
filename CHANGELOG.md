@@ -6,6 +6,8 @@ break the API; the schema only ever moves forward, with migrations the store app
 
 ## [Unreleased]
 
+## [0.2.0]
+
 ### Added
 
 - Operator authorization and audit hooks in `pgtasks-spring-boot-starter`: `management.endpoint.tasks.write-roles`
