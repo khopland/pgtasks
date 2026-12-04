@@ -210,6 +210,39 @@ unless `management.endpoint.tasks.show-values` allows it: `never` (default), `wh
 can still tell failures apart and revive them by type. Everything here is also library API, on
 `engine.admin()`.
 
+### Operator authorization and audit
+
+To let support staff inspect queues without changing tasks, restrict mutating actions (`revive`,
+`discard`, `release`, `run-now`, `cancel`, `pause`, `resume`, `purge`, `delete` and extension
+actions) to specific roles:
+
+```yaml
+management:
+  endpoint:
+    tasks:
+      show-values: when-authorized
+      roles: OPS_VALUES
+      write-roles: OPS_WRITE
+```
+
+When `write-roles` is set, read-only users still get `200` on `GET` requests (with `"canMutate":
+false` in the overview), while `POST` and `DELETE` require an authenticated principal in at least
+one listed role and otherwise return `403`. When `write-roles` is empty (the default), mutating
+actions stay controlled by Spring Security and Actuator rules as before.
+
+For finer policies — such as per-topic access, restricting reads, or integrating with an external
+authorization service — register a `TaskOperationAuthorizer` bean. It receives a
+`TaskOperationRequest` (`TaskOperation`, optional topic, action and extension view) and Actuator's
+`SecurityContext`; `TaskOperationAuthorizer.defaults(properties)` exposes the default policy if you
+want to wrap it.
+
+Every mutating action (allowed or denied) and every denied read logs a structured SLF4J `INFO` line
+with the actor, operation, action, target and outcome — never raw payloads or sensitive header
+values — and notifies every `TaskAuditListener` bean with a `TaskAuditEvent`. Exceptions thrown by a
+listener are caught and logged so a broken audit sink never fails an already-committed operator
+action. Both authorization and audit apply identically to `/actuator/tasks` and the dashboard's own
+API (`pgtasks.dashboard.api=dashboard`).
+
 The `tasks` health indicator is UP while the engine runs and its heartbeat is on time. It is
 DOWN if the heartbeat is late or the database can't be reached, and OUT_OF_SERVICE before start
 and after stop. Its details show leadership, notifications, claims stuck past their deadline,
@@ -681,6 +714,7 @@ them from the starter's metadata.
 | `management.endpoint.tasks.cache.time-to-live` | `0ms` | How long endpoint responses may be cached. |
 | `management.endpoint.tasks.roles` | | With `when-authorized`, the roles that see them; any authenticated user if empty. |
 | `management.endpoint.tasks.show-values` | `never` | Who sees payloads, outputs and error messages: `never`, `when-authorized` or `always`. |
+| `management.endpoint.tasks.write-roles` | | Roles allowed to run mutating operator actions (`revive`, `discard`, `release`, `run-now`, `cancel`, `pause`, `resume`, `purge`, `delete` and extension actions); any caller the endpoint's security lets through if empty. |
 
 A topic or setting under `pgtasks.topics` or `pgtasks.extensions` that no code defines fails
 startup.

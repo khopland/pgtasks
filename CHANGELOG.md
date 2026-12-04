@@ -18,6 +18,14 @@ break the API; the schema only ever moves forward, with migrations the store app
   across nodes through `onDataChange` and `wake`. The `rate-limit` `OperatorView` exposes
   configured limits, modes, active overrides, current shared usage, per-topic status summaries and
   the `clear-override` action in the endpoint and dashboard.
+- Operator authorization and audit hooks in `pgtasks-spring-boot-starter`: `management.endpoint.tasks.write-roles`
+  restricts mutating operator actions (`revive`, `discard`, `release`, `run-now`, `cancel`, `pause`,
+  `resume`, `purge`, `delete` and extension actions) separately from read-only inspection, and a
+  custom `TaskOperationAuthorizer` bean (`TaskOperation`, `TaskOperationRequest`) can control any
+  operation (including per-topic reads, writes and value visibility). Every mutating action (allowed
+  or denied) and every denied read logs a structured `INFO` line without payloads or sensitive
+  headers and notifies registered `TaskAuditListener` beans with a `TaskAuditEvent`, uniformly
+  across both `/actuator/tasks` and `/pgtasks/api`.
 - Cancelling tasks: `admin().cancel(...)` by id or `TaskQuery`, the endpoint's `cancel` action and
   the dashboard take unfinished tasks out of the queue, so they never run. Ready, delayed,
   retrying, suspended and dead-lettered tasks finish with the new outcome `cancelled`
