@@ -60,8 +60,9 @@ come, the past included, makes the task ready at once. Delay, run time and suspe
 other: each of the three builders replaces the others. Downstream work pushed from a handler
 (`work.push`) takes the same creation.
 
-`push` returns one `Pushed` per creation: `QUEUED`, `REDUNDANT` (a later creation in the same
-push has the same identifier), `DUPLICATE` (an unfinished task has the dedup key), or `PENDING`
+`push` returns one `Pushed` per creation: `QUEUED`, `COALESCED` (an existing waiting task for the
+same identifier was updated in place by `coalesce` or `merge`), `REDUNDANT` (a later creation in the
+same push has the same identifier), `DUPLICATE` (an unfinished task has the dedup key), or `PENDING`
 (the in-memory store applies it once the transaction commits).
 
 ### Insertion
@@ -98,6 +99,49 @@ pushes `b` and then `a`, each waits for the other, and Postgres aborts one with 
 downstream work in topic-name order to make it rare. An application transaction gets the
 exception: push several identifiers in one call, or in the same order in every producer, and
 retry the transaction on a deadlock.
+
+### Coalescing and merging in place
+
+`SUPERSEDE` leaves a `redundant` row in `pgtasks.task` for every replaced update. For high-churn
+entity reconciliation — where an entity may change many times while one task is waiting — use
+`tasks.coalesce(...)` or `tasks.merge(...)`:
+
+```java
+tasks.coalesce(SYNC, entityId, latestState);
+
+tasks.merge(COUNTERS, Creation.of(entityId, delta), CounterDelta::combine);
+```
+
+- Both lock the identifier (in the same sorted order as `SUPERSEDE` / `REPLACE`), then lock the
+  latest waiting (`ready`, `scheduled`, or `retrying`) row for `(topic, identifier)` and update it
+  in place, returning `Pushed.Status.COALESCED` with that task's id and creating zero `redundant`
+  rows.
+- `active`, `suspended`, and `dead_letter` rows are never modified. If a worker is already claiming
+  or running a task for the identifier, a fresh waiting follow-up row is inserted instead; paired
+  with `Ordering.SINGULAR_BY_IDENTIFIER`, it runs right after the active task finishes.
+- Updating a `retrying` or `scheduled` task to `ready` resets its error backoff (`failures` and
+  `first_failed_at`) while keeping its `attempt` monotonic for fencing, and wakes workers.
+- `merge` decodes the waiting task's payload with the topic's codec inside the caller's transaction,
+  applies the `BinaryOperator`, and re-encodes. If the merger throws, nothing is written and the
+  transaction rolls back. Repeated identifiers in a single batch call are folded in input order.
+
+### Carrying over the last output
+
+A topic that reconciles state incrementally can opt in to `keepLastOutput(true)` (or
+`pgtasks.topics.<topic>.keep-last-output: true`):
+
+```java
+tasks.topic(SYNC, batch -> batch.decide(task -> {
+    Optional<String> last = task.findPreviousOutput();
+    String next = reconcile(task.payload(), last.orElse(null));
+    return Decision.success(next);
+}), options -> options.ordering(Ordering.SINGULAR_BY_IDENTIFIER).keepLastOutput(true));
+```
+
+Each `Decision.success(output)` with a non-null output upserts `(topic_id, identifier, last_output)`
+in `pgtasks.identifier_state` in the same completion transaction, so the next task for that
+identifier receives it on `task.findPreviousOutput()` even after finished history is purged. Topics
+with `keepLastOutput` off (the default) pay no extra write or join.
 
 ### Ordering
 
@@ -227,7 +271,7 @@ Each layer overrides the one before it:
 4. The topic's own options.
 5. Overrides: `pgtasks.topics.<topic>.<setting>` in Spring, or `builder.overrides(map)`. The keys
    are `concurrency`, `batch-size`, `ordering`, `poll-interval`, `batch-deadline`,
-   `retry.max-attempts`, `retry.give-up-after`, `retry.first-backoff`,
+   `keep-last-output`, `retry.max-attempts`, `retry.give-up-after`, `retry.first-backoff`,
    `retry.max-backoff` and `retain.<outcome>`. Each `retry.*` key changes one part of the
    topic's policy. Keys that contradict each other fail the build: `retry.max-attempts` with
    `retry.give-up-after`, or a first backoff above the max backoff.

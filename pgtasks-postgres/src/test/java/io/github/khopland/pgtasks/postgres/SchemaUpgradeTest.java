@@ -8,12 +8,16 @@ import java.util.Optional;
 import java.util.stream.Stream;
 
 import io.github.khopland.pgtasks.Insertion;
+import io.github.khopland.pgtasks.Ordering;
+import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.Pushed;
 import io.github.khopland.pgtasks.admin.TaskQuery;
 import io.github.khopland.pgtasks.admin.TaskView;
 import io.github.khopland.pgtasks.spi.ExtensionEntry;
+import io.github.khopland.pgtasks.spi.TaskStore;
 import io.github.khopland.pgtasks.spi.TaskStore.ClaimedTask;
 import io.github.khopland.pgtasks.spi.TaskStore.NewTask;
+import io.github.khopland.pgtasks.spi.TaskStore.Resolution;
 import io.github.khopland.pgtasks.test.PostgresDatabase;
 import io.github.khopland.pgtasks.test.PostgresExtension;
 import io.github.khopland.pgtasks.test.tck.StoreFixture;
@@ -131,6 +135,23 @@ class SchemaUpgradeTest {
         fixture.inTransaction(transaction -> fixture.store().pauseTopic(transaction, topic));
         assertThat(fixture.claim(topic, fixture.node("after-pause"))).isEmpty();
         fixture.inTransaction(transaction -> fixture.store().resumeTopic(transaction, topic));
+
+        // Identifier state carries over the latest succeeded output across tasks, in a table newer than some releases.
+        fixture.push(topic, "carried");
+        int afterUpgrade = fixture.node("after-upgrade");
+        ClaimedTask firstCarried = fixture.inTransaction(transaction -> fixture.store()
+            .claim(transaction, new TaskStore.ClaimRequest(topic, afterUpgrade, Ordering.FIFO, 10, true)).tasks()).getFirst();
+        assertThat(firstCarried.previousOutput()).isNull();
+        fixture.inTransaction(transaction -> {
+            fixture.store().complete(transaction, topic, afterUpgrade,
+                List.of(StoreFixture.completion(firstCarried, new Resolution.Finished(Outcome.SUCCEEDED, "v1"))), true);
+            return null;
+        });
+        fixture.push(topic, "carried");
+        ClaimedTask secondCarried = fixture.inTransaction(transaction -> fixture.store()
+            .claim(transaction, new TaskStore.ClaimRequest(topic, afterUpgrade, Ordering.FIFO, 10, true)).tasks()).getFirst();
+        assertThat(secondCarried.previousOutput()).isEqualTo("v1");
+        fixture.complete(topic, afterUpgrade, secondCarried, StoreFixture.succeeded());
     }
 
     /** Before the first release: the rows the current code writes, dumped from a scratch schema. */

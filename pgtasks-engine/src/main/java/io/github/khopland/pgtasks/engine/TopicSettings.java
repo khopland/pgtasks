@@ -22,9 +22,11 @@ import io.github.khopland.pgtasks.Outcome;
  * @param batchDeadline a batch whose handler runs longer is cancelled: what its deciders decided
  *                      by then stands, the tasks still being decided fail, and those not started
  *                      go back without an attempt
- * @param pollInterval  fallback poll when no notification arrives
- * @param retention     how long finished tasks are kept per outcome, counted from completion, from
- *                      zero to a thousand years; an outcome that isn't listed is kept forever
+ * @param pollInterval   fallback poll when no notification arrives
+ * @param retention      how long finished tasks are kept per outcome, counted from completion, from
+ *                       zero to a thousand years; an outcome that isn't listed is kept forever
+ * @param keepLastOutput whether to keep each identifier's latest non-null success output and pass
+ *                       it to the next claimed task
  */
 record TopicSettings(
     int batchSize,
@@ -33,7 +35,8 @@ record TopicSettings(
     Retry retry,
     Duration batchDeadline,
     Duration pollInterval,
-    Map<Outcome, Period> retention
+    Map<Outcome, Period> retention,
+    boolean keepLastOutput
 ) {
 
     /**
@@ -94,35 +97,39 @@ record TopicSettings(
 
     /** 100 tasks per batch, 2 batches per node, FIFO, standard retry, 30 min deadline, 30 s poll. */
     public static TopicSettings defaults() {
-        return new TopicSettings(100, 2, Ordering.FIFO, Retry.standard(), Duration.ofMinutes(30), Duration.ofSeconds(30), DEFAULT_RETENTION);
+        return new TopicSettings(100, 2, Ordering.FIFO, Retry.standard(), Duration.ofMinutes(30), Duration.ofSeconds(30), DEFAULT_RETENTION, false);
     }
 
     public TopicSettings withBatchSize(int batchSize) {
-        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention);
+        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput);
     }
 
     public TopicSettings withConcurrency(int concurrency) {
-        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention);
+        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput);
     }
 
     public TopicSettings withOrdering(Ordering ordering) {
-        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention);
+        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput);
     }
 
     public TopicSettings withRetry(Retry retry) {
-        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention);
+        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput);
     }
 
     public TopicSettings withBatchDeadline(Duration batchDeadline) {
-        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention);
+        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput);
     }
 
     public TopicSettings withPollInterval(Duration pollInterval) {
-        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention);
+        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput);
     }
 
     public TopicSettings withRetention(Map<Outcome, Period> retention) {
-        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention);
+        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput);
+    }
+
+    public TopicSettings withKeepLastOutput(boolean keepLastOutput) {
+        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput);
     }
 
 }

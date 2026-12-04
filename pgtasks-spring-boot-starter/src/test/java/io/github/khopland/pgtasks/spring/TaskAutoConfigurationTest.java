@@ -498,6 +498,29 @@ class TaskAutoConfigurationTest {
         });
     }
 
+    @Test
+    void keep_last_output_property_and_lazy_tasks_coalesce_and_merge_work() {
+        List<String> seen = new CopyOnWriteArrayList<>();
+        memory().withPropertyValues("pgtasks.topics.notify.keep-last-output=true")
+            .withBean(PlatformTransactionManager.class, NoResources::new)
+            .withBean(TaskConfigurer.class, () -> tasks -> tasks.topic(NOTIFY, batch -> batch.decide(task -> {
+                seen.add(task.payload() + "|prev=" + task.findPreviousOutput().orElse("none"));
+                return io.github.khopland.pgtasks.Decision.success(task.payload());
+            })))
+            .run(context -> {
+                TaskEngine engine = context.getBean(TaskEngine.class);
+                assertThat(setting(engine, "notify", "keep-last-output"))
+                    .isEqualTo(new EffectiveSettings.Setting("true", EffectiveSettings.Source.OVERRIDE));
+                Tasks tasks = context.getBean(Tasks.class);
+                TransactionTemplate transaction = new TransactionTemplate(context.getBean(PlatformTransactionManager.class));
+                transaction.executeWithoutResult(status -> tasks.coalesce(NOTIFY, "anna", "v1"));
+                EngineFixture.await("first task ran", Duration.ofSeconds(5), () -> seen.size() == 1);
+                transaction.executeWithoutResult(status -> tasks.merge(NOTIFY, "anna", "v2", (a, b) -> a + "+" + b));
+                EngineFixture.await("second task ran", Duration.ofSeconds(5), () -> seen.size() == 2);
+                assertThat(seen).containsExactly("v1|prev=none", "v2|prev=v1");
+            });
+    }
+
     private static EffectiveSettings.Setting setting(TaskEngine engine, String topic, String key) {
         return engine.effectiveSettings().stream().filter(each -> each.topic().equals(topic)).findFirst().orElseThrow().settings().get(key);
     }

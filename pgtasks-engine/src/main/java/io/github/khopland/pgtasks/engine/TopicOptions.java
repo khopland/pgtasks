@@ -43,4 +43,13 @@ public interface TopicOptions {
 
     /** Keeps finished tasks with this outcome for good. */
     TopicOptions retainForever(Outcome outcome);
+
+    /**
+     * Whether to keep each identifier's latest non-null success output across tasks and pass it to
+     * the next claimed task as {@link io.github.khopland.pgtasks.Task#findPreviousOutput()};
+     * {@code false} by default.
+     */
+    default TopicOptions keepLastOutput(boolean keep) {
+        throw new UnsupportedOperationException("keepLastOutput is not supported by " + getClass().getName());
+    }
 }

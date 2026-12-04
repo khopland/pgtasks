@@ -40,6 +40,21 @@ break the API; the schema only ever moves forward, with migrations the store app
   or denied) and every denied read logs a structured `INFO` line without payloads or sensitive
   headers and notifies registered `TaskAuditListener` beans with a `TaskAuditEvent`, uniformly
   across both `/actuator/tasks` and `/pgtasks/api`.
+- In-place coalescing and transactional payload merge: `TaskWriter.coalesce(...)` replaces the
+  latest waiting (`ready`, `scheduled`, or `retrying`) task for an identifier in place (reporting
+  `Pushed.Status.COALESCED` with that task's id) without creating `redundant` history rows, or
+  queues a new task if none is waiting (leaving `active`, `suspended`, and `dead_letter` tasks
+  untouched). `TaskWriter.merge(..., BinaryOperator)` locks the identifier inside the transaction,
+  decodes the latest waiting payload, applies the merger, and updates the waiting task in place
+  (rolling back cleanly if the merger throws). Updating a `scheduled` or `retrying` task to `ready`
+  resets error backoff (`failures` and `first_failed_at`) while keeping its `attempt` monotonic for
+  fencing, and wakes workers.
+- Opt-in `previousOutput` carry-over: `TopicOptions.keepLastOutput(true)` (override
+  `pgtasks.topics.<name>.keep-last-output`) records each identifier's latest non-null
+  `Decision.success(output)` in `pgtasks.identifier_state` in the completion transaction and
+  delivers it on the next claimed task via `Task.findPreviousOutput()` / `Work.findPreviousOutput()`,
+  even after finished task history is purged. Topics with `keepLastOutput` disabled (the default)
+  do no extra work or joins.
 - Cancelling tasks: `admin().cancel(...)` by id or `TaskQuery`, the endpoint's `cancel` action and
   the dashboard take unfinished tasks out of the queue, so they never run. Ready, delayed,
   retrying, suspended and dead-lettered tasks finish with the new outcome `cancelled`
@@ -140,9 +155,10 @@ break the API; the schema only ever moves forward, with migrations the store app
   it on start; with schema mode `validate`, apply it with your migration tool first. Nodes of 0.1.0
   keep running against it during a rolling deploy.
 - Schema version 3 (`V003__extension_data.sql`) adds the `extension_data` table, for the values
-  extensions keep, and version 4 (`V004__topic_pause.sql`) the `topic.paused_at` column. Applied like
-  version 2. Earlier nodes ignore both, so they go on claiming from a paused topic: pause topics
-  once every node runs this version.
+  extensions keep, version 4 (`V004__topic_pause.sql`) adds the `topic.paused_at` column, and
+  version 5 (`V005__identifier_state.sql`) adds `identifier_state` for `keepLastOutput`. Applied
+  like version 2 (`compatible_from = 1`). Earlier nodes ignore all three, so pause topics and enable
+  `keepLastOutput` once every node runs this version.
 - `ClusterRateLimit` keeps its counters in its extension data, one entry per topic, on every
   store, and nodes take turns on a topic's counter with writes at the version they read. The
   `pgtasks-rate-limit-postgres` module is gone, with its `SlidingWindowStore` capability and

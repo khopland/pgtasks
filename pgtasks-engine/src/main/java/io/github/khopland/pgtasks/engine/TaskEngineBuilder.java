@@ -155,10 +155,11 @@ public final class TaskEngineBuilder {
     /**
      * Per-environment overrides, as flat properties: {@code topics.<topic>.concurrency},
      * {@code topics.<topic>.batch-size}, {@code ordering}, {@code poll-interval},
-     * {@code batch-deadline}, {@code retry.max-attempts} (a number or {@code forever}),
-     * {@code retry.give-up-after} (such as 7d, or {@code never}), {@code retry.first-backoff},
-     * {@code retry.max-backoff}, {@code retain.<outcome>}; an extension's per-topic settings by
-     * their names, and its engine-wide ones as {@code extensions.<name>}. An unknown topic or key fails the build,
+     * {@code batch-deadline}, {@code keep-last-output}, {@code retry.max-attempts} (a number or
+     * {@code forever}), {@code retry.give-up-after} (such as 7d, or {@code never}),
+     * {@code retry.first-backoff}, {@code retry.max-backoff}, {@code retain.<outcome>}; an
+     * extension's per-topic settings by their names, and its engine-wide ones as
+     * {@code extensions.<name>}. An unknown topic or key fails the build,
      * and so do overrides that contradict each other: {@code retry.max-attempts} with
      * {@code retry.give-up-after}, or a first backoff above the max backoff. A first backoff alone
      * above the code's max backoff raises the max with it; a max backoff alone below the code's
@@ -376,6 +377,11 @@ public final class TaskEngineBuilder {
         @Override
         public TopicOptions retainForever(Outcome outcome) {
             return set("retain." + outcome.label(), "forever");
+        }
+
+        @Override
+        public TopicOptions keepLastOutput(boolean keep) {
+            return set("keep-last-output", keep);
         }
 
         private static int positive(String key, int value) {
@@ -714,6 +720,7 @@ public final class TaskEngineBuilder {
         values.put("retry", defaults.retry());
         values.put("batch-deadline", defaults.batchDeadline());
         values.put("poll-interval", defaults.pollInterval());
+        values.put("keep-last-output", defaults.keepLastOutput());
         for (Outcome outcome : Outcome.values()) {
             Period period = defaults.retention().get(outcome);
             values.put("retain." + outcome.label(), period == null ? "forever" : period);
@@ -754,7 +761,8 @@ public final class TaskEngineBuilder {
             setting(values, "retry", Retry.class),
             setting(values, "batch-deadline", Duration.class),
             setting(values, "poll-interval", Duration.class),
-            retention
+            retention,
+            setting(values, "keep-last-output", Boolean.class)
         );
         return new Topic<>(TopicRef.of(topic.name, topic.type), topic.handler, codec, settings, topic.spec.resources);
     }
@@ -904,6 +912,7 @@ public final class TaskEngineBuilder {
             }
             case "ordering" -> Ordering.valueOf(value.trim().toUpperCase(Locale.ROOT).replace('-', '_'));
             case "batch-deadline", "poll-interval" -> duration(value);
+            case "keep-last-output" -> parseBoolean(value);
             case "retry.max-attempts" -> value.trim().equalsIgnoreCase("forever") ? retry.forever() : retry.attempts(Integer.parseInt(value.trim()));
             case "retry.give-up-after" -> Set.of("never", "forever").contains(value.trim().toLowerCase(Locale.ROOT))
                 ? retry.forever() : retry.giveUpAfter(duration(value));
@@ -915,9 +924,20 @@ public final class TaskEngineBuilder {
                     yield value.trim().equalsIgnoreCase("forever") ? "forever" : TopicSettings.checkRetention(outcome, period(value));
                 }
                 throw new IllegalArgumentException("unknown setting; known: batch-size, concurrency, ordering, batch-deadline, "
-                    + "poll-interval, retry.max-attempts, retry.give-up-after, retry.first-backoff, retry.max-backoff, retain.<outcome>");
+                    + "poll-interval, keep-last-output, retry.max-attempts, retry.give-up-after, retry.first-backoff, retry.max-backoff, retain.<outcome>");
             }
         };
+    }
+
+    private static boolean parseBoolean(String value) {
+        String trimmed = value.trim().toLowerCase(Locale.ROOT);
+        if (trimmed.equals("true")) {
+            return true;
+        }
+        if (trimmed.equals("false")) {
+            return false;
+        }
+        throw new IllegalArgumentException("expected true or false, not '" + value + "'");
     }
 
     private static @Nullable Outcome outcome(String label) {

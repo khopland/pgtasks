@@ -2,6 +2,7 @@ package io.github.khopland.pgtasks.spring;
 
 import java.sql.Connection;
 import java.util.List;
+import java.util.function.BinaryOperator;
 import java.util.function.Supplier;
 
 import io.github.khopland.pgtasks.Creation;
@@ -28,6 +29,16 @@ final class LazyTasks implements Tasks {
     @Override
     public <T> List<Pushed> push(TopicRef<T> topic, Insertion insertion, List<Creation<T>> creations) {
         return tasks.get().push(topic, insertion, creations);
+    }
+
+    @Override
+    public <T> List<Pushed> coalesce(TopicRef<T> topic, List<Creation<T>> creations) {
+        return tasks.get().coalesce(topic, creations);
+    }
+
+    @Override
+    public <T> List<Pushed> merge(TopicRef<T> topic, List<Creation<T>> creations, BinaryOperator<T> merger) {
+        return tasks.get().merge(topic, creations, merger);
     }
 
     @Override

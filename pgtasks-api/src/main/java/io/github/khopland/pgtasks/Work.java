@@ -1,5 +1,6 @@
 package io.github.khopland.pgtasks;
 
+import java.util.Optional;
 
 import org.jspecify.annotations.Nullable;
 
@@ -36,6 +37,11 @@ public interface Work<T> {
     /** A key that stays the same across retries of the task, for external effects; see {@link Task#idempotencyKey()}. */
     default String idempotencyKey() {
         return task().idempotencyKey();
+    }
+
+    /** The latest non-null output from a previous succeeded task for this identifier, if kept; see {@link Task#findPreviousOutput()}. */
+    default Optional<String> findPreviousOutput() {
+        return task().findPreviousOutput();
     }
 
     /** Stages a downstream task, appended; see {@link #push(TopicRef, Insertion, Creation)}. */

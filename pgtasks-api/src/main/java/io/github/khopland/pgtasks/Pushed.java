@@ -9,7 +9,8 @@ import org.jspecify.annotations.Nullable;
  *
  * @param identifier the creation's identifier
  * @param status     what happened to it
- * @param id         the new task's id; absent for a {@link Status#DUPLICATE} or {@link Status#PENDING}
+ * @param id         the task's id (new, or updated in place for {@link Status#COALESCED}); absent
+ *                   for a {@link Status#DUPLICATE} or {@link Status#PENDING}
  */
 public record Pushed(String identifier, Status status, @Nullable Long id) {
 
@@ -17,6 +18,8 @@ public record Pushed(String identifier, Status status, @Nullable Long id) {
     public enum Status {
         /** Stored and queued. */
         QUEUED,
+        /** Updated an existing waiting task for the same identifier in place. */
+        COALESCED,
         /** Stored as redundant, because a later creation in the same push has the same identifier. */
         REDUNDANT,
         /** Not stored, because an unfinished task with the same dedup key already exists. */
@@ -30,7 +33,7 @@ public record Pushed(String identifier, Status status, @Nullable Long id) {
         PENDING
     }
 
-    /** The new task's id, if one was stored. */
+    /** The task's id, if one was stored or coalesced. */
     public OptionalLong findId() {
         return id == null ? OptionalLong.empty() : OptionalLong.of(id);
     }

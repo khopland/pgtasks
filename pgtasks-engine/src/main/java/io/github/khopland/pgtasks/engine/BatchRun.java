@@ -264,7 +264,8 @@ final class BatchRun<T> {
 
     private Task<T> task(ClaimedTask claim, @Nullable T payload) {
         return new Task<>(worker.topic().ref(), claim.id(), claim.identifier(), payload, claim.attempt(), claim.reference(),
-            claim.parentId(), claim.rootId(), claim.createdAt(), claim.claimedAt(), SafeObserver.storable(claim.headers()));
+            claim.parentId(), claim.rootId(), claim.createdAt(), claim.claimedAt(), SafeObserver.storable(claim.headers()),
+            claim.previousOutput());
     }
 
     /** The task's own observation, asked for once; see {@link TaskObserver.BatchObservation#task}. */
@@ -514,7 +515,7 @@ final class BatchRun<T> {
                 observations.clear();
                 targets.clear();
                 ready.clear();
-                core.store().complete(transaction, worker.topicId(), core.nodeId(), completions);
+                core.store().complete(transaction, worker.topicId(), core.nodeId(), completions, topic.settings().keepLastOutput());
                 targets.addAll(pushDownstream(transaction, decisions, observations, ready, encoded));
                 for (Map.Entry<BatchResource<?>, Object> resource : opened.entrySet()) {
                     beforeCommit(resource.getKey(), resource.getValue(), decisions, transaction.connection());
