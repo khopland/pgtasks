@@ -63,6 +63,7 @@ Import the BOM, then add modules without versions:
 | `pgtasks-rate-limit` | Per-topic claim limits built on the extension hooks: per node, or across nodes with a shared sliding window. |
 | `pgtasks-recurring` | Recurring tasks on cron schedules, built on the extension hooks: each run is pushed once across the cluster. |
 | `pgtasks-circuit-breaker` | A per-node circuit breaker built on the extension hooks: a topic whose recent tasks mostly fail stops claiming and probes with one task at a time. |
+| `pgtasks-rollup` | Daily outcome rollups and year-over-year comparisons built on the extension hooks and data: exact counts surviving retention purges with zero cross-node write contention. |
 | `pgtasks-micrometer` | Metrics and tracing through Micrometer Observation. |
 | `pgtasks-jackson` | JSON payloads with Jackson 3, for payload types without a codec of their own. |
 | `pgtasks-junit` | A JUnit Jupiter extension: an engine per test on the in-memory store, with a manual clock, and `@EveryStore` to run an extension's tests on every store. |
@@ -70,7 +71,7 @@ Import the BOM, then add modules without versions:
 | `pgtasks-api` | What application code sees: `TopicRef`, `Tasks`, handlers, `Decision`, operator views. |
 | `pgtasks-spi` | What stores and integrations implement. Applications never need it directly. |
 
-`pgtasks-recurring`, `pgtasks-circuit-breaker` and `pgtasks-test` in the BOM come with 0.2.0. Until
+`pgtasks-recurring`, `pgtasks-circuit-breaker`, `pgtasks-rollup` and `pgtasks-test` in the BOM come with 0.2.0. Until
 it is released, they are only in snapshots built from this repository (`mvn install`).
 
 ## Quick start with Spring Boot

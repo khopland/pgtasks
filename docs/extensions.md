@@ -540,3 +540,48 @@ endpoint and dashboard show this node's open breakers in the `breaker` view, mar
 `CircuitBreaker`, with the reason "breaker open", and `pgtasks.claims.held` counts how long. In code, `breaker.openTopics()`,
 `breaker.isOpen(topic)` and `breaker.close(topic)` do the same. `TaskTester.drain` jumps the clock
 to the next probe like it jumps past backoffs.
+
+### Daily outcome rollups
+
+`pgtasks-rollup` keeps exact daily outcome counts per topic and compares periods or years across
+retention purges, partition drops, and ephemeral topics, with no table or schema migration of its
+own. Register an `OutcomeRollup` extension, or with Spring, declare an `OutcomeRollup` bean:
+
+```java
+OutcomeRollup rollup = new OutcomeRollup();
+TaskEngine engine = TaskEngine.builder()
+    .dataSource(dataSource)
+    .extension(rollup)
+    .set(OutcomeRollup.ZONE, ZoneId.of("Europe/Oslo"))
+    .configure("orders", tasks -> tasks.eachTask(ORDERS, task -> handle(task)))
+    .build()
+    .start();
+
+List<DailyCounts> thisMonth = rollup.daily(LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31));
+List<PeriodComparison> yoy = rollup.compareYears(2025, 2026);
+```
+
+- **Zero cross-node contention, transactionally exact.** Each installed engine generates a short
+  shard id and tallies every batch's outcomes (`succeeded`, `filtered`, `deadLetters`,
+  `failedAttempts`, `delayed`, `suspended`) into `shard/<day>/<topic>/<shardId>` inside the batch's
+  completion transaction via `CompletionHook`. Two nodes never lock the same row, a rolled-back
+  completion leaves no phantom counts, and counts stay intact after `pgtasks.task` retention purges.
+- **Leader compaction.** The `rollup compaction` leader job scans closed days (strictly before
+  today in the configured time zone), folds all node shards for each `(day, topic)` into one
+  canonical `day/<day>/<topic>` entry, and removes the folded shards atomically with optimistic
+  version checks. Today's shards stay uncompacted until the day closes. Call `rollup.compactNow()`
+  to run compaction on demand (on the in-memory store, `TaskTester.advance(...)` runs the leader job
+  automatically).
+- **Fast queries and year-over-year comparisons.** `daily(from, to)`, `daily(topic, from, to)`,
+  `totals(from, to)`, `compareYears(yearA, yearB)`, and `comparePeriods(fromA, toA, fromB, toB)`
+  transparently aggregate both compacted `day/` rows and live `shard/` entries, returning exact
+  totals whether or not compaction has run yet.
+
+| Setting | Default | |
+|---|---|---|
+| `rollup.zone` | `UTC` | Time zone for calendar day boundaries (`pgtasks.extensions.rollup.zone: Europe/Oslo`). |
+| `rollup.compact-interval` | `15m` | How often the leader compacts closed days' shards (`pgtasks.extensions.rollup.compact-interval: 5m`). |
+
+Its `outcome-history` operator view shows each topic's today, last-30-days, current-year,
+previous-year, and year-over-year totals in the endpoint and dashboard, and summarizes today's
+outcomes next to each topic (such as `"1,240 succeeded today"`).

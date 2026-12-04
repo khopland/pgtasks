@@ -38,6 +38,15 @@ break the API; the schema only ever moves forward, with migrations the store app
   left) don't count. Settings `breaker.enabled`, `breaker.opens-at`, `breaker.window`,
   `breaker.min-tasks` and `breaker.probe-every`. The endpoint and dashboard show the open breakers
   (view `breaker`) and close one on an operator's word.
+- `pgtasks-rollup`: daily outcome rollups and year-over-year comparisons (`OutcomeRollup`,
+  `Counts`, `DailyCounts`, `PeriodComparison`), built on `CompletionHook`, `ExtensionData`,
+  `HousekeepingJob.leader` and `OperatorView` with no schema migration of its own. Each node writes
+  to its own per-day shard inside each batch's completion transaction (zero cross-node row lock
+  contention, rolling back with failed completions, surviving retention purges and ephemeral
+  topics), and the leader compaction job folds closed days into one canonical entry per day and
+  topic. Engine-wide settings `rollup.zone` (UTC) and `rollup.compact-interval` (15 m); its
+  `outcome-history` view shows today, last-30-days, and year-over-year totals in the endpoint and
+  dashboard.
 - Extension data: `context.data()` keeps an extension's values in the engine's store, by key, the
   same on every store and shared by every node, with writes that roll back with their
   transaction, compare-and-set (`putIf`, `update`) and listing by prefix. An extension that keeps
