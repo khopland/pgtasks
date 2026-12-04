@@ -6,7 +6,7 @@ break the API; the schema only ever moves forward, with migrations the store app
 
 ## [Unreleased]
 
-## [0.2.0]
+## [0.2.0] - 2026-12-04
 
 ### Added
 
@@ -255,5 +255,6 @@ The first release: a rewrite of [Skatteetaten's task library](https://github.com
   which lets any extension ship its own SQL files.
 - `pgtasks-bom` to import every module at one version.
 
-[Unreleased]: https://github.com/khopland/pgtasks/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/khopland/pgtasks/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/khopland/pgtasks/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/khopland/pgtasks/releases/tag/v0.1.0

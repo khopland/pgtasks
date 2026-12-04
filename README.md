@@ -46,7 +46,7 @@ Import the BOM, then add modules without versions:
     <dependency>
       <groupId>io.github.khopland.pgtasks</groupId>
       <artifactId>pgtasks-bom</artifactId>
-      <version>0.1.0</version>
+      <version>0.2.0</version>
       <type>pom</type>
       <scope>import</scope>
     </dependency>
