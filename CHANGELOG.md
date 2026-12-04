@@ -27,6 +27,15 @@ break the API; the schema only ever moves forward, with migrations the store app
   topic. Engine-wide settings `rollup.zone` (UTC) and `rollup.compact-interval` (15 m); its
   `outcome-history` view shows today, last-30-days, and year-over-year totals in the endpoint and
   dashboard.
+- Opt-in partitioned task history (`PartitionedHistory` in `pgtasks-postgres`): provisions a fresh
+  schema with `pgtasks.task` partitioned by `RANGE (id)` (preserving single-column primary key
+  pruning across every store query and `task_view`, while omitting the `queue -> task` foreign key
+  so Postgres 17+ `DETACH PARTITION CONCURRENTLY` never locks `queue`) and an optional
+  `pgtasks.task_archive` table. `PartitionedHistory.maintain(...)` pre-creates upcoming partitions
+  ahead of `task_id_seq`, evacuates `retainForever` outcomes (such as `FAILED`) and configured
+  `archiveTopics` into `task_archive` idempotently, refuses to drop partitions with queued,
+  unexpired, or un-evacuated `retainForever` rows, and drops expired partitions in O(1) via
+  `DETACH PARTITION CONCURRENTLY` + `DROP TABLE`. The default unpartitioned schema is untouched.
 
 ### Changed
 

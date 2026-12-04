@@ -874,12 +874,18 @@ public final class PostgresTaskStore implements TaskStore {
         boolean autoCommit = connection.getAutoCommit();
         Savepoint before = autoCommit ? null : connection.setSavepoint();
         try {
-            boolean empty;
+            String relkind = null;
+            boolean empty = false;
             try (PreparedStatement statement = connection.prepareStatement(TaskSchema.qualify(TASK_STATISTICS_SAY_EMPTY, schema));
                  ResultSet resultSet = statement.executeQuery()) {
-                empty = resultSet.next() && resultSet.getBoolean(1);
+                if (resultSet.next()) {
+                    relkind = resultSet.getString(1);
+                    empty = resultSet.getBoolean(2);
+                }
             }
-            if (empty) {
+            if ("p".equals(relkind)) {
+                analyzeEmptyPartitions(connection);
+            } else if (empty) {
                 try (PreparedStatement statement = connection.prepareStatement(TaskSchema.qualify("ANALYZE pgtasks.task", schema))) {
                     statement.execute();
                 }
@@ -895,11 +901,50 @@ public final class PostgresTaskStore implements TaskStore {
         }
     }
 
+    /**
+     * A partitioned parent has {@code relpages = 0} of its own, so its child partitions are checked
+     * individually; only a partition whose statistics say empty while it actually holds rows is
+     * analyzed, leaving already-populated partitions and legitimately empty ones untouched.
+     */
+    private void analyzeEmptyPartitions(Connection connection) throws SQLException {
+        List<String> candidates = new ArrayList<>();
+        try (PreparedStatement statement = connection.prepareStatement(TaskSchema.qualify(EMPTY_TASK_PARTITIONS, schema));
+             ResultSet resultSet = statement.executeQuery()) {
+            while (resultSet.next()) {
+                candidates.add(resultSet.getString(1));
+            }
+        }
+        for (String partition : candidates) {
+            boolean hasRows;
+            try (PreparedStatement check = connection.prepareStatement("SELECT EXISTS (SELECT 1 FROM " + partition + ")");
+                 ResultSet resultSet = check.executeQuery()) {
+                hasRows = resultSet.next() && resultSet.getBoolean(1);
+            }
+            if (hasRows) {
+                try (PreparedStatement analyze = connection.prepareStatement("ANALYZE " + partition)) {
+                    analyze.execute();
+                }
+            }
+        }
+    }
+
     /** The CASE keeps the table from being read unless its statistics say it is empty. */
     private static final String TASK_STATISTICS_SAY_EMPTY = """
-        SELECT CASE WHEN c.reltuples = 0 AND c.relpages > 0 THEN EXISTS (SELECT 1 FROM pgtasks.task) ELSE false END
+        SELECT c.relkind::text,
+               CASE WHEN c.relkind <> 'p' AND c.reltuples = 0 AND c.relpages > 0 THEN EXISTS (SELECT 1 FROM pgtasks.task) ELSE false END
         FROM pg_class c
         WHERE c.oid = 'pgtasks.task'::regclass
+        """;
+
+    /** Child partitions of a partitioned task table whose statistics say they have pages but no rows. */
+    private static final String EMPTY_TASK_PARTITIONS = """
+        SELECT format('%I.%I', n.nspname, child.relname)
+        FROM pg_inherits i
+        JOIN pg_class child ON child.oid = i.inhrelid
+        JOIN pg_namespace n ON n.oid = child.relnamespace
+        WHERE i.inhparent = 'pgtasks.task'::regclass
+          AND child.reltuples = 0
+          AND child.relpages > 0
         """;
 
     /**

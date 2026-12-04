@@ -576,6 +576,80 @@ empty and a row exists. The role the application connects as needs to own the ta
 otherwise Postgres skips it with a warning and autovacuum repairs the statistics after about 50
 new tasks.
 
+### Partitioned history
+
+For most deployments the default unpartitioned `pgtasks.task` table is the right choice: claims
+never touch `task`, `CREATE INDEX CONCURRENTLY` works directly on it, and the runtime role needs no
+DDL privileges. For extreme-volume deployments (100M+ rows of history) where batched retention
+deletes generate heavy WAL and autovacuum churn, `pgtasks-postgres` offers an opt-in
+`PARTITION BY RANGE (id)` layout through `PartitionedHistory`:
+
+- **Why `RANGE (id)` instead of `created_at`:** `task` keeps its single-column `PRIMARY KEY (id)`,
+  so every statement in `PostgresTaskStore`, `pgtasks.task_view`, and `LegacyImport` runs unchanged
+  with full partition pruning on `id`. Because Postgres 17's `DETACH PARTITION CONCURRENTLY` locks
+  any referencing table when an incoming foreign key exists, the partitioned DDL omits
+  `queue.task_id REFERENCES task(id)` (keeping `task_id bigint PRIMARY KEY`) and guards every drop
+  with an explicit `queue` range check before detaching and again before dropping.
+- **Provisioning (fresh schema):** call `PartitionedHistory.install` instead of `TaskSchema.migrate`
+  before starting the engine. It creates the `V001` base table plus every later `V002+` migration,
+  `R__*` functions/views/triggers,
+  initial partitions (`task_p_0`..), `pgtasks.task_archive`, and seeds `schema_history` so engines
+  start cleanly in both `SchemaMode.VALIDATE` and `SchemaMode.MIGRATE`:
+
+  ```java
+  PartitionedHistory.install(dataSource, PartitionedHistory.Options.defaults()
+      .withPartitionStride(5_000_000L)
+      .withInitialPartitions(3)
+      .withCreateArchiveTable(true));
+  ```
+
+- **Automated maintenance:** run `PartitionedHistory.maintain` from a leader housekeeping job (or a
+  scheduled DBA job). On an unpartitioned schema it is a no-op. On a partitioned schema it
+  pre-creates upcoming partitions under `pg_advisory_xact_lock`, inspects closed partitions
+  (`[lo, hi)` with `hi <= task_id_seq`), and drops eligible ones via
+  `ALTER TABLE ... DETACH PARTITION ... CONCURRENTLY` followed by `DROP TABLE`:
+
+  ```java
+  PartitionedHistory.MaintenanceOptions maintenance = PartitionedHistory.MaintenanceOptions.defaults()
+      .withPartitionStride(5_000_000L)
+      .withPartitionsAhead(2)
+      .withEvacuateToArchive(true)
+      .withArchiveTopics("audited-orders");
+
+  Extension partitionedHistory = Extension.of("partitioned-history", context ->
+      context.job(HousekeepingJob.leader("partition-maintenance", Duration.ofMinutes(5),
+          () -> PartitionedHistory.maintain(dataSource, maintenance, context.clock().instant()))));
+  ```
+
+- **Mixed-retention evacuation to `pgtasks.task_archive`:** a closed partition is skipped if any
+  row in `[lo, hi)` is still in `pgtasks.queue` (including dead letters), unfinished
+  (`outcome IS NULL`), or unexpired under its topic/outcome's finite retention. Once every finite
+  retention in the partition has expired, rows belonging to `retainForever` outcomes (such as
+  `FAILED` by default) or configured `archiveTopics` are bulk-copied into `pgtasks.task_archive`
+  (`INSERT ... ON CONFLICT (id) DO NOTHING`, idempotent on retry) before detaching and dropping the
+  partition. If `withEvacuateToArchive(false)` is set and a partition contains `retainForever` or
+  archived-topic rows, `maintain` refuses to drop it so those rows are never silently lost. If you
+  rely on `archiveTopics` or want partition drops to handle all bulk deletion without row-by-row
+  deletes running first, set `retainForever` on archived outcomes or lengthen
+  `housekeeping.purgeEvery(...)`.
+- **Required privileges:** unlike the default unpartitioned schema (which needs zero DDL rights at
+  runtime), the role that runs `PartitionedHistory.maintain` must own `pgtasks.task` (or belong to
+  its owning role) so it can run `CREATE TABLE ... PARTITION OF`,
+  `ALTER TABLE ... DETACH PARTITION ... CONCURRENTLY`, and `DROP TABLE`, plus `INSERT` on
+  `pgtasks.task_archive`. Worker nodes that do not run maintenance still need no DDL privileges.
+- **Measured comparison** (`PartitionedHistoryBenchmark`, 1,000,000 expired rows across 10 partitions
+  of 100,000 rows with 0.1 % `retainForever` `failed` rows + 20,000 `SINGULAR_BY_IDENTIFIER` tasks
+  on 4 workers; Apple M4 / Darwin arm64, embedded Postgres 17.12, `fsync=off`,
+  `synchronous_commit=off`):
+
+  | Layout | Load (s) | Size before | Idle poll p50 / p99 | SINGULAR tasks/s | Retention cleanup | Archived rows | Dead tuples after | Size after |
+  |---|---:|---:|---:|---:|---:|---:|---:|---:|
+  | unpartitioned | 4.56 | 317 MB | 0.26 / 0.60 ms | 66,268 | 3,861.6 ms | 0 | 827,000 | 335 MB |
+  | partitioned (`RANGE (id)`) | 4.35 | 317 MB | 0.54 / 0.60 ms | 67,038 | 60.8 ms | 999 | 0 | 18 MB |
+
+  Run it yourself at any scale with
+  `mvn -Pbenchmark -pl pgtasks-benchmark -am test -Dtest=PartitionedHistoryBenchmark -Dsurefire.failIfNoSpecifiedTests=false -Dbenchmark.partitioned=true -Dbenchmark.partitioned.rows=1000000`.
+
 ## Connections
 
 Each node uses the application's `DataSource`:
