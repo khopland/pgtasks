@@ -2,6 +2,7 @@ package io.github.khopland.pgtasks.spring;
 
 import io.github.khopland.pgtasks.engine.TaskEngine;
 
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.actuate.autoconfigure.endpoint.condition.ConditionalOnAvailableEndpoint;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
@@ -30,9 +31,16 @@ public class TaskActuatorAutoConfiguration {
     static class Endpoint {
         @Bean
         @ConditionalOnMissingBean
+        TaskOperationAuthorizer taskOperationAuthorizer(TaskEndpointProperties properties) {
+            return TaskOperationAuthorizer.defaults(properties);
+        }
+
+        @Bean
+        @ConditionalOnMissingBean
         @ConditionalOnAvailableEndpoint
-        TaskEndpoint taskEndpoint(TaskEngine engine, TaskEndpointProperties properties) {
-            return new TaskEndpoint(engine, properties.showValues(), properties.roles());
+        TaskEndpoint taskEndpoint(TaskEngine engine, TaskOperationAuthorizer authorizer,
+                                  ObjectProvider<TaskAuditListener> auditListeners) {
+            return new TaskEndpoint(engine, authorizer, auditListeners.orderedStream().toList());
         }
     }
 

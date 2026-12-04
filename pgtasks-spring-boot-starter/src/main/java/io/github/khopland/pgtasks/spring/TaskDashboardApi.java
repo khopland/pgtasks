@@ -74,7 +74,7 @@ final class TaskDashboardApi implements HttpRequestHandler {
         SecurityContext security = security(request);
         String method = request.getMethod();
         return switch (method + " " + parts.size()) {
-            case "GET 0" -> new WebEndpointResponse<>(endpoint.overview());
+            case "GET 0" -> endpoint.overview(security);
             case "GET 2" -> endpoint.read(parts.get(0), parts.get(1), security);
             case "GET 3" -> endpoint.readPart(parts.get(0), parts.get(1), parts.get(2),
                 longValue(request.getParameter("after"), "after"), intValue(request.getParameter("limit"), "limit"),
@@ -84,9 +84,9 @@ final class TaskDashboardApi implements HttpRequestHandler {
                 Map<String, Object> body = body(request);
                 yield endpoint.act(parts.get(0), parts.get(1), parts.get(2), text(body, "ids"), text(body, "outcome"), text(body, "before"),
                     text(body, "error"), text(body, "failedFrom"), text(body, "failedUntil"), text(body, "all"), text(body, "identifier"),
-                    text(body, "key"), text(body, "topic"));
+                    text(body, "key"), text(body, "topic"), security);
             }
-            case "DELETE 2" -> endpoint.delete(parts.get(0), parts.get(1));
+            case "DELETE 2" -> endpoint.delete(parts.get(0), parts.get(1), security);
             default -> method.equals("GET") || method.equals("POST") || method.equals("DELETE")
                 ? new WebEndpointResponse<>(WebEndpointResponse.STATUS_NOT_FOUND)
                 : new WebEndpointResponse<>(405);

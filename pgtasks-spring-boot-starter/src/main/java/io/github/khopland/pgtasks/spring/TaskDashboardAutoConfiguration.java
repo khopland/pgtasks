@@ -1,6 +1,7 @@
 package io.github.khopland.pgtasks.spring;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import io.github.khopland.pgtasks.engine.TaskEngine;
@@ -88,7 +89,10 @@ public class TaskDashboardAutoConfiguration {
                     + "as Spring Boot's web starter brings");
             }
             JsonMapper json = beans.getBeanProvider(JsonMapper.class).getIfAvailable(() -> JsonMapper.builder().build());
-            return new TaskDashboardApi(path, new TaskEndpoint(engine, properties.showValues(), properties.roles()), json);
+            TaskOperationAuthorizer authorizer = beans.getBeanProvider(TaskOperationAuthorizer.class)
+                .getIfAvailable(() -> TaskOperationAuthorizer.defaults(properties));
+            List<TaskAuditListener> auditListeners = beans.getBeanProvider(TaskAuditListener.class).orderedStream().toList();
+            return new TaskDashboardApi(path, new TaskEndpoint(engine, authorizer, auditListeners), json);
         }
     }
 

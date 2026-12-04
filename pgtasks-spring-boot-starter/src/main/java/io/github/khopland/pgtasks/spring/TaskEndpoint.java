@@ -1,5 +1,6 @@
 package io.github.khopland.pgtasks.spring;
 
+import java.security.Principal;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -78,19 +79,23 @@ import org.springframework.boot.actuate.endpoint.web.annotation.WebEndpoint;
  * {@code management.endpoint.tasks.show-values} allows, like Boot's {@code env} endpoint:
  * {@code never} (the default), {@code when-authorized} (with {@code management.endpoint.tasks.roles})
  * or {@code always}. Hidden, they read {@value #HIDDEN}; an error keeps its exception type, so
- * operators can still tell failures apart and revive them by type.
+ * operators can still tell failures apart and revive them by type. Mutating actions can be
+ * restricted separately via {@code management.endpoint.tasks.write-roles}, or customized entirely
+ * through a {@link TaskOperationAuthorizer} bean, and every mutating action or denied request is
+ * reported to registered {@link TaskAuditListener} beans.
  */
 @WebEndpoint(id = "tasks")
 public class TaskEndpoint {
 
+    static final int FORBIDDEN = 403;
     static final int CONFLICT = 409;
     private static final Logger LOGGER = LoggerFactory.getLogger(TaskEndpoint.class);
     static final String HIDDEN = "******";
     private static final int DEAD_LETTER_PAGE = 50;
     private static final int TASK_PAGE = 50;
     private final TaskEngine engine;
-    private final Show show;
-    private final Set<String> roles;
+    private final TaskOperationAuthorizer authorizer;
+    private final List<TaskAuditListener> auditListeners;
     /** The views whose last call failed: one that keeps failing is logged in full once, not on every request. */
     private final Set<String> failingViews = ConcurrentHashMap.newKeySet();
 
@@ -101,14 +106,39 @@ public class TaskEndpoint {
 
     /** @param roles the roles that may see values when {@code show} is {@code WHEN_AUTHORIZED} */
     public TaskEndpoint(TaskEngine engine, Show show, Set<String> roles) {
-        this.engine = engine;
-        this.show = show;
-        this.roles = Set.copyOf(roles);
+        this(engine, TaskOperationAuthorizer.defaults(show, roles, Set.of()), List.of());
+    }
+
+    /** Uses a custom {@link TaskOperationAuthorizer} with no audit listeners. */
+    public TaskEndpoint(TaskEngine engine, TaskOperationAuthorizer authorizer) {
+        this(engine, authorizer, List.of());
+    }
+
+    /** Uses the given {@link TaskOperationAuthorizer} and {@link TaskAuditListener}s. */
+    public TaskEndpoint(TaskEngine engine, TaskOperationAuthorizer authorizer, List<TaskAuditListener> auditListeners) {
+        this.engine = Objects.requireNonNull(engine, "engine");
+        this.authorizer = Objects.requireNonNull(authorizer, "authorizer");
+        this.auditListeners = List.copyOf(Objects.requireNonNull(auditListeners, "auditListeners"));
+    }
+
+    /** {@code GET /actuator/tasks}: the topics by module, the nodes, the extensions' views and settings. */
+    public Map<String, Object> overview() throws Exception {
+        WebEndpointResponse<Object> response = overview(SecurityContext.NONE);
+        if (response.getStatus() == FORBIDDEN) {
+            throw new SecurityException("Forbidden");
+        }
+        @SuppressWarnings("unchecked")
+        Map<String, Object> body = (Map<String, Object>) Objects.requireNonNull(response.getBody());
+        return body;
     }
 
     /** {@code GET /actuator/tasks}: the topics by module, the nodes, the extensions' views and settings. */
     @ReadOperation
-    public Map<String, Object> overview() throws Exception {
+    public WebEndpointResponse<Object> overview(@Nullable SecurityContext security) throws Exception {
+        SecurityContext effective = effectiveSecurity(security);
+        if (!authorizeRead(TaskOperationRequest.overview(), effective, "overview", Map.of())) {
+            return forbidden();
+        }
         Map<String, Object> body = new LinkedHashMap<>();
         Map<String, List<String>> modules = new TreeMap<>();
         List<TopicStatus> statuses = engine.admin().topics();
@@ -137,30 +167,53 @@ public class TaskEndpoint {
             engine.engineSettings().forEach((key, setting) -> settings.put(key, setting(setting)));
             body.put("settings", settings);
         }
-        return body;
+        body.put("canMutate", canMutate(effective));
+        return new WebEndpointResponse<>(body);
     }
 
     /** {@code GET /actuator/tasks/topics/{topic}}, {@code tasks/{id}} and {@code extensions/{view}}. */
     @ReadOperation
     public WebEndpointResponse<Object> read(@Selector String kind, @Selector String name, @Nullable SecurityContext security) throws Exception {
-        boolean shown = show.isShown(security == null ? SecurityContext.NONE : security, roles);
+        SecurityContext effective = effectiveSecurity(security);
         return switch (kind) {
-            case "topics" -> found(status(name).map(status -> {
-                Map<String, String> viewErrors = new LinkedHashMap<>();
-                Map<String, Object> body = topic(status, extensionStates(Set.of(name), viewErrors).getOrDefault(name, Map.of()));
-                if (!viewErrors.isEmpty()) {
-                    body.put("extensionErrors", viewErrors);
+            case "topics" -> {
+                if (!authorizeRead(TaskOperationRequest.readTopic(name), effective, "read", Map.of())) {
+                    yield forbidden();
                 }
-                engine.effectiveSettings().stream().filter(settings -> settings.topic().equals(name)).findFirst()
-                    .ifPresent(settings -> body.put("settings", settings(settings)));
-                return body;
-            }));
-            case "tasks" -> found(number(name).flatMap(this::task).map(view -> task(view, shown)));
-            case "extensions" -> view(name).map(view -> {
-                Map<String, Object> body = view(view, true);
-                return new WebEndpointResponse<Object>(body, body.containsKey("error") ? WebEndpointResponse.STATUS_INTERNAL_SERVER_ERROR
-                    : WebEndpointResponse.STATUS_OK);
-            }).orElseGet(TaskEndpoint::notFound);
+                yield found(status(name).map(status -> {
+                    Map<String, String> viewErrors = new LinkedHashMap<>();
+                    Map<String, Object> body = topic(status, extensionStates(Set.of(name), viewErrors).getOrDefault(name, Map.of()));
+                    if (!viewErrors.isEmpty()) {
+                        body.put("extensionErrors", viewErrors);
+                    }
+                    engine.effectiveSettings().stream().filter(settings -> settings.topic().equals(name)).findFirst()
+                        .ifPresent(settings -> body.put("settings", settings(settings)));
+                    return body;
+                }));
+            }
+            case "tasks" -> {
+                Optional<TaskView> found = number(name).flatMap(this::task);
+                @Nullable String taskTopic = found.map(TaskView::topic).orElse(null);
+                if (!authorizeRead(TaskOperationRequest.readTask(taskTopic), effective, "read", Map.of("id", name))) {
+                    yield forbidden();
+                }
+                if (found.isEmpty()) {
+                    yield notFound();
+                }
+                TaskView view = found.get();
+                boolean shown = authorizer.isAllowed(TaskOperationRequest.readValues(view.topic()), effective);
+                yield new WebEndpointResponse<>(task(view, shown));
+            }
+            case "extensions" -> {
+                if (!authorizeRead(TaskOperationRequest.readExtension(name), effective, "read", Map.of("view", name))) {
+                    yield forbidden();
+                }
+                yield view(name).map(view -> {
+                    Map<String, Object> body = view(view, true);
+                    return new WebEndpointResponse<Object>(body, body.containsKey("error") ? WebEndpointResponse.STATUS_INTERNAL_SERVER_ERROR
+                        : WebEndpointResponse.STATUS_OK);
+                }).orElseGet(TaskEndpoint::notFound);
+            }
             default -> notFound();
         };
     }
@@ -175,13 +228,17 @@ public class TaskEndpoint {
                                                 @Nullable String reference, @Nullable String state, @Nullable String header,
                                                 @Nullable String createdFrom, @Nullable String createdUntil,
                                                 @Nullable SecurityContext security) throws Exception {
-        boolean shown = show.isShown(security == null ? SecurityContext.NONE : security, roles);
+        SecurityContext effective = effectiveSecurity(security);
         if (!kind.equals("topics") || !Set.of("dead-letters", "tasks").contains(part)) {
             return notFound();
+        }
+        if (!authorizeRead(TaskOperationRequest.readTopic(name), effective, part, Map.of())) {
+            return forbidden();
         }
         if (status(name).isEmpty()) {
             return notFound();
         }
+        boolean shown = authorizer.isAllowed(TaskOperationRequest.readValues(name), effective);
         if (part.equals("tasks")) {
             TaskQuery query;
             try {
@@ -209,17 +266,43 @@ public class TaskEndpoint {
      * Topic actions: revive, discard, release, run-now, cancel, pause, resume, purge; and an
      * extension's actions, on one of its view's rows ({@code key}) or on a topic ({@code topic}).
      */
+    public WebEndpointResponse<Object> act(String kind, String name, String action,
+                                           @Nullable String ids, @Nullable String outcome, @Nullable String before,
+                                           @Nullable String error, @Nullable String failedFrom, @Nullable String failedUntil,
+                                           @Nullable String all, @Nullable String identifier, @Nullable String key,
+                                           @Nullable String topic) throws Exception {
+        return act(kind, name, action, ids, outcome, before, error, failedFrom, failedUntil, all, identifier, key, topic, SecurityContext.NONE);
+    }
+
+    /**
+     * Topic actions: revive, discard, release, run-now, cancel, pause, resume, purge; and an
+     * extension's actions, on one of its view's rows ({@code key}) or on a topic ({@code topic}).
+     */
     @WriteOperation
     public WebEndpointResponse<Object> act(@Selector String kind, @Selector String name, @Selector String action,
                                            @Nullable String ids, @Nullable String outcome, @Nullable String before,
                                            @Nullable String error, @Nullable String failedFrom, @Nullable String failedUntil,
                                            @Nullable String all, @Nullable String identifier, @Nullable String key,
-                                           @Nullable String topic) throws Exception {
+                                           @Nullable String topic, @Nullable SecurityContext security) throws Exception {
+        SecurityContext effective = effectiveSecurity(security);
         if (kind.equals("extensions")) {
-            return extensionAction(name, action, blankToNull(key), blankToNull(topic));
+            return extensionAction(name, action, blankToNull(key), blankToNull(topic), effective);
         }
         if (!kind.equals("topics")) {
             return notFound();
+        }
+        TaskOperationRequest request = switch (action) {
+            case "revive", "discard", "release", "run-now", "cancel" -> TaskOperationRequest.mutateTasks(name, action);
+            case "pause", "resume", "purge" -> TaskOperationRequest.mutateTopic(name, action);
+            default -> null;
+        };
+        if (request == null) {
+            return notFound();
+        }
+        Map<String, Object> auditParams = topicActionParameters(action, ids, outcome, before, error, failedFrom, failedUntil, all, identifier);
+        if (!authorizer.isAllowed(request, effective)) {
+            emitAudit(new TaskAuditEvent(Instant.now(), actor(effective), request.operation(), name, action, auditParams, false, "forbidden"));
+            return forbidden();
         }
         if (status(name).isEmpty()) {
             return notFound();
@@ -282,15 +365,31 @@ public class TaskEndpoint {
                 return notFound();
             }
         }
+        emitAudit(new TaskAuditEvent(Instant.now(), actor(effective), request.operation(), name, action, auditParams, true, Map.copyOf(body)));
         return new WebEndpointResponse<>(body);
     }
 
     /**
      * Runs an extension's action on a row of its view or on a topic, if that row or topic offers
-     * it now: 404 for an unknown view, action, row or topic, or one that doesn't offer it, 400 for
-     * neither or both of {@code key} and {@code topic}, and 409 with the message when it fails.
+     * it now: 403 if unauthorized, 404 for an unknown view, action, row or topic, or one that
+     * doesn't offer it, 400 for neither or both of {@code key} and {@code topic}, and 409 with the
+     * message when it fails.
      */
-    private WebEndpointResponse<Object> extensionAction(String viewName, String action, @Nullable String key, @Nullable String topic) {
+    private WebEndpointResponse<Object> extensionAction(String viewName, String action, @Nullable String key, @Nullable String topic,
+                                                        SecurityContext security) {
+        TaskOperationRequest request = TaskOperationRequest.mutateExtension(viewName, action, topic);
+        Map<String, Object> auditParams = new LinkedHashMap<>();
+        auditParams.put("view", viewName);
+        if (topic != null) {
+            auditParams.put("topic", topic);
+        }
+        if (key != null) {
+            auditParams.put("key", key);
+        }
+        if (!authorizer.isAllowed(request, security)) {
+            emitAudit(new TaskAuditEvent(Instant.now(), actor(security), TaskOperation.MUTATE_EXTENSION, topic, action, auditParams, false, "forbidden"));
+            return forbidden();
+        }
         Optional<OperatorView> found = view(viewName);
         if (found.isEmpty()) {
             return notFound();
@@ -323,12 +422,15 @@ public class TaskEndpoint {
         try {
             performed.get().perform().perform(target);
         } catch (Exception e) {
-            return new WebEndpointResponse<>(error(e.getMessage()), CONFLICT);
+            Map<String, Object> failure = error(e.getMessage());
+            emitAudit(new TaskAuditEvent(Instant.now(), actor(security), TaskOperation.MUTATE_EXTENSION, topic, action, auditParams, true, failure));
+            return new WebEndpointResponse<>(failure, CONFLICT);
         }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("view", viewName);
         body.put("action", action);
         body.put(topic != null ? "topic" : "key", target);
+        emitAudit(new TaskAuditEvent(Instant.now(), actor(security), TaskOperation.MUTATE_EXTENSION, topic, action, auditParams, true, Map.copyOf(body)));
         return new WebEndpointResponse<>(body);
     }
 
@@ -435,16 +537,131 @@ public class TaskEndpoint {
     }
 
     /** Deletes a topic no longer used, with its history (409 while it has unfinished tasks). */
+    public WebEndpointResponse<Object> delete(String kind, String name) throws Exception {
+        return delete(kind, name, SecurityContext.NONE);
+    }
+
+    /** Deletes a topic no longer used, with its history (409 while it has unfinished tasks). */
     @DeleteOperation
-    public WebEndpointResponse<Object> delete(@Selector String kind, @Selector String name) throws Exception {
-        if (!kind.equals("topics") || status(name).isEmpty()) {
+    public WebEndpointResponse<Object> delete(@Selector String kind, @Selector String name, @Nullable SecurityContext security) throws Exception {
+        SecurityContext effective = effectiveSecurity(security);
+        if (!kind.equals("topics")) {
+            return notFound();
+        }
+        TaskOperationRequest request = TaskOperationRequest.mutateTopic(name, "delete");
+        if (!authorizer.isAllowed(request, effective)) {
+            emitAudit(new TaskAuditEvent(Instant.now(), actor(effective), TaskOperation.MUTATE_TOPIC, name, "delete", Map.of(), false, "forbidden"));
+            return forbidden();
+        }
+        if (status(name).isEmpty()) {
             return notFound();
         }
         try {
-            return new WebEndpointResponse<>(Map.of("topic", name, "deletedTasks", engine.admin().deleteTopic(name)));
+            Map<String, Object> body = Map.of("topic", name, "deletedTasks", engine.admin().deleteTopic(name));
+            emitAudit(new TaskAuditEvent(Instant.now(), actor(effective), TaskOperation.MUTATE_TOPIC, name, "delete", Map.of(), true, body));
+            return new WebEndpointResponse<>(body);
         } catch (IllegalStateException e) {
-            return new WebEndpointResponse<>(error(e.getMessage()), CONFLICT);
+            Map<String, Object> failure = error(e.getMessage());
+            emitAudit(new TaskAuditEvent(Instant.now(), actor(effective), TaskOperation.MUTATE_TOPIC, name, "delete", Map.of(), true, failure));
+            return new WebEndpointResponse<>(failure, CONFLICT);
         }
+    }
+
+    private boolean authorizeRead(TaskOperationRequest request, SecurityContext security, String action, Map<String, Object> parameters) {
+        if (authorizer.isAllowed(request, security)) {
+            return true;
+        }
+        emitAudit(new TaskAuditEvent(Instant.now(), actor(security), request.operation(), request.topic(), action, parameters, false, "forbidden"));
+        return false;
+    }
+
+    private boolean canMutate(SecurityContext security) {
+        return authorizer.isAllowed(new TaskOperationRequest(TaskOperation.MUTATE_TASKS, null, null, null), security)
+            || authorizer.isAllowed(new TaskOperationRequest(TaskOperation.MUTATE_TOPIC, null, null, null), security)
+            || authorizer.isAllowed(new TaskOperationRequest(TaskOperation.MUTATE_EXTENSION, null, null, null), security);
+    }
+
+    private void emitAudit(TaskAuditEvent event) {
+        String actorLabel = event.actor() == null ? "anonymous" : event.actor();
+        String target = auditTarget(event);
+        if (event.operation().isMutating()) {
+            if (event.allowed()) {
+                LOGGER.info("Operator action: actor={}, operation={}, action={}, target={}, outcome={}",
+                    actorLabel, event.operation(), event.action(), target, event.outcome());
+            } else {
+                LOGGER.info("Operator action denied: actor={}, operation={}, action={}, target={}",
+                    actorLabel, event.operation(), event.action(), target);
+            }
+        } else if (!event.allowed()) {
+            LOGGER.info("Operator read denied: actor={}, operation={}, action={}, target={}",
+                actorLabel, event.operation(), event.action(), target);
+        }
+        for (TaskAuditListener listener : auditListeners) {
+            try {
+                listener.onEvent(event);
+            } catch (RuntimeException e) {
+                LOGGER.warn("TaskAuditListener {} failed handling {} ({}): {}",
+                    listener.getClass().getName(), event.operation(), event.action(), e.getMessage(), e);
+            }
+        }
+    }
+
+    private static String auditTarget(TaskAuditEvent event) {
+        Object view = event.parameters().get("view");
+        if (view != null && event.topic() != null) {
+            return view + "/" + event.topic();
+        }
+        if (event.topic() != null) {
+            return event.topic();
+        }
+        if (view != null) {
+            Object key = event.parameters().get("key");
+            return key != null ? view + "/" + key : String.valueOf(view);
+        }
+        Object id = event.parameters().get("id");
+        return id != null ? "task#" + id : "-";
+    }
+
+    private static Map<String, Object> topicActionParameters(String action, @Nullable String ids, @Nullable String outcome,
+                                                             @Nullable String before, @Nullable String error, @Nullable String failedFrom,
+                                                             @Nullable String failedUntil, @Nullable String all, @Nullable String identifier) {
+        Map<String, Object> params = new LinkedHashMap<>();
+        switch (action) {
+            case "revive", "discard" -> {
+                putIfPresent(params, "ids", ids);
+                putIfPresent(params, "error", error);
+                putIfPresent(params, "failedFrom", failedFrom);
+                putIfPresent(params, "failedUntil", failedUntil);
+                putIfPresent(params, "all", all);
+            }
+            case "release", "run-now", "cancel" -> {
+                putIfPresent(params, "ids", ids);
+                putIfPresent(params, "identifier", identifier);
+                putIfPresent(params, "all", all);
+            }
+            case "purge" -> {
+                putIfPresent(params, "outcome", outcome);
+                putIfPresent(params, "before", before);
+            }
+            default -> { }
+        }
+        return params;
+    }
+
+    private static void putIfPresent(Map<String, Object> target, String key, @Nullable String value) {
+        String clean = blankToNull(value);
+        if (clean != null) {
+            target.put(key, clean);
+        }
+    }
+
+    private static SecurityContext effectiveSecurity(@Nullable SecurityContext security) {
+        return security == null ? SecurityContext.NONE : security;
+    }
+
+    private static @Nullable String actor(SecurityContext security) {
+        Principal principal = security.getPrincipal();
+        return principal == null ? null : principal.getName();
     }
 
     /**
@@ -616,6 +833,10 @@ public class TaskEndpoint {
 
     private static WebEndpointResponse<Object> found(Optional<?> body) {
         return body.<WebEndpointResponse<Object>>map(WebEndpointResponse::new).orElseGet(TaskEndpoint::notFound);
+    }
+
+    private static WebEndpointResponse<Object> forbidden() {
+        return new WebEndpointResponse<>(error("Forbidden"), FORBIDDEN);
     }
 
     private static WebEndpointResponse<Object> notFound() {
