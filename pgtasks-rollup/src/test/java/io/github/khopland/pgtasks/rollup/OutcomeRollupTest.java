@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -238,6 +239,10 @@ class OutcomeRollupTest {
         Counts expectedYesterdayWork = new Counts(30, 3, 1, 3, 3, 1);
         Counts expectedYesterdayBilling = new Counts(10, 1, 0, 0, 0, 0);
         Counts expectedTodayWork = new Counts(totalTasks, 0, 0, 0, 0, 0);
+        // totals() documents topic-name order, so build the expectation with matching order.
+        Map<String, Counts> expectedTotals = new TreeMap<>(Map.of(
+            "billing", expectedYesterdayBilling,
+            "work", expectedYesterdayWork.plus(expectedTodayWork)));
 
         // Before compaction: exact counts across yesterday's shards and today's live shards.
         assertThat(rollup.daily(yesterday, today)).containsExactly(
@@ -271,9 +276,7 @@ class OutcomeRollupTest {
             new DailyCounts(yesterday, "billing", expectedYesterdayBilling),
             new DailyCounts(yesterday, "work", expectedYesterdayWork),
             new DailyCounts(today, "work", expectedTodayWork));
-        assertThat(rollup.totals(yesterday, today)).containsExactlyEntriesOf(Map.of(
-            "billing", expectedYesterdayBilling,
-            "work", expectedYesterdayWork.plus(expectedTodayWork)));
+        assertThat(rollup.totals(yesterday, today)).containsExactlyEntriesOf(expectedTotals);
 
         // Calling compactNow again is a no-op.
         assertThat(rollup.compactNow()).isZero();
