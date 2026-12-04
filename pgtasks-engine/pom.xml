@@ -14,7 +14,7 @@
 
   <properties>
     <module.name>io.github.khopland.pgtasks.engine</module.name>
-    <fray.version>0.9.2</fray.version>
+    <fray.version>0.9.3</fray.version>
   </properties>
 
   <dependencies>
