@@ -4,7 +4,6 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.stream.IntStream;
@@ -87,32 +86,32 @@ public abstract class StoreFixture implements AutoCloseable {
 
     /** A task ready at once, with the payload {@code payload-<identifier>}. */
     public static NewTask task(String identifier) {
-        return new NewTask(identifier, "payload-" + identifier, null, null, null, false, 0, null, null, null, Map.of());
+        return NewTask.of(identifier, "payload-" + identifier, null);
     }
 
     /** A task that waits this long from the push. */
     public static NewTask delayed(String identifier, Duration delay) {
-        return new NewTask(identifier, null, null, null, delay, false, 0, null, null, null, Map.of());
+        return NewTask.builder(identifier).delay(delay).build();
     }
 
     /** A task due at a time, by the store's clock. */
     public static NewTask at(String identifier, Instant runAt) {
-        return new NewTask(identifier, null, null, null, null, false, 0, null, null, null, Map.of(), runAt);
+        return NewTask.builder(identifier).runAt(runAt).build();
     }
 
     /** A task pushed suspended. */
     public static NewTask suspended(String identifier) {
-        return new NewTask(identifier, null, null, null, null, true, 0, null, null, null, Map.of());
+        return NewTask.builder(identifier).suspended(true).build();
     }
 
     /** A task with this priority. */
     public static NewTask prioritized(String identifier, int priority) {
-        return new NewTask(identifier, null, null, null, null, false, priority, null, null, null, Map.of());
+        return NewTask.builder(identifier).priority(priority).build();
     }
 
     /** A task with this dedup key. */
     public static NewTask deduplicated(String identifier, String key) {
-        return new NewTask(identifier, null, null, null, null, false, 0, key, null, null, Map.of());
+        return NewTask.builder(identifier).dedupKey(key).build();
     }
 
     /** {@code count} tasks, identified {@code <prefix>0} on. */
@@ -132,7 +131,7 @@ public abstract class StoreFixture implements AutoCloseable {
 
     /** Claims up to {@code limit} tasks under the ordering and commits. */
     public List<ClaimedTask> claim(int topic, int node, Ordering ordering, int limit) throws SQLException {
-        return inTransaction(transaction -> store().claim(transaction, new TaskStore.ClaimRequest(topic, node, ordering, limit)).tasks());
+        return inTransaction(transaction -> store().claim(transaction, TaskStore.ClaimRequest.of(topic, node, ordering, limit)).tasks());
     }
 
     /** Claims up to 100 tasks, first in first out. */
@@ -170,37 +169,37 @@ public abstract class StoreFixture implements AutoCloseable {
 
     /** Finished: succeeded. */
     public static Resolution succeeded() {
-        return new Resolution.Finished(Outcome.SUCCEEDED, null);
+        return Resolution.Finished.of(Outcome.SUCCEEDED, null);
     }
 
     /** Finished: filtered, for this reason. */
     public static Resolution filtered(String reason) {
-        return new Resolution.Finished(Outcome.FILTERED, reason);
+        return Resolution.Finished.of(Outcome.FILTERED, reason);
     }
 
     /** A counted failure that backs off this long. */
     public static Resolution retrying(Duration delay) {
-        return new Resolution.Waiting(WaitState.RETRYING, delay, true, "{\"message\":\"boom\"}");
+        return Resolution.Waiting.of(WaitState.RETRYING, delay, true, "{\"message\":\"boom\"}");
     }
 
     /** A counted failure that dead-letters the task. */
     public static Resolution deadLetter() {
-        return new Resolution.Waiting(WaitState.DEAD_LETTER, null, true, "{\"message\":\"gave up\"}");
+        return Resolution.Waiting.of(WaitState.DEAD_LETTER, null, true, "{\"message\":\"gave up\"}");
     }
 
     /** Suspended, until released. */
     public static Resolution suspension() {
-        return new Resolution.Waiting(WaitState.SUSPENDED, null, false, null);
+        return Resolution.Waiting.of(WaitState.SUSPENDED, null, false, null);
     }
 
     /** Runs again after this delay, without counting an attempt. */
     public static Resolution later(Duration delay) {
-        return new Resolution.Waiting(WaitState.SCHEDULED, delay, false, null);
+        return Resolution.Waiting.of(WaitState.SCHEDULED, delay, false, null);
     }
 
     /** A failure that doesn't count an attempt, such as one the retry policy lists in {@code notCounting}. */
     public static Resolution uncountedRetry(Duration delay) {
-        return new Resolution.Waiting(WaitState.RETRYING, delay, false, null);
+        return Resolution.Waiting.of(WaitState.RETRYING, delay, false, null);
     }
 
     /** The task as an operator sees it, if the store has it. */

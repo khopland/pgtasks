@@ -19,7 +19,6 @@ import io.github.khopland.pgtasks.Ordering;
 import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.Pushed;
 import io.github.khopland.pgtasks.admin.NodeView;
-import io.github.khopland.pgtasks.admin.DeadLetterQuery;
 import io.github.khopland.pgtasks.admin.QueueCounts;
 import io.github.khopland.pgtasks.admin.TaskQuery;
 import io.github.khopland.pgtasks.admin.TaskView;
@@ -415,39 +414,39 @@ public interface TaskStore {
     QueueCounts count(StoreTransaction transaction, int topicId) throws SQLException;
 
     /** A topic's dead letters that match the query, lowest id first, each with its last error. */
-    List<TaskView> deadLetters(StoreTransaction transaction, int topicId, DeadLetterQuery query, int limit) throws SQLException;
+    List<TaskView> deadLetters(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException;
 
-    /** All of a topic's dead letters after an id: see {@link #deadLetters(StoreTransaction, int, DeadLetterQuery, int)}. */
+    /** All of a topic's dead letters after an id: see {@link #deadLetters(StoreTransaction, int, TaskQuery, int)}. */
     default List<TaskView> deadLetters(StoreTransaction transaction, int topicId, long afterId, int limit) throws SQLException {
-        return deadLetters(transaction, topicId, DeadLetterQuery.ALL.after(afterId), limit);
+        return deadLetters(transaction, topicId, TaskQuery.ALL.after(afterId), limit);
     }
 
     /**
      * Gives the matching dead letters, the lowest ids first, another round of attempts: they become
      * ready, their attempts and failures back at zero, so the topic's whole retry policy applies
-     * again.
+     * again. Only dead letters are taken, whatever states the query names.
      *
      * @return the revived ids
      */
-    List<Long> revive(StoreTransaction transaction, int topicId, DeadLetterQuery query, int limit) throws SQLException;
+    List<Long> revive(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException;
 
     /** Revives these dead letters, or the topic's oldest {@code limit} if null; others are skipped. */
     default List<Long> revive(StoreTransaction transaction, int topicId, @Nullable Collection<Long> taskIds, int limit) throws SQLException {
-        return revive(transaction, topicId, taskIds == null ? DeadLetterQuery.ALL : DeadLetterQuery.ids(taskIds), limit);
+        return revive(transaction, topicId, taskIds == null ? TaskQuery.ALL : TaskQuery.ids(taskIds), limit);
     }
 
     /**
      * Gives up on the matching dead letters: they leave the queue and finish as failed, kept as
      * long as the topic's retention for failed tasks says. Tasks they held back under an ordering
-     * run next.
+     * run next. Only dead letters are taken, whatever states the query names.
      *
      * @return the discarded ids
      */
-    List<Long> discard(StoreTransaction transaction, int topicId, DeadLetterQuery query, int limit) throws SQLException;
+    List<Long> discard(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException;
 
-    /** Discards these dead letters, or all of the topic's for null; see {@link #discard(StoreTransaction, int, DeadLetterQuery, int)}. */
+    /** Discards these dead letters, or all of the topic's for null; see {@link #discard(StoreTransaction, int, TaskQuery, int)}. */
     default List<Long> discard(StoreTransaction transaction, int topicId, @Nullable Collection<Long> taskIds, int limit) throws SQLException {
-        return discard(transaction, topicId, taskIds == null ? DeadLetterQuery.ALL : DeadLetterQuery.ids(taskIds), limit);
+        return discard(transaction, topicId, taskIds == null ? TaskQuery.ALL : TaskQuery.ids(taskIds), limit);
     }
 
     /** A topic's unfinished tasks that match the query, in any state, lowest id first. */
@@ -493,38 +492,224 @@ public interface TaskStore {
      * time, compared with the store's clock: a time not after it makes the task ready at once.
      * At most one of {@code delay}, {@code runAt} and {@code suspended} is set.
      */
-    record NewTask(
-        String identifier,
-        @Nullable String payload,
-        @Nullable String payloadType,
-        @Nullable String reference,
-        @Nullable Duration delay,
-        boolean suspended,
-        int priority,
-        @Nullable String dedupKey,
-        @Nullable Long parentId,
-        @Nullable Long rootId,
-        Map<String, String> headers,
-        @Nullable Instant runAt
-    ) {
-        public NewTask {
-            Objects.requireNonNull(identifier, "identifier");
-            headers = Map.copyOf(headers);
+    final class NewTask {
+
+        private final String identifier;
+        private final @Nullable String payload;
+        private final @Nullable String payloadType;
+        private final @Nullable String reference;
+        private final @Nullable Duration delay;
+        private final boolean suspended;
+        private final int priority;
+        private final @Nullable String dedupKey;
+        private final @Nullable Long parentId;
+        private final @Nullable Long rootId;
+        private final Map<String, String> headers;
+        private final @Nullable Instant runAt;
+
+        private NewTask(Builder builder) {
+            this.identifier = Objects.requireNonNull(builder.identifier, "identifier");
+            this.payload = builder.payload;
+            this.payloadType = builder.payloadType;
+            this.reference = builder.reference;
+            this.delay = builder.delay;
+            this.suspended = builder.suspended;
+            this.priority = builder.priority;
+            this.dedupKey = builder.dedupKey;
+            this.parentId = builder.parentId;
+            this.rootId = builder.rootId;
+            this.headers = Map.copyOf(builder.headers);
+            this.runAt = builder.runAt;
             if ((runAt != null ? 1 : 0) + (delay != null ? 1 : 0) + (suspended ? 1 : 0) > 1) {
                 throw new IllegalArgumentException("a task runs at a time, after a delay or when released, not more than one");
             }
         }
 
-        /** A task without an absolute run time. */
-        public NewTask(String identifier, @Nullable String payload, @Nullable String payloadType, @Nullable String reference, @Nullable Duration delay,
-                       boolean suspended, int priority, @Nullable String dedupKey, @Nullable Long parentId, @Nullable Long rootId,
-                       Map<String, String> headers) {
-            this(identifier, payload, payloadType, reference, delay, suspended, priority, dedupKey, parentId, rootId, headers, null);
+        /** Starts building a {@link NewTask} for this identifier. */
+        public static Builder builder(String identifier) {
+            return new Builder(identifier);
+        }
+
+        /** A ready task with this identifier, encoded payload, and payload type. */
+        public static NewTask of(String identifier, @Nullable String payload, @Nullable String payloadType) {
+            return builder(identifier).payload(payload, payloadType).build();
+        }
+
+        /** The application key used for insertion policies and ordering. */
+        public String identifier() {
+            return identifier;
+        }
+
+        /** The encoded payload, or null. */
+        public @Nullable String payload() {
+            return payload;
+        }
+
+        /** The codec's payload type name, or null. */
+        public @Nullable String payloadType() {
+            return payloadType;
+        }
+
+        /** The optional correlation reference. */
+        public @Nullable String reference() {
+            return reference;
+        }
+
+        /** The relative delay before becoming ready, or null. */
+        public @Nullable Duration delay() {
+            return delay;
+        }
+
+        /** Whether the task waits until released. */
+        public boolean suspended() {
+            return suspended;
+        }
+
+        /** Higher runs first; 0 by default. */
+        public int priority() {
+            return priority;
+        }
+
+        /** Optional idempotency key for unfinished tasks. */
+        public @Nullable String dedupKey() {
+            return dedupKey;
+        }
+
+        /** The parent task id, if pushed by a handler. */
+        public @Nullable Long parentId() {
+            return parentId;
+        }
+
+        /** The root task id of the flow, if pushed by a handler. */
+        public @Nullable Long rootId() {
+            return rootId;
+        }
+
+        /** Headers stored with the task. */
+        public Map<String, String> headers() {
+            return headers;
+        }
+
+        /** Absolute time when the task becomes ready, or null. */
+        public @Nullable Instant runAt() {
+            return runAt;
         }
 
         /** Whether the task waits for a time: a positive delay, or a run time. */
         public boolean delayed() {
             return runAt != null || (delay != null && !delay.isZero());
+        }
+
+        @Override
+        public boolean equals(@Nullable Object other) {
+            return other instanceof NewTask that
+                && identifier.equals(that.identifier)
+                && Objects.equals(payload, that.payload)
+                && Objects.equals(payloadType, that.payloadType)
+                && Objects.equals(reference, that.reference)
+                && Objects.equals(delay, that.delay)
+                && suspended == that.suspended
+                && priority == that.priority
+                && Objects.equals(dedupKey, that.dedupKey)
+                && Objects.equals(parentId, that.parentId)
+                && Objects.equals(rootId, that.rootId)
+                && headers.equals(that.headers)
+                && Objects.equals(runAt, that.runAt);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(identifier, payload, payloadType, reference, delay, suspended, priority, dedupKey, parentId, rootId,
+                headers, runAt);
+        }
+
+        @Override
+        public String toString() {
+            return "NewTask[identifier=" + identifier + ", payload=" + payload + ", payloadType=" + payloadType + ", reference=" + reference
+                + ", delay=" + delay + ", suspended=" + suspended + ", priority=" + priority + ", dedupKey=" + dedupKey
+                + ", parentId=" + parentId + ", rootId=" + rootId + ", headers=" + headers + ", runAt=" + runAt + "]";
+        }
+
+        /** Builds a {@link NewTask}. */
+        public static final class Builder {
+
+            private final String identifier;
+            private @Nullable String payload;
+            private @Nullable String payloadType;
+            private @Nullable String reference;
+            private @Nullable Duration delay;
+            private boolean suspended;
+            private int priority;
+            private @Nullable String dedupKey;
+            private @Nullable Long parentId;
+            private @Nullable Long rootId;
+            private Map<String, String> headers = Map.of();
+            private @Nullable Instant runAt;
+
+            private Builder(String identifier) {
+                this.identifier = Objects.requireNonNull(identifier, "identifier");
+            }
+
+            /** Sets the encoded payload and its codec type. */
+            public Builder payload(@Nullable String payload, @Nullable String payloadType) {
+                this.payload = payload;
+                this.payloadType = payloadType;
+                return this;
+            }
+
+            /** Sets the optional correlation reference. */
+            public Builder reference(@Nullable String reference) {
+                this.reference = reference;
+                return this;
+            }
+
+            /** Sets the relative delay before becoming ready. */
+            public Builder delay(@Nullable Duration delay) {
+                this.delay = delay;
+                return this;
+            }
+
+            /** Sets whether the task starts suspended. */
+            public Builder suspended(boolean suspended) {
+                this.suspended = suspended;
+                return this;
+            }
+
+            /** Sets the task's priority. */
+            public Builder priority(int priority) {
+                this.priority = priority;
+                return this;
+            }
+
+            /** Sets the optional deduplication key. */
+            public Builder dedupKey(@Nullable String dedupKey) {
+                this.dedupKey = dedupKey;
+                return this;
+            }
+
+            /** Sets the parent and root task ids for downstream tasks. */
+            public Builder flow(@Nullable Long parentId, @Nullable Long rootId) {
+                this.parentId = parentId;
+                this.rootId = rootId;
+                return this;
+            }
+
+            /** Sets the headers stored with the task. */
+            public Builder headers(Map<String, String> headers) {
+                this.headers = Objects.requireNonNull(headers, "headers");
+                return this;
+            }
+
+            /** Sets the absolute time when the task becomes ready. */
+            public Builder runAt(@Nullable Instant runAt) {
+                this.runAt = runAt;
+                return this;
+            }
+
+            /** Builds the immutable {@link NewTask}. */
+            public NewTask build() {
+                return new NewTask(this);
+            }
         }
     }
 
@@ -556,78 +741,310 @@ public interface TaskStore {
         }
     }
 
-    /**
-     * What a claim asks for.
-     *
-     * @param topicId               the topic to claim from
-     * @param nodeId                the node claiming, which the claimed tasks are marked with
-     * @param ordering              the topic's ordering, which decides which ready tasks may run
-     * @param limit                 the most tasks to claim, at least 1
-     * @param includePreviousOutput whether to join each identifier's latest succeeded output
-     */
-    record ClaimRequest(int topicId, int nodeId, Ordering ordering, int limit, boolean includePreviousOutput) {
-        public ClaimRequest {
-            Objects.requireNonNull(ordering, "ordering");
+    /** What a claim asks for. */
+    final class ClaimRequest {
+
+        private final int topicId;
+        private final int nodeId;
+        private final Ordering ordering;
+        private final int limit;
+        private final boolean includePreviousOutput;
+
+        private ClaimRequest(int topicId, int nodeId, Ordering ordering, int limit, boolean includePreviousOutput) {
+            this.topicId = topicId;
+            this.nodeId = nodeId;
+            this.ordering = Objects.requireNonNull(ordering, "ordering");
             if (limit < 1) {
                 throw new IllegalArgumentException("limit must be at least 1");
             }
+            this.limit = limit;
+            this.includePreviousOutput = includePreviousOutput;
         }
 
-        /** A claim without previous outputs carried over. */
-        public ClaimRequest(int topicId, int nodeId, Ordering ordering, int limit) {
-            this(topicId, nodeId, ordering, limit, false);
+        /** A request to claim up to {@code limit} ready tasks from a topic, without previous outputs. */
+        public static ClaimRequest of(int topicId, int nodeId, Ordering ordering, int limit) {
+            return new ClaimRequest(topicId, nodeId, ordering, limit, false);
+        }
+
+        /** The topic to claim from. */
+        public int topicId() {
+            return topicId;
+        }
+
+        /** The node claiming, which the claimed tasks are marked with. */
+        public int nodeId() {
+            return nodeId;
+        }
+
+        /** The topic's ordering, which decides which ready tasks may run. */
+        public Ordering ordering() {
+            return ordering;
+        }
+
+        /** The most tasks to claim, at least 1. */
+        public int limit() {
+            return limit;
+        }
+
+        /** Whether to join each identifier's latest succeeded output. */
+        public boolean includePreviousOutput() {
+            return includePreviousOutput;
+        }
+
+        /** Returns a copy specifying whether to join each identifier's latest succeeded output. */
+        public ClaimRequest withIncludePreviousOutput(boolean includePreviousOutput) {
+            return new ClaimRequest(topicId, nodeId, ordering, limit, includePreviousOutput);
+        }
+
+        @Override
+        public boolean equals(@Nullable Object other) {
+            return other instanceof ClaimRequest that
+                && topicId == that.topicId
+                && nodeId == that.nodeId
+                && ordering == that.ordering
+                && limit == that.limit
+                && includePreviousOutput == that.includePreviousOutput;
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(topicId, nodeId, ordering, limit, includePreviousOutput);
+        }
+
+        @Override
+        public String toString() {
+            return "ClaimRequest[topicId=" + topicId + ", nodeId=" + nodeId + ", ordering=" + ordering + ", limit=" + limit
+                + ", includePreviousOutput=" + includePreviousOutput + "]";
         }
     }
 
-    /**
-     * A task a claim took, as stored; the engine decodes its payload.
-     *
-     * @param attempt        the counted attempt this claim belongs to, from 1
-     * @param failures       the task's failures in a row so far, for the retry policy's backoff
-     * @param firstFailedAt  when the first of those failures was, or null if the last run didn't fail
-     * @param previousOutput the latest non-null output from a previous succeeded task for this
-     *                       identifier when requested, or null
-     */
-    record ClaimedTask(
-        long id,
-        String identifier,
-        int attempt,
-        int priority,
-        @Nullable String payload,
-        @Nullable String payloadType,
-        @Nullable String reference,
-        @Nullable Long parentId,
-        @Nullable Long rootId,
-        Instant createdAt,
-        Instant claimedAt,
-        Map<String, String> headers,
-        int failures,
-        @Nullable Instant firstFailedAt,
-        @Nullable String previousOutput
-    ) {
-        public ClaimedTask {
-            headers = Map.copyOf(headers);
+    /** A task a claim took, as stored; the engine decodes its payload. */
+    final class ClaimedTask {
+
+        private final long id;
+        private final String identifier;
+        private final int attempt;
+        private final int priority;
+        private final @Nullable String payload;
+        private final @Nullable String payloadType;
+        private final @Nullable String reference;
+        private final @Nullable Long parentId;
+        private final @Nullable Long rootId;
+        private final Instant createdAt;
+        private final Instant claimedAt;
+        private final Map<String, String> headers;
+        private final int failures;
+        private final @Nullable Instant firstFailedAt;
+        private final @Nullable String previousOutput;
+
+        private ClaimedTask(Builder builder) {
+            this.id = builder.id;
+            this.identifier = Objects.requireNonNull(builder.identifier, "identifier");
+            this.attempt = builder.attempt;
+            this.priority = builder.priority;
+            this.payload = builder.payload;
+            this.payloadType = builder.payloadType;
+            this.reference = builder.reference;
+            this.parentId = builder.parentId;
+            this.rootId = builder.rootId;
+            this.createdAt = Objects.requireNonNull(builder.createdAt, "createdAt");
+            this.claimedAt = Objects.requireNonNull(builder.claimedAt, "claimedAt");
+            this.headers = Map.copyOf(builder.headers);
+            this.failures = builder.failures;
+            this.firstFailedAt = builder.firstFailedAt;
+            this.previousOutput = builder.previousOutput;
         }
 
-        /** A claimed task without a previous output carried over. */
-        public ClaimedTask(
-            long id,
-            String identifier,
-            int attempt,
-            int priority,
-            @Nullable String payload,
-            @Nullable String payloadType,
-            @Nullable String reference,
-            @Nullable Long parentId,
-            @Nullable Long rootId,
-            Instant createdAt,
-            Instant claimedAt,
-            Map<String, String> headers,
-            int failures,
-            @Nullable Instant firstFailedAt
-        ) {
-            this(id, identifier, attempt, priority, payload, payloadType, reference, parentId, rootId, createdAt, claimedAt, headers, failures,
-                firstFailedAt, null);
+        /** Starts building a {@link ClaimedTask} with its required identity, attempt and timestamps. */
+        public static Builder builder(long id, String identifier, int attempt, Instant createdAt, Instant claimedAt) {
+            return new Builder(id, identifier, attempt, createdAt, claimedAt);
+        }
+
+        /** The task's id. */
+        public long id() {
+            return id;
+        }
+
+        /** The task's identifier. */
+        public String identifier() {
+            return identifier;
+        }
+
+        /** The counted attempt this claim belongs to, from 1. */
+        public int attempt() {
+            return attempt;
+        }
+
+        /** The task's priority. */
+        public int priority() {
+            return priority;
+        }
+
+        /** The encoded payload, or null. */
+        public @Nullable String payload() {
+            return payload;
+        }
+
+        /** The codec's payload type name, or null. */
+        public @Nullable String payloadType() {
+            return payloadType;
+        }
+
+        /** The correlation reference, or null. */
+        public @Nullable String reference() {
+            return reference;
+        }
+
+        /** The parent task id, or null. */
+        public @Nullable Long parentId() {
+            return parentId;
+        }
+
+        /** The root task id, or null. */
+        public @Nullable Long rootId() {
+            return rootId;
+        }
+
+        /** When the task was pushed. */
+        public Instant createdAt() {
+            return createdAt;
+        }
+
+        /** When this attempt was claimed. */
+        public Instant claimedAt() {
+            return claimedAt;
+        }
+
+        /** Headers stored with the task. */
+        public Map<String, String> headers() {
+            return headers;
+        }
+
+        /** The task's failures in a row so far, for the retry policy's backoff. */
+        public int failures() {
+            return failures;
+        }
+
+        /** When the first of those failures was, or null if the last run didn't fail. */
+        public @Nullable Instant firstFailedAt() {
+            return firstFailedAt;
+        }
+
+        /** The latest non-null output from a previous succeeded task for this identifier when requested, or null. */
+        public @Nullable String previousOutput() {
+            return previousOutput;
+        }
+
+        @Override
+        public boolean equals(@Nullable Object other) {
+            return other instanceof ClaimedTask that
+                && id == that.id
+                && identifier.equals(that.identifier)
+                && attempt == that.attempt
+                && priority == that.priority
+                && Objects.equals(payload, that.payload)
+                && Objects.equals(payloadType, that.payloadType)
+                && Objects.equals(reference, that.reference)
+                && Objects.equals(parentId, that.parentId)
+                && Objects.equals(rootId, that.rootId)
+                && createdAt.equals(that.createdAt)
+                && claimedAt.equals(that.claimedAt)
+                && headers.equals(that.headers)
+                && failures == that.failures
+                && Objects.equals(firstFailedAt, that.firstFailedAt)
+                && Objects.equals(previousOutput, that.previousOutput);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(id, identifier, attempt, priority, payload, payloadType, reference, parentId, rootId,
+                createdAt, claimedAt, headers, failures, firstFailedAt, previousOutput);
+        }
+
+        @Override
+        public String toString() {
+            return "ClaimedTask[id=" + id + ", identifier=" + identifier + ", attempt=" + attempt + ", priority=" + priority
+                + ", payload=" + payload + ", payloadType=" + payloadType + ", reference=" + reference + ", parentId=" + parentId
+                + ", rootId=" + rootId + ", createdAt=" + createdAt + ", claimedAt=" + claimedAt + ", headers=" + headers
+                + ", failures=" + failures + ", firstFailedAt=" + firstFailedAt + ", previousOutput=" + previousOutput + "]";
+        }
+
+        /** Builds a {@link ClaimedTask}. */
+        public static final class Builder {
+
+            private final long id;
+            private final String identifier;
+            private final int attempt;
+            private final Instant createdAt;
+            private final Instant claimedAt;
+            private int priority;
+            private @Nullable String payload;
+            private @Nullable String payloadType;
+            private @Nullable String reference;
+            private @Nullable Long parentId;
+            private @Nullable Long rootId;
+            private Map<String, String> headers = Map.of();
+            private int failures;
+            private @Nullable Instant firstFailedAt;
+            private @Nullable String previousOutput;
+
+            private Builder(long id, String identifier, int attempt, Instant createdAt, Instant claimedAt) {
+                this.id = id;
+                this.identifier = Objects.requireNonNull(identifier, "identifier");
+                this.attempt = attempt;
+                this.createdAt = Objects.requireNonNull(createdAt, "createdAt");
+                this.claimedAt = Objects.requireNonNull(claimedAt, "claimedAt");
+            }
+
+            /** Sets the task's priority. */
+            public Builder priority(int priority) {
+                this.priority = priority;
+                return this;
+            }
+
+            /** Sets the encoded payload and its codec type. */
+            public Builder payload(@Nullable String payload, @Nullable String payloadType) {
+                this.payload = payload;
+                this.payloadType = payloadType;
+                return this;
+            }
+
+            /** Sets the correlation reference. */
+            public Builder reference(@Nullable String reference) {
+                this.reference = reference;
+                return this;
+            }
+
+            /** Sets the parent and root task ids. */
+            public Builder flow(@Nullable Long parentId, @Nullable Long rootId) {
+                this.parentId = parentId;
+                this.rootId = rootId;
+                return this;
+            }
+
+            /** Sets the headers stored with the task. */
+            public Builder headers(Map<String, String> headers) {
+                this.headers = Objects.requireNonNull(headers, "headers");
+                return this;
+            }
+
+            /** Sets the consecutive failure count and when the first failure occurred. */
+            public Builder failures(int failures, @Nullable Instant firstFailedAt) {
+                this.failures = failures;
+                this.firstFailedAt = firstFailedAt;
+                return this;
+            }
+
+            /** Sets the latest non-null output from a previous succeeded task for this identifier. */
+            public Builder previousOutput(@Nullable String previousOutput) {
+                this.previousOutput = previousOutput;
+                return this;
+            }
+
+            /** Builds the immutable {@link ClaimedTask}. */
+            public ClaimedTask build() {
+                return new ClaimedTask(this);
+            }
         }
     }
 
@@ -655,31 +1072,113 @@ public interface TaskStore {
         /**
          * The task leaves the queue with this outcome, which a completion gives only as
          * {@link Outcome#SUCCEEDED} or {@link Outcome#FILTERED}.
-         *
-         * @param output what a success keeps, or a filter's reason, or null
          */
-        record Finished(Outcome outcome, @Nullable String output) implements Resolution {
-            public Finished {
+        final class Finished implements Resolution {
+
+            private final Outcome outcome;
+            private final @Nullable String output;
+
+            private Finished(Outcome outcome, @Nullable String output) {
                 if (outcome != Outcome.SUCCEEDED && outcome != Outcome.FILTERED) {
                     throw new IllegalArgumentException("A completion finishes a task as succeeded or filtered, not " + outcome);
                 }
+                this.outcome = outcome;
+                this.output = output;
+            }
+
+            /** A finished resolution with the given outcome and optional output or filter reason. */
+            public static Finished of(Outcome outcome, @Nullable String output) {
+                return new Finished(outcome, output);
+            }
+
+            /** The outcome, {@link Outcome#SUCCEEDED} or {@link Outcome#FILTERED}. */
+            public Outcome outcome() {
+                return outcome;
+            }
+
+            /** What a success keeps, or a filter's reason, or null. */
+            public @Nullable String output() {
+                return output;
+            }
+
+            @Override
+            public boolean equals(@Nullable Object other) {
+                return other instanceof Finished that
+                    && outcome == that.outcome
+                    && Objects.equals(output, that.output);
+            }
+
+            @Override
+            public int hashCode() {
+                return Objects.hash(outcome, output);
+            }
+
+            @Override
+            public String toString() {
+                return "Finished[outcome=" + outcome + ", output=" + output + "]";
             }
         }
 
-        /**
-         * The task stays in the queue, waiting.
-         *
-         * @param state   what it waits in
-         * @param delay   for {@code SCHEDULED} and {@code RETRYING}: until it becomes ready
-         * @param counted whether this attempt counts against the retry policy
-         * @param error   the failure, as a JSON object, for failed attempts
-         */
-        record Waiting(WaitState state, @Nullable Duration delay, boolean counted, @Nullable String error) implements Resolution {
-            public Waiting {
-                Objects.requireNonNull(state, "state");
+        /** The task stays in the queue, waiting. */
+        final class Waiting implements Resolution {
+
+            private final WaitState state;
+            private final @Nullable Duration delay;
+            private final boolean counted;
+            private final @Nullable String error;
+
+            private Waiting(WaitState state, @Nullable Duration delay, boolean counted, @Nullable String error) {
+                this.state = Objects.requireNonNull(state, "state");
                 if ((state == WaitState.SCHEDULED || state == WaitState.RETRYING) != (delay != null)) {
                     throw new IllegalArgumentException(state + " needs a delay exactly when it waits for a time");
                 }
+                this.delay = delay;
+                this.counted = counted;
+                this.error = error;
+            }
+
+            /** A waiting resolution for the given state, delay, counted flag, and optional error JSON. */
+            public static Waiting of(WaitState state, @Nullable Duration delay, boolean counted, @Nullable String error) {
+                return new Waiting(state, delay, counted, error);
+            }
+
+            /** What it waits in. */
+            public WaitState state() {
+                return state;
+            }
+
+            /** For {@code SCHEDULED} and {@code RETRYING}: until it becomes ready. */
+            public @Nullable Duration delay() {
+                return delay;
+            }
+
+            /** Whether this attempt counts against the retry policy. */
+            public boolean counted() {
+                return counted;
+            }
+
+            /** The failure, as a JSON object, for failed attempts. */
+            public @Nullable String error() {
+                return error;
+            }
+
+            @Override
+            public boolean equals(@Nullable Object other) {
+                return other instanceof Waiting that
+                    && state == that.state
+                    && Objects.equals(delay, that.delay)
+                    && counted == that.counted
+                    && Objects.equals(error, that.error);
+            }
+
+            @Override
+            public int hashCode() {
+                return Objects.hash(state, delay, counted, error);
+            }
+
+            @Override
+            public String toString() {
+                return "Waiting[state=" + state + ", delay=" + delay + ", counted=" + counted + ", error=" + error + "]";
             }
         }
     }

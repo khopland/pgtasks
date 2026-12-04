@@ -16,7 +16,6 @@ import java.util.Set;
 
 import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.TaskStorageException;
-import io.github.khopland.pgtasks.admin.DeadLetterQuery;
 import io.github.khopland.pgtasks.admin.NodeView;
 import io.github.khopland.pgtasks.admin.QueueState;
 import io.github.khopland.pgtasks.admin.TaskQuery;
@@ -26,7 +25,6 @@ import io.github.khopland.pgtasks.admin.TopicStatus;
 import io.github.khopland.pgtasks.spi.StoreTransaction;
 import io.github.khopland.pgtasks.spi.TaskStore;
 
-import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -105,8 +103,10 @@ public final class TaskAdmin {
                 .sorted(Comparator.comparing(TaskStore.TopicInfo::name))
                 .map(topic -> {
                     TopicSnapshot snapshot = counts.get(topic.name());
-                    return new TopicStatus(topic.name(), processing.contains(topic.name()), modules.get(topic.name()), topic.pausedAt(),
-                        snapshot == null ? null : snapshot.counts(), snapshot == null ? null : snapshot.takenAt());
+                    return TopicStatus.of(topic.name(), processing.contains(topic.name()))
+                        .withModule(modules.get(topic.name()))
+                        .withPausedAt(topic.pausedAt())
+                        .withCounts(snapshot == null ? null : snapshot.counts(), snapshot == null ? null : snapshot.takenAt());
                 })
                 .toList();
         });
@@ -141,15 +141,20 @@ public final class TaskAdmin {
 
     /** A page of a topic's dead letters, lowest id first, after {@code afterId} (0 for the first page). */
     public List<TaskView> deadLetters(String topic, long afterId, int limit) {
-        return deadLetters(topic, DeadLetterQuery.ALL.after(afterId), limit);
+        return deadLetters(topic, TaskQuery.ALL.after(afterId), limit);
     }
 
     /** A page of the dead letters that match. */
-    public List<TaskView> deadLetters(String topic, DeadLetterQuery query, int limit) {
+    public List<TaskView> deadLetters(String topic, TaskQuery query, int limit) {
+        Objects.requireNonNull(query, "query");
         checkLimit(limit);
+        if (!query.states().isEmpty() && !query.states().contains(QueueState.DEAD_LETTER)) {
+            return List.of();
+        }
+        TaskQuery dead = query.inStates(QueueState.DEAD_LETTER);
         return Unchecked.call("Reading the dead letters of " + topic, () -> {
             int id = topicId(topic);
-            return EngineCore.transact(store, transaction -> store.deadLetters(transaction, id, query, limit));
+            return EngineCore.transact(store, transaction -> store.deadLetters(transaction, id, dead, limit));
         });
     }
 
@@ -160,17 +165,22 @@ public final class TaskAdmin {
      * @return how many were revived
      */
     public int revive(String topic, Collection<Long> taskIds) {
-        return revive(topic, DeadLetterQuery.ids(Objects.requireNonNull(taskIds, "taskIds")));
+        return revive(topic, TaskQuery.ids(Objects.requireNonNull(taskIds, "taskIds")));
     }
 
     /**
-     * Revives the dead letters that match, such as those with one error type, first failed in a
-     * time range; {@link DeadLetterQuery#ALL} for every one.
+     * Revives the dead letters that match, such as those with one error type, identifier, header, or
+     * first failed in a time range; {@link TaskQuery#ALL} for every one.
      */
-    public int revive(String topic, DeadLetterQuery query) {
+    public int revive(String topic, TaskQuery query) {
+        Objects.requireNonNull(query, "query");
+        if (!query.states().isEmpty() && !query.states().contains(QueueState.DEAD_LETTER)) {
+            return 0;
+        }
+        TaskQuery dead = query.inStates(QueueState.DEAD_LETTER);
         return Unchecked.call("Reviving dead letters of " + topic, () -> {
             int id = topicId(topic);
-            int revived = inBatches(query, id, (transaction, batch, limit) -> store.revive(transaction, id, batch, limit));
+            int revived = inBatches(dead, (transaction, batch, limit) -> store.revive(transaction, id, batch, limit), deadLetterPaging(id));
             if (revived > 0) {
                 engine.wake(topic);
             }
@@ -185,14 +195,19 @@ public final class TaskAdmin {
      * @return how many were discarded
      */
     public int discard(String topic, Collection<Long> taskIds) {
-        return discard(topic, DeadLetterQuery.ids(Objects.requireNonNull(taskIds, "taskIds")));
+        return discard(topic, TaskQuery.ids(Objects.requireNonNull(taskIds, "taskIds")));
     }
 
-    /** Discards the dead letters that match; {@link DeadLetterQuery#ALL} for every one. */
-    public int discard(String topic, DeadLetterQuery query) {
+    /** Discards the dead letters that match; {@link TaskQuery#ALL} for every one. */
+    public int discard(String topic, TaskQuery query) {
+        Objects.requireNonNull(query, "query");
+        if (!query.states().isEmpty() && !query.states().contains(QueueState.DEAD_LETTER)) {
+            return 0;
+        }
+        TaskQuery dead = query.inStates(QueueState.DEAD_LETTER);
         return Unchecked.call("Discarding dead letters of " + topic, () -> {
             int id = topicId(topic);
-            int discarded = inBatches(query, id, (transaction, batch, limit) -> store.discard(transaction, id, batch, limit));
+            int discarded = inBatches(dead, (transaction, batch, limit) -> store.discard(transaction, id, batch, limit), deadLetterPaging(id));
             if (discarded > 0) {
                 engine.wake(topic);
             }
@@ -401,69 +416,22 @@ public final class TaskAdmin {
     }
 
     @FunctionalInterface
-    private interface Work<Q> {
-        List<Long> apply(StoreTransaction transaction, Q query, int limit) throws Exception;
+    private interface Work {
+        List<Long> apply(StoreTransaction transaction, TaskQuery query, int limit) throws Exception;
     }
 
-    /** How a bulk action pages through, and re-reads, the rows its query matches. */
-    private interface Paging<Q> {
-        @Nullable Collection<Long> ids(Q query);
-
-        Q after(Q query, long id);
-
-        Q withIds(Q query, Collection<Long> ids);
-
-        /** The ids of rows that match and that the action would take, read without locking them. */
-        List<Long> matching(StoreTransaction transaction, Q query, int limit) throws Exception;
+    /** Reads the ids of matching rows without locking them, for rescans after skipped locked rows. */
+    @FunctionalInterface
+    private interface Matching {
+        List<Long> ids(StoreTransaction transaction, TaskQuery query, int limit) throws Exception;
     }
 
-    /** Pages through a topic's unfinished tasks that match a query, as the store's search finds them. */
-    private Paging<TaskQuery> taskPaging(int topicId) {
-        return new Paging<>() {
-            @Override
-            public @Nullable Collection<Long> ids(TaskQuery query) {
-                return query.taskIds();
-            }
-
-            @Override
-            public TaskQuery after(TaskQuery query, long id) {
-                return query.after(id);
-            }
-
-            @Override
-            public TaskQuery withIds(TaskQuery query, Collection<Long> ids) {
-                return query.withIds(ids);
-            }
-
-            @Override
-            public List<Long> matching(StoreTransaction transaction, TaskQuery query, int limit) throws Exception {
-                return store.tasks(transaction, topicId, query, limit).stream().map(TaskView::id).toList();
-            }
-        };
+    private Matching taskPaging(int topicId) {
+        return (transaction, query, limit) -> store.tasks(transaction, topicId, query, limit).stream().map(TaskView::id).toList();
     }
 
-    private int inBatches(DeadLetterQuery query, int topicId, Work<DeadLetterQuery> work) throws Exception {
-        return inBatches(query, work, new Paging<>() {
-            @Override
-            public @Nullable Collection<Long> ids(DeadLetterQuery query) {
-                return query.taskIds();
-            }
-
-            @Override
-            public DeadLetterQuery after(DeadLetterQuery query, long id) {
-                return query.after(id);
-            }
-
-            @Override
-            public DeadLetterQuery withIds(DeadLetterQuery query, Collection<Long> ids) {
-                return new DeadLetterQuery(ids, query.afterId(), query.error(), query.failedFrom(), query.failedUntil());
-            }
-
-            @Override
-            public List<Long> matching(StoreTransaction transaction, DeadLetterQuery query, int limit) throws Exception {
-                return store.deadLetters(transaction, topicId, query, limit).stream().map(TaskView::id).toList();
-            }
-        });
+    private Matching deadLetterPaging(int topicId) {
+        return (transaction, query, limit) -> store.deadLetters(transaction, topicId, query, limit).stream().map(TaskView::id).toList();
     }
 
     /**
@@ -478,19 +446,19 @@ public final class TaskAdmin {
      * taken again, so a revived task that failed straight back is left alone. A row still locked
      * after that is left as it is, and the count says how many were taken.
      */
-    private <Q> int inBatches(Q query, Work<Q> work, Paging<Q> paging) throws Exception {
+    private int inBatches(TaskQuery query, Work work, Matching matching) throws Exception {
         Set<Long> taken = new HashSet<>();
-        Collection<Long> ids = paging.ids(query);
+        Collection<Long> ids = query.taskIds();
         if (ids == null) {
-            Q next = query;
+            TaskQuery next = query;
             while (true) {
-                Q batch = next;
+                TaskQuery batch = next;
                 List<Long> done = EngineCore.transact(store, transaction -> work.apply(transaction, batch, BATCH));
                 taken.addAll(done);
                 if (done.size() < BATCH) {
                     break;
                 }
-                next = paging.after(batch, done.stream().mapToLong(Long::longValue).max().orElseThrow());
+                next = batch.after(done.stream().mapToLong(Long::longValue).max().orElseThrow());
             }
         } else if (ids.isEmpty()) {
             return 0;
@@ -501,13 +469,13 @@ public final class TaskAdmin {
             if (round > 0) {
                 Thread.sleep(RESCAN_PAUSE.toMillis() * round);
             }
-            List<Long> left = left(query, paging, taken);
+            List<Long> left = left(query, matching, taken);
             if (left.isEmpty()) {
                 break;
             }
             for (int from = 0; from < left.size(); from += BATCH) {
                 List<Long> chunk = left.subList(from, Math.min(left.size(), from + BATCH));
-                Q byIds = paging.withIds(query, chunk);
+                TaskQuery byIds = query.withIds(chunk);
                 taken.addAll(EngineCore.transact(store, transaction -> work.apply(transaction, byIds, chunk.size())));
             }
         }
@@ -515,17 +483,17 @@ public final class TaskAdmin {
     }
 
     /** The ids of rows the query still matches that this call hasn't taken, read without locks. */
-    private <Q> List<Long> left(Q query, Paging<Q> paging, Set<Long> taken) throws Exception {
+    private List<Long> left(TaskQuery query, Matching matching, Set<Long> taken) throws Exception {
         List<Long> left = new ArrayList<>();
-        Q next = query;
+        TaskQuery next = query;
         while (true) {
-            Q page = next;
-            List<Long> found = EngineCore.transact(store, transaction -> paging.matching(transaction, page, BATCH));
+            TaskQuery page = next;
+            List<Long> found = EngineCore.transact(store, transaction -> matching.ids(transaction, page, BATCH));
             found.stream().filter(id -> !taken.contains(id)).forEach(left::add);
             if (found.size() < BATCH) {
                 return left;
             }
-            next = paging.after(page, found.getLast());
+            next = page.after(found.getLast());
         }
     }
 

@@ -490,20 +490,16 @@ final class DefaultTasks implements Tasks {
                     }
                 }
                 Creation<T> last = creations.get(indexes.getLast());
-                TaskStore.NewTask newTask = new TaskStore.NewTask(
-                    identifier,
-                    encodePayload(topic, codec, payload),
-                    codec.type(),
-                    reference,
-                    last.delay(),
-                    last.suspended(),
-                    last.priority(),
-                    last.dedupKey(),
-                    null,
-                    null,
-                    headers,
-                    last.runAt()
-                );
+                TaskStore.NewTask newTask = TaskStore.NewTask.builder(identifier)
+                    .payload(encodePayload(topic, codec, payload), codec.type())
+                    .reference(reference)
+                    .delay(last.delay())
+                    .suspended(last.suspended())
+                    .priority(last.priority())
+                    .dedupKey(last.dedupKey())
+                    .headers(headers)
+                    .runAt(last.runAt())
+                    .build();
                 if (existing.isPresent()) {
                     updates.add(new PlannedUpdate(existing.get().id(), newTask, indexes));
                 } else {
@@ -651,20 +647,17 @@ final class DefaultTasks implements Tasks {
                 headers = new LinkedHashMap<>(headers);
                 headers.putAll(creation.headers());
             }
-            tasks.add(new TaskStore.NewTask(
-                creation.identifier(),
-                encoded.containsKey(creation) ? encoded.get(creation) : encode(topic, codec, creation),
-                codec.type(),
-                creation.reference(),
-                creation.delay(),
-                creation.suspended(),
-                creation.priority(),
-                creation.dedupKey(),
-                parent == null ? null : parent.id(),
-                parent == null ? null : parent.flowRootId(),
-                headers,
-                creation.runAt()
-            ));
+            tasks.add(TaskStore.NewTask.builder(creation.identifier())
+                .payload(encoded.containsKey(creation) ? encoded.get(creation) : encode(topic, codec, creation), codec.type())
+                .reference(creation.reference())
+                .delay(creation.delay())
+                .suspended(creation.suspended())
+                .priority(creation.priority())
+                .dedupKey(creation.dedupKey())
+                .flow(parent == null ? null : parent.id(), parent == null ? null : parent.flowRootId())
+                .headers(headers)
+                .runAt(creation.runAt())
+                .build());
         }
         return tasks;
     }

@@ -90,7 +90,7 @@ class LegacyImportTest {
         try (StoreTransaction transaction = store.begin()) {
             int topic = store.findTopic(transaction, "assessment").orElseThrow();
             int node = store.registerNode(transaction, "importer-test", null);
-            List<TaskStore.ClaimedTask> claimed = store.claim(transaction, new TaskStore.ClaimRequest(topic, node, Ordering.FIFO, 10)).tasks();
+            List<TaskStore.ClaimedTask> claimed = store.claim(transaction, TaskStore.ClaimRequest.of(topic, node, Ordering.FIFO, 10)).tasks();
             assertThat(claimed).extracting(TaskStore.ClaimedTask::identifier).containsExactly("p1", "p2", "p7");
             transaction.rollback();
         }
@@ -345,11 +345,14 @@ class LegacyImportTest {
     }
 
     @Test
-    void options_validate_arguments_and_keep_four_arg_constructor() {
-        LegacyImport.Options legacy = new LegacyImport.Options("task", false, LegacyImport::topicName, TaskSchema.DEFAULT_SCHEMA);
-        assertThat(legacy.legacyZone()).isEqualTo(ZoneOffset.UTC);
-        assertThat(legacy.historyBatchSize()).isEqualTo(LegacyImport.DEFAULT_HISTORY_BATCH_SIZE);
-        assertThat(legacy.topics().test("ANY")).isTrue();
+    void options_validate_arguments_and_provide_defaults() {
+        LegacyImport.Options defaults = LegacyImport.Options.defaults();
+        assertThat(defaults.table()).isEqualTo("task");
+        assertThat(defaults.history()).isFalse();
+        assertThat(defaults.schema()).isEqualTo(TaskSchema.DEFAULT_SCHEMA);
+        assertThat(defaults.legacyZone()).isEqualTo(ZoneOffset.UTC);
+        assertThat(defaults.historyBatchSize()).isEqualTo(LegacyImport.DEFAULT_HISTORY_BATCH_SIZE);
+        assertThat(defaults.topics().test("ANY")).isTrue();
 
         assertThatThrownBy(() -> LegacyImport.Options.defaults().withHistoryBatchSize(0))
             .isInstanceOf(IllegalArgumentException.class)

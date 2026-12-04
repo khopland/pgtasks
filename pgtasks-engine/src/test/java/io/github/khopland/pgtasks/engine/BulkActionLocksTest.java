@@ -10,7 +10,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
 import io.github.khopland.pgtasks.TopicRef;
-import io.github.khopland.pgtasks.admin.DeadLetterQuery;
 import io.github.khopland.pgtasks.admin.TaskQuery;
 import io.github.khopland.pgtasks.postgres.PostgresTaskStore;
 import io.github.khopland.pgtasks.spi.TaskStore;
@@ -98,7 +97,7 @@ class BulkActionLocksTest {
         database.execute("UPDATE pgtasks.queue SET state = 'dead_letter', failures = 1, first_failed_at = now()");
         lock(ids.getFirst());
 
-        assertThat(engine.admin().revive(WORK.name(), DeadLetterQuery.ALL)).isEqualTo(3);
+        assertThat(engine.admin().revive(WORK.name(), TaskQuery.ALL)).isEqualTo(3);
         assertThat(database.count("SELECT count(*) FROM pgtasks.queue WHERE state = 'dead_letter'")).isZero();
     }
 
@@ -140,7 +139,7 @@ class BulkActionLocksTest {
         // Keep the lock through every rescan.
         Connection kept = holder.getAndSet(null);
         try {
-            assertThat(engine.admin().discard(WORK.name(), DeadLetterQuery.ALL)).isEqualTo(2);
+            assertThat(engine.admin().discard(WORK.name(), TaskQuery.ALL)).isEqualTo(2);
         } finally {
             kept.rollback();
             kept.close();

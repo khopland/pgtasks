@@ -158,10 +158,10 @@ final class CircuitBreakerTest {
         for (int attempt = 1; attempt <= 2; attempt++) {
             Duration delay = Duration.ofSeconds(attempt == 1 ? 1 : 60);
             TaskStore.ClaimedTask claim = transact(store, transaction -> store.claim(transaction,
-                new TaskStore.ClaimRequest(topicId, other, Ordering.FIFO, 1))).tasks().getFirst();
+                TaskStore.ClaimRequest.of(topicId, other, Ordering.FIFO, 1))).tasks().getFirst();
             transact(store, transaction -> {
                 store.complete(transaction, topicId, other, List.of(new TaskStore.Completion(claim.id(), claim.attempt(), claim.claimedAt(),
-                    new TaskStore.Resolution.Waiting(TaskStore.WaitState.RETRYING, delay, true, null))));
+                    TaskStore.Resolution.Waiting.of(TaskStore.WaitState.RETRYING, delay, true, null))));
                 return null;
             });
             if (attempt == 1) {

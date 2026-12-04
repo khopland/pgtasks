@@ -157,7 +157,7 @@ public abstract class CompletionTck extends StoreTck {
         assertThat(first.failures()).isZero();
         assertThat(first.firstFailedAt()).isNull();
 
-        fixture.complete(topic, node, first, new TaskStore.Resolution.Waiting(TaskStore.WaitState.RETRYING, Duration.ZERO, false,
+        fixture.complete(topic, node, first, TaskStore.Resolution.Waiting.of(TaskStore.WaitState.RETRYING, Duration.ZERO, false,
             "{\"message\":\"downstream down\"}"));
 
         TaskView view = fixture.view(id).orElseThrow();
@@ -206,7 +206,7 @@ public abstract class CompletionTck extends StoreTck {
         ClaimedTask claimed = fixture.claim(topic, node).getFirst();
         assertThat(claimed.failures()).isEqualTo(1);
 
-        fixture.complete(topic, node, claimed, new TaskStore.Resolution.Waiting(waiting, delay, false, null));
+        fixture.complete(topic, node, claimed, TaskStore.Resolution.Waiting.of(waiting, delay, false, null));
 
         TaskView view = fixture.view(id).orElseThrow();
         assertThat(view.failures()).as("the run didn't fail, so a time budget and the backoff start afresh").isZero();
@@ -260,7 +260,7 @@ public abstract class CompletionTck extends StoreTck {
         Instant firstFailed = fixture.view(id).orElseThrow().firstFailedAt();
         ClaimedTask claimed = fixture.claim(topic, node).getFirst();
 
-        fixture.complete(topic, node, claimed, new TaskStore.Resolution.Waiting(TaskStore.WaitState.RETRYING, Duration.ZERO, false, null));
+        fixture.complete(topic, node, claimed, TaskStore.Resolution.Waiting.of(TaskStore.WaitState.RETRYING, Duration.ZERO, false, null));
 
         TaskView view = fixture.view(id).orElseThrow();
         assertThat(view.failures()).as("handed back unrun, as on stop: not a run that ended").isEqualTo(1);
@@ -274,7 +274,7 @@ public abstract class CompletionTck extends StoreTck {
         String refused = "{\"message\":\"refused\",\"type\":\"java.net.ConnectException\"}";
         for (ClaimedTask claimed : fixture.claim(topic, node, Ordering.FIFO, 10)) {
             TaskStore.Resolution resolution = switch (claimed.identifier()) {
-                case "a", "b" -> new TaskStore.Resolution.Waiting(TaskStore.WaitState.RETRYING, Duration.ofHours(1), false, refused);
+                case "a", "b" -> TaskStore.Resolution.Waiting.of(TaskStore.WaitState.RETRYING, Duration.ofHours(1), false, refused);
                 case "c" -> StoreFixture.deadLetter();
                 default -> StoreFixture.succeeded();
             };

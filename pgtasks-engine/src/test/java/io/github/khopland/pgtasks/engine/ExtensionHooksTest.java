@@ -416,7 +416,7 @@ class ExtensionHooksTest {
         assertThatThrownBy(() -> kept.context.claimGate((topic, wanted) -> ClaimGate.Permit.ANY))
             .isInstanceOf(IllegalStateException.class).hasMessageContaining("kept registered a claim gate after it was installed");
         assertThatThrownBy(() -> kept.context.onStart(() -> { })).isInstanceOf(IllegalStateException.class);
-        assertThat(kept.context.store()).as("the rest of the context still works").isNotNull();
+        assertThat(kept.context.clock()).as("the rest of the context still works").isNotNull();
         assertThat(engine.extension(Kept.class)).containsSame(kept);
         assertThat(engine.extension(Audit.class)).isEmpty();
 
@@ -699,13 +699,17 @@ class ExtensionHooksTest {
     void a_channel_reload_gets_the_payloads() throws Exception {
         InMemoryTaskStore store = new InMemoryTaskStore();
         List<Set<String>> reloads = new CopyOnWriteArrayList<>();
-        Kept sender = new Kept("sender");
+        ExtensionContext.Channel[] channel = new ExtensionContext.Channel[1];
+        ExtensionContext[] senderContext = new ExtensionContext[1];
         try (TaskEngine listening = builder(store).extension(Extension.of("listening", context -> context.channel("pause", reloads::add))).build().start();
-             TaskEngine sending = builder(store).extension(sender).build().start()) {
+             TaskEngine sending = builder(store).extension(Extension.of("sender", context -> {
+                 senderContext[0] = context;
+                 channel[0] = context.channel("pause", () -> { });
+             })).build().start()) {
             EngineFixture.await("the heartbeat's reload", Duration.ofSeconds(5), () -> reloads.contains(Set.of()));
-            sender.context.transact("Telling", transaction -> {
-                sender.context.store().send(transaction, "pause", "orders");
-                sender.context.store().send(transaction, "pause", "payments");
+            senderContext[0].transact("Telling", transaction -> {
+                channel[0].send(transaction, "orders");
+                channel[0].send(transaction, "payments");
                 return null;
             });
             assertThatThrownBy(() -> builder(store).extension(Extension.of("x", context -> context.channel("job", () -> { }))).build())

@@ -86,8 +86,8 @@ public abstract class OperatorTck extends StoreTck {
     void unfinished_tasks_are_found_by_identifier_reference_state_header_and_when_they_were_pushed() throws SQLException {
         StoreFixture fixture = setUp();
         Tasks tasks = everyState(fixture);
-        long tagged = StoreFixture.id(fixture.push(topic, Insertion.APPEND, new NewTask("person-7", null, null, "case-42", null, false, 0, null, null, null,
-            Map.of("tenant", "north"))).getFirst());
+        long tagged = StoreFixture.id(fixture.push(topic, Insertion.APPEND, NewTask.builder("person-7")
+            .reference("case-42").headers(Map.of("tenant", "north")).build()).getFirst());
         Instant now = fixture.store().clock().instant();
 
         assertThat(search(fixture, TaskQuery.ALL.withIdentifier("person-7"), 10)).containsExactly(tagged);
@@ -104,6 +104,11 @@ public abstract class OperatorTck extends StoreTck {
         assertThat(search(fixture, TaskQuery.ALL.createdBetween(null, now.minus(Duration.ofHours(1))), 10)).isEmpty();
         assertThat(search(fixture, TaskQuery.ALL.withIdentifier("person-7").inStates(QueueState.SUSPENDED), 10)).as("every condition holds").isEmpty();
         assertThat(search(fixture, TaskQuery.ids(List.of(tasks.ready(), 999_999L)), 10)).containsExactly(tasks.ready());
+        assertThat(search(fixture, TaskQuery.ALL.withError("gave up"), 10)).containsExactly(tasks.deadLetter());
+        assertThat(search(fixture, TaskQuery.ALL.withError("boom").inStates(QueueState.RETRYING), 10)).containsExactly(tasks.retrying());
+        assertThat(search(fixture, TaskQuery.ALL.failedBetween(now.minus(Duration.ofHours(1)), now.plus(Duration.ofHours(1))), 10))
+            .containsExactly(tasks.retrying(), tasks.deadLetter());
+        assertThat(search(fixture, TaskQuery.ALL.failedBetween(now.plus(Duration.ofHours(1)), null), 10)).isEmpty();
     }
 
     private List<Long> release(StoreFixture fixture, TaskQuery query, int limit) throws SQLException {

@@ -9,37 +9,11 @@ import java.util.Objects;
 import org.jspecify.annotations.Nullable;
 
 /**
- * A task to push.
+ * A task to push. Start from {@link #of(String, Object)} and refine with the {@code with*} methods.
  *
- * @param identifier the application key, at most {@value #MAX_KEY_BYTES} bytes in UTF-8
- * @param payload    the payload, encoded with the topic's codec
- * @param reference  an optional correlation value, at most {@value #MAX_KEY_BYTES} bytes in UTF-8
- * @param delay      if set, the task waits this long before it becomes ready; at most a
- *                   thousand years
- * @param suspended  if set, the task waits until something releases it
- * @param priority   higher runs first; 0 by default, which keeps plain FIFO order
- * @param dedupKey   if set, at most one unfinished task per key and topic exists; a push with a
- *                   key that is already queued is reported as a duplicate and not stored. At most
- *                   {@value #MAX_KEY_BYTES} bytes in UTF-8
- * @param headers    names and values stored with the task, such as a correlation id. The
- *                   engine's observers add their own when the task is pushed, such as the
- *                   current trace's propagation headers; these win over theirs
- * @param runAt      if set, the task waits until this time before it becomes ready, by the
- *                   store's clock (the database's, on Postgres). A time that has come when the
- *                   push is written, the past included, makes it ready at once. Within the
- *                   years 1 to 9999
+ * @param <T> the payload type
  */
-public record Creation<T>(
-    String identifier,
-    @Nullable T payload,
-    @Nullable String reference,
-    @Nullable Duration delay,
-    boolean suspended,
-    int priority,
-    @Nullable String dedupKey,
-    Map<String, String> headers,
-    @Nullable Instant runAt
-) {
+public final class Creation<T> {
 
     /**
      * The longest identifier, reference or dedup key, in bytes of UTF-8. The store indexes them,
@@ -48,7 +22,27 @@ public record Creation<T>(
      */
     public static final int MAX_KEY_BYTES = 2048;
 
-    public Creation {
+    private final String identifier;
+    private final @Nullable T payload;
+    private final @Nullable String reference;
+    private final @Nullable Duration delay;
+    private final boolean suspended;
+    private final int priority;
+    private final @Nullable String dedupKey;
+    private final Map<String, String> headers;
+    private final @Nullable Instant runAt;
+
+    private Creation(
+        String identifier,
+        @Nullable T payload,
+        @Nullable String reference,
+        @Nullable Duration delay,
+        boolean suspended,
+        int priority,
+        @Nullable String dedupKey,
+        Map<String, String> headers,
+        @Nullable Instant runAt
+    ) {
         Objects.requireNonNull(identifier, "identifier");
         if (identifier.isEmpty()) {
             throw new IllegalArgumentException("identifier must not be empty");
@@ -61,12 +55,77 @@ public record Creation<T>(
         if ((delay != null ? 1 : 0) + (runAt != null ? 1 : 0) + (suspended ? 1 : 0) > 1) {
             throw new IllegalArgumentException("a creation is either delayed, due at a time or suspended");
         }
-        headers = Headers.copy(headers);
+        this.identifier = identifier;
+        this.payload = payload;
+        this.reference = reference;
+        this.delay = delay;
+        this.suspended = suspended;
+        this.priority = priority;
+        this.dedupKey = dedupKey;
+        this.headers = Headers.copy(headers);
+        this.runAt = runAt;
     }
 
     /** A task with this identifier and payload: appended, ready at once, priority 0, no headers. */
-    public static <T> Creation<T> of(String identifier, T payload) {
+    public static <T> Creation<T> of(String identifier, @Nullable T payload) {
         return new Creation<>(identifier, payload, null, null, false, 0, null, Map.of(), null);
+    }
+
+    /** The application key, at most {@value #MAX_KEY_BYTES} bytes in UTF-8. */
+    public String identifier() {
+        return identifier;
+    }
+
+    /** The payload, encoded with the topic's codec, or null if the task has none. */
+    public @Nullable T payload() {
+        return payload;
+    }
+
+    /** An optional correlation value, at most {@value #MAX_KEY_BYTES} bytes in UTF-8. */
+    public @Nullable String reference() {
+        return reference;
+    }
+
+    /** If set, the task waits this long before it becomes ready; at most a thousand years. */
+    public @Nullable Duration delay() {
+        return delay;
+    }
+
+    /** If set, the task waits until something releases it. */
+    public boolean suspended() {
+        return suspended;
+    }
+
+    /** Higher runs first; 0 by default, which keeps plain FIFO order. */
+    public int priority() {
+        return priority;
+    }
+
+    /**
+     * If set, at most one unfinished task per key and topic exists; a push with a key that is
+     * already queued is reported as a duplicate and not stored. At most {@value #MAX_KEY_BYTES}
+     * bytes in UTF-8.
+     */
+    public @Nullable String dedupKey() {
+        return dedupKey;
+    }
+
+    /**
+     * Names and values stored with the task, such as a correlation id. The engine's observers add
+     * their own when the task is pushed, such as the current trace's propagation headers; these
+     * win over theirs.
+     */
+    public Map<String, String> headers() {
+        return headers;
+    }
+
+    /**
+     * If set, the task waits until this time before it becomes ready, by the store's clock (the
+     * database's, on Postgres). A time that has come when the push is written, the past included,
+     * makes it ready at once. Within the years 1 to 9999.
+     */
+    public @Nullable Instant runAt() {
+        return runAt;
     }
 
     /** A correlation value to look the task up by; see {@link #reference()}. */
@@ -82,7 +141,7 @@ public record Creation<T>(
     /**
      * Waits until this time, by the store's clock, before the task becomes ready: the absolute
      * form of {@link #withDelay}, for work due at a moment rather than after a while. A time that
-     * has come when the push is written, the past included, makes the task ready at once. Replaces
+     * has come when the push is written, the past included, makes it ready at once. Replaces
      * a delay or a suspension.
      */
     public Creation<T> withRunAt(Instant runAt) {
@@ -114,5 +173,31 @@ public record Creation<T>(
         Map<String, String> merged = new LinkedHashMap<>(this.headers);
         merged.putAll(Headers.copy(headers));
         return new Creation<>(identifier, payload, reference, delay, suspended, priority, dedupKey, merged, runAt);
+    }
+
+    @Override
+    public boolean equals(@Nullable Object other) {
+        return other instanceof Creation<?> that
+            && identifier.equals(that.identifier)
+            && Objects.equals(payload, that.payload)
+            && Objects.equals(reference, that.reference)
+            && Objects.equals(delay, that.delay)
+            && suspended == that.suspended
+            && priority == that.priority
+            && Objects.equals(dedupKey, that.dedupKey)
+            && headers.equals(that.headers)
+            && Objects.equals(runAt, that.runAt);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(identifier, payload, reference, delay, suspended, priority, dedupKey, headers, runAt);
+    }
+
+    @Override
+    public String toString() {
+        return "Creation[identifier=" + identifier + ", payload=" + payload + ", reference=" + reference + ", delay=" + delay
+            + ", suspended=" + suspended + ", priority=" + priority + ", dedupKey=" + dedupKey + ", headers=" + headers
+            + ", runAt=" + runAt + "]";
     }
 }

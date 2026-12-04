@@ -132,6 +132,11 @@ public final class ClusterRateLimit implements Extension {
         this(SharedWindows::new);
     }
 
+    @Override
+    public String name() {
+        return "ClusterRateLimit";
+    }
+
     /** With other counters, for tests. */
     ClusterRateLimit(Function<ExtensionContext, Counters> counters) {
         this.counters = Objects.requireNonNull(counters, "counters");

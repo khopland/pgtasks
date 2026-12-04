@@ -7,7 +7,7 @@ import java.util.List;
 
 import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.Ordering;
-import io.github.khopland.pgtasks.admin.DeadLetterQuery;
+import io.github.khopland.pgtasks.admin.TaskQuery;
 import io.github.khopland.pgtasks.admin.TaskView;
 import io.github.khopland.pgtasks.spi.TaskStore;
 import io.github.khopland.pgtasks.spi.TaskStore.ClaimedTask;
@@ -104,14 +104,15 @@ public abstract class DeadLetterTck extends StoreTck {
         long gaveUp = deadLetter(fixture, topic, "a");
         long refusedId = fixture.push(topic, "b");
         ClaimedTask claimed = fixture.claim(topic, node).stream().filter(task -> task.id() == refusedId).findFirst().orElseThrow();
-        fixture.complete(topic, node, claimed, new TaskStore.Resolution.Waiting(
+        fixture.complete(topic, node, claimed, TaskStore.Resolution.Waiting.of(
             TaskStore.WaitState.DEAD_LETTER, null, true, "{\"message\":\"refused\",\"type\":\"java.net.ConnectException\"}"));
         long later = deadLetter(fixture, topic, "c");
-        DeadLetterQuery all = DeadLetterQuery.ALL;
+        TaskQuery all = TaskQuery.ALL;
         Instant now = fixture.store().clock().instant();
 
         assertThat(find(fixture, all.withError("java.net.ConnectException"))).containsExactly(refusedId);
         assertThat(find(fixture, all.withError("gave up"))).containsExactly(gaveUp, later);
+        assertThat(find(fixture, all.withIdentifier("b"))).containsExactly(refusedId);
         assertThat(find(fixture, all.failedBetween(now.plusSeconds(3600), null))).isEmpty();
         assertThat(find(fixture, all.failedBetween(now.minusSeconds(3600), now.plusSeconds(3600)))).hasSize(3);
 
@@ -122,7 +123,7 @@ public abstract class DeadLetterTck extends StoreTck {
         assertThat(discarded).containsExactly(refusedId);
     }
 
-    private List<Long> find(StoreFixture fixture, DeadLetterQuery query) throws SQLException {
+    private List<Long> find(StoreFixture fixture, TaskQuery query) throws SQLException {
         return fixture.inTransaction(transaction -> fixture.store().deadLetters(transaction, topic, query, 10)).stream().map(TaskView::id).toList();
     }
 

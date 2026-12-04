@@ -85,6 +85,11 @@ public final class CircuitBreaker implements Extension {
     }
 
     @Override
+    public String name() {
+        return "CircuitBreaker";
+    }
+
+    @Override
     public List<SettingKey<?>> settings() {
         return List.of(ENABLED, OPENS_AT, WINDOW, MIN_TASKS, PROBE_EVERY);
     }

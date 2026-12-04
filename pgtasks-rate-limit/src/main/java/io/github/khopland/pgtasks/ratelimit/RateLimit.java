@@ -35,6 +35,11 @@ public final class RateLimit implements Extension {
     }
 
     @Override
+    public String name() {
+        return "RateLimit";
+    }
+
+    @Override
     public List<SettingKey<?>> settings() {
         return List.of(PER_SECOND, BURST);
     }

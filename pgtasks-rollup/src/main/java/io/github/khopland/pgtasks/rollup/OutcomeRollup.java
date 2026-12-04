@@ -107,6 +107,11 @@ public final class OutcomeRollup implements Extension {
     }
 
     @Override
+    public String name() {
+        return "OutcomeRollup";
+    }
+
+    @Override
     public List<SettingKey<?>> engineSettings() {
         return List.of(ZONE, COMPACT_INTERVAL);
     }

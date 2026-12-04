@@ -89,7 +89,7 @@ class SchemaUpgradeTest {
         assertThat(fixture.inTransaction(transaction -> fixture.store().retention(transaction)).get(topic)).isNotEmpty();
 
         // The dedup key still holds while its task is unfinished.
-        NewTask again = new NewTask("keyed-again", null, null, null, null, false, 0, UpgradeSeed.KEY, null, null, Map.of());
+        NewTask again = NewTask.builder("keyed-again").dedupKey(UpgradeSeed.KEY).build();
         assertThat(fixture.push(topic, Insertion.APPEND, again).getFirst().status()).isEqualTo(Pushed.Status.DUPLICATE);
 
         // A new node takes over: the old node's claim is requeued, the operator revives and releases.
@@ -140,16 +140,16 @@ class SchemaUpgradeTest {
         fixture.push(topic, "carried");
         int afterUpgrade = fixture.node("after-upgrade");
         ClaimedTask firstCarried = fixture.inTransaction(transaction -> fixture.store()
-            .claim(transaction, new TaskStore.ClaimRequest(topic, afterUpgrade, Ordering.FIFO, 10, true)).tasks()).getFirst();
+            .claim(transaction, TaskStore.ClaimRequest.of(topic, afterUpgrade, Ordering.FIFO, 10).withIncludePreviousOutput(true)).tasks()).getFirst();
         assertThat(firstCarried.previousOutput()).isNull();
         fixture.inTransaction(transaction -> {
             fixture.store().complete(transaction, topic, afterUpgrade,
-                List.of(StoreFixture.completion(firstCarried, new Resolution.Finished(Outcome.SUCCEEDED, "v1"))), true);
+                List.of(StoreFixture.completion(firstCarried, Resolution.Finished.of(Outcome.SUCCEEDED, "v1"))), true);
             return null;
         });
         fixture.push(topic, "carried");
         ClaimedTask secondCarried = fixture.inTransaction(transaction -> fixture.store()
-            .claim(transaction, new TaskStore.ClaimRequest(topic, afterUpgrade, Ordering.FIFO, 10, true)).tasks()).getFirst();
+            .claim(transaction, TaskStore.ClaimRequest.of(topic, afterUpgrade, Ordering.FIFO, 10).withIncludePreviousOutput(true)).tasks()).getFirst();
         assertThat(secondCarried.previousOutput()).isEqualTo("v1");
         fixture.complete(topic, afterUpgrade, secondCarried, StoreFixture.succeeded());
     }

@@ -51,7 +51,7 @@ class PostgresTimeTest {
         try (StoreTransaction transaction = fixture.store().begin()) {
             sleep(transaction, Duration.ofMillis(1500));
             fixture.store().push(transaction, topic, Insertion.APPEND,
-                List.of(new TaskStore.NewTask("a", null, null, null, Duration.ofSeconds(2), false, 0, null, null, null, Map.of())));
+                List.of(TaskStore.NewTask.builder("a").delay(Duration.ofSeconds(2)).build()));
 
             try (PreparedStatement statement = transaction.connection().prepareStatement(
                 "SELECT q.state::text, q.run_at, t.created_at, clock_timestamp() FROM pgtasks.queue q JOIN pgtasks.task t ON t.id = q.task_id");
@@ -73,7 +73,7 @@ class PostgresTimeTest {
             Instant runAt = databaseNow(transaction).plusMillis(500);
             sleep(transaction, Duration.ofSeconds(1));
             fixture.store().push(transaction, topic, Insertion.APPEND,
-                List.of(new TaskStore.NewTask("a", null, null, null, null, false, 0, null, null, null, Map.of(), runAt)));
+                List.of(TaskStore.NewTask.builder("a").runAt(runAt).build()));
 
             try (PreparedStatement statement = transaction.connection().prepareStatement("SELECT state::text FROM pgtasks.queue");
                  ResultSet resultSet = statement.executeQuery()) {

@@ -16,7 +16,6 @@ import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.Ordering;
 import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.TopicRef;
-import io.github.khopland.pgtasks.admin.DeadLetterQuery;
 import io.github.khopland.pgtasks.admin.QueueState;
 import io.github.khopland.pgtasks.admin.TaskQuery;
 import io.github.khopland.pgtasks.admin.TaskView;
@@ -88,12 +87,12 @@ class AdminTest {
         tester.awaitIdle();
         assertThat(engine.admin().find(revived).orElseThrow().state()).isEqualTo("succeeded");
 
-        assertThat(engine.admin().discard("work", DeadLetterQuery.ALL)).isEqualTo(1);
+        assertThat(engine.admin().discard("work", TaskQuery.ALL)).isEqualTo(1);
         TaskView gone = engine.admin().find(discarded).orElseThrow();
         assertThat(gone.finished()).isTrue();
         assertThat(gone.state()).isEqualTo("failed");
         assertThat(engine.admin().deadLetters("work", 0, 10)).isEmpty();
-        assertThatThrownBy(() -> engine.admin().revive("missing", DeadLetterQuery.ALL)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("missing");
+        assertThatThrownBy(() -> engine.admin().revive("missing", TaskQuery.ALL)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("missing");
     }
 
     @Test

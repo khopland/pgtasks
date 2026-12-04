@@ -28,6 +28,32 @@ break the API; the schema only ever moves forward, with migrations the store app
   `outcome-history` view shows today, last-30-days, and year-over-year totals in the endpoint and
   dashboard.
 
+### Changed
+
+- **Breaking (pre-1.0):** Replaced extensible public `record` types with `public final class` value
+  types (`Creation`, `Task`, `TaskView`, `TopicStatus`, `NodeView`, `TaskQuery`,
+  `TaskStore.NewTask`, `TaskStore.ClaimRequest`, `TaskStore.ClaimedTask`,
+  `TaskStore.Resolution.Finished`, `TaskStore.Resolution.Waiting`, `LegacyImport.Options`,
+  `TaskProperties`, `TaskDashboardProperties`, `TaskEndpointProperties`) so fields can be added in
+  1.x minor releases without breaking canonical constructors or accumulating telescoping overloads.
+  All accessor names are unchanged; construct via static factories (`of`, `defaults`, `builder`).
+- **Breaking (pre-1.0):** Unified `DeadLetterQuery` into `TaskQuery`: added `withError` and
+  `failedBetween` to `TaskQuery`, updated `TaskAdmin` and `TaskStore` (`deadLetters`, `revive`,
+  `discard`) to accept `TaskQuery`, and removed `DeadLetterQuery`. Dead-letter operations can now
+  filter by identifier, reference, header, and creation time as well as error and failure time, and
+  `TaskAdmin.tasks` / `TaskStore.tasks` can filter retrying tasks by error and failure time.
+- Documented 1.0+ module compatibility tiers (`pgtasks-api` / core engine / starter vs.
+  `engine.extension` vs. `pgtasks-spi`), made `Extension.name()`'s role as a permanent
+  `pgtasks.extension_data` and lease namespace explicit in Javadoc and `docs/extensions.md`, and
+  pinned explicit `name()` overrides on the shipped extensions.
+
+### Removed
+
+- **Breaking (pre-1.0):** Removed `DeadLetterQuery` (replaced by `TaskQuery`).
+- **Breaking (pre-1.0):** Removed `ExtensionContext.store()`; extensions access storage through
+  `data()`, `transact()`, `tasks(transaction)`, `channel()`, `admin()`, or a `StoreCapability`
+  (whose `StoreCapability.create(type, store)` still receives `TaskStore`).
+
 ## [0.2.0] - 2026-12-04
 
 ### Added

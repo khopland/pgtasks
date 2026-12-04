@@ -126,6 +126,11 @@ public final class Recurring implements Extension {
     }
 
     @Override
+    public String name() {
+        return "Recurring";
+    }
+
+    @Override
     public List<SettingKey<?>> engineSettings() {
         return List.of(INTERVAL);
     }

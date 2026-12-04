@@ -69,7 +69,7 @@ final class BatchRun<T> {
     private static final Logger LOGGER = LoggerFactory.getLogger(BatchRun.class);
 
     /** A task handed back unrun: ready again at once, without an attempt counted. */
-    static final Resolution RELEASE = new Resolution.Waiting(WaitState.RETRYING, Duration.ZERO, false, null);
+    static final Resolution RELEASE = Resolution.Waiting.of(WaitState.RETRYING, Duration.ZERO, false, null);
 
     private final TopicWorker<T> worker;
     private final EngineCore core;
@@ -245,7 +245,7 @@ final class BatchRun<T> {
         String error = ErrorJson.of("The batch failed unexpectedly", e);
         List<Completion> failures = claims.values().stream()
             .map(claim -> new Completion(claim.id(), claim.attempt(), claim.claimedAt(),
-                new Resolution.Waiting(WaitState.RETRYING, UNEXPECTED_BACKOFF, true, error)))
+                Resolution.Waiting.of(WaitState.RETRYING, UNEXPECTED_BACKOFF, true, error)))
             .toList();
         try {
             core.transactRetrying("Recording a failed batch in " + topic.ref(), transaction -> core.store().completeMatching(transaction, worker.topicId(), core.nodeId(), failures));
@@ -263,9 +263,14 @@ final class BatchRun<T> {
     }
 
     private Task<T> task(ClaimedTask claim, @Nullable T payload) {
-        return new Task<>(worker.topic().ref(), claim.id(), claim.identifier(), payload, claim.attempt(), claim.reference(),
-            claim.parentId(), claim.rootId(), claim.createdAt(), claim.claimedAt(), SafeObserver.storable(claim.headers()),
-            claim.previousOutput());
+        return Task.builder(worker.topic().ref(), claim.id(), claim.identifier(), claim.attempt(), claim.createdAt(), claim.claimedAt())
+            .payload(payload)
+            .reference(claim.reference())
+            .parentId(claim.parentId())
+            .rootId(claim.rootId())
+            .headers(SafeObserver.storable(claim.headers()))
+            .previousOutput(claim.previousOutput())
+            .build();
     }
 
     /** The task's own observation, asked for once; see {@link TaskObserver.BatchObservation#task}. */
@@ -690,28 +695,28 @@ final class BatchRun<T> {
     private Completion completion(ClaimedTask claim, Decision decision, boolean asProbe) {
         Retry retry = worker.topic().settings().retry();
         Resolution resolution = switch (decision) {
-            case Decision.Success success -> new Resolution.Finished(Outcome.SUCCEEDED, capped(success.output()));
-            case Decision.Filtered filtered -> new Resolution.Finished(Outcome.FILTERED, capped(filtered.reason()));
-            case Decision.Suspended ignored -> new Resolution.Waiting(WaitState.SUSPENDED, null, false, null);
-            case Decision.Later later -> new Resolution.Waiting(WaitState.SCHEDULED, later.delay(), false, null);
+            case Decision.Success success -> Resolution.Finished.of(Outcome.SUCCEEDED, capped(success.output()));
+            case Decision.Filtered filtered -> Resolution.Finished.of(Outcome.FILTERED, capped(filtered.reason()));
+            case Decision.Suspended ignored -> Resolution.Waiting.of(WaitState.SUSPENDED, null, false, null);
+            case Decision.Later later -> Resolution.Waiting.of(WaitState.SCHEDULED, later.delay(), false, null);
             case Decision.Failed failed -> {
                 String error = ErrorJson.of(failed.message(), failed.cause());
                 // The backoff follows the failures in a row, counted or not, so it keeps growing through an outage.
                 yield switch (retry.classify(failed.cause())) {
-                    case NOT_COUNTED -> new Resolution.Waiting(WaitState.RETRYING, retry.uncountedBackoff(claim.failures() + 1, core.random()), false, error);
+                    case NOT_COUNTED -> Resolution.Waiting.of(WaitState.RETRYING, retry.uncountedBackoff(claim.failures() + 1, core.random()), false, error);
                     case DEAD_LETTER -> {
                         taskFaults.add(claim.id());
-                        yield new Resolution.Waiting(WaitState.DEAD_LETTER, null, true, error);
+                        yield Resolution.Waiting.of(WaitState.DEAD_LETTER, null, true, error);
                     }
                     // A probe fails while a gate holds the topic back: likely for what made it hold, not for the task.
                     case COUNTED -> {
                         if (asProbe) {
-                            yield new Resolution.Waiting(WaitState.RETRYING, retry.uncountedBackoff(claim.failures() + 1, core.random()), false, error);
+                            yield Resolution.Waiting.of(WaitState.RETRYING, retry.uncountedBackoff(claim.failures() + 1, core.random()), false, error);
                         }
                         Duration backoff = retry.backoff(claim.failures() + 1, core.random());
                         yield retry.allowsAnotherAfter(claim.attempt(), claim.firstFailedAt(), core.clock().instant(), backoff)
-                            ? new Resolution.Waiting(WaitState.RETRYING, backoff, true, error)
-                            : new Resolution.Waiting(WaitState.DEAD_LETTER, null, true, error);
+                            ? Resolution.Waiting.of(WaitState.RETRYING, backoff, true, error)
+                            : Resolution.Waiting.of(WaitState.DEAD_LETTER, null, true, error);
                     }
                 };
             }

@@ -35,7 +35,6 @@ import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.Ordering;
 import io.github.khopland.pgtasks.Pushed;
 import io.github.khopland.pgtasks.SchemaMode;
-import io.github.khopland.pgtasks.admin.DeadLetterQuery;
 import io.github.khopland.pgtasks.admin.NodeView;
 import io.github.khopland.pgtasks.admin.QueueCounts;
 import io.github.khopland.pgtasks.admin.QueueState;
@@ -503,9 +502,14 @@ public final class PostgresTaskStore implements TaskStore {
             JOIN pgtasks.topic tp ON tp.id = q.topic_id
             WHERE q.topic_id = :topic::integer AND q.state = 'dead_letter' AND q.task_id > :after::bigint
               AND (:all::boolean OR q.task_id = ANY (:ids::bigint[]))
+              AND (:identifier::text IS NULL OR q.identifier = :identifier::text)
+              AND (:reference::text IS NULL OR t.reference = :reference::text)
+              AND (:header::text IS NULL OR t.headers @> jsonb_build_object(:header::text, :header_value::text))
+              AND (:created_from::timestamptz IS NULL OR t.created_at >= :created_from::timestamptz)
+              AND (:created_until::timestamptz IS NULL OR t.created_at < :created_until::timestamptz)
               AND (:error::text IS NULL OR coalesce(t.error->>'type', t.error->>'message', 'unknown') = :error::text)
-              AND (:from::timestamptz IS NULL OR q.first_failed_at >= :from::timestamptz)
-              AND (:until::timestamptz IS NULL OR q.first_failed_at < :until::timestamptz)
+              AND (:failed_from::timestamptz IS NULL OR q.first_failed_at >= :failed_from::timestamptz)
+              AND (:failed_until::timestamptz IS NULL OR q.first_failed_at < :failed_until::timestamptz)
             ORDER BY q.task_id
             LIMIT :limit::integer
             """);
@@ -515,9 +519,14 @@ public final class PostgresTaskStore implements TaskStore {
                 JOIN pgtasks.task t ON t.id = o.task_id
                 WHERE o.topic_id = :topic::integer AND o.state = 'dead_letter' AND o.task_id > :after::bigint
                   AND (:all::boolean OR o.task_id = ANY (:ids::bigint[]))
+                  AND (:identifier::text IS NULL OR o.identifier = :identifier::text)
+                  AND (:reference::text IS NULL OR t.reference = :reference::text)
+                  AND (:header::text IS NULL OR t.headers @> jsonb_build_object(:header::text, :header_value::text))
+                  AND (:created_from::timestamptz IS NULL OR t.created_at >= :created_from::timestamptz)
+                  AND (:created_until::timestamptz IS NULL OR t.created_at < :created_until::timestamptz)
                   AND (:error::text IS NULL OR coalesce(t.error->>'type', t.error->>'message', 'unknown') = :error::text)
-                  AND (:from::timestamptz IS NULL OR o.first_failed_at >= :from::timestamptz)
-                  AND (:until::timestamptz IS NULL OR o.first_failed_at < :until::timestamptz)
+                  AND (:failed_from::timestamptz IS NULL OR o.first_failed_at >= :failed_from::timestamptz)
+                  AND (:failed_until::timestamptz IS NULL OR o.first_failed_at < :failed_until::timestamptz)
                 ORDER BY o.task_id
                 LIMIT :limit::integer
                 FOR UPDATE OF o SKIP LOCKED
@@ -567,13 +576,16 @@ public final class PostgresTaskStore implements TaskStore {
                   AND (:reference::text IS NULL OR c.task_id = ANY (ARRAY(
                       SELECT r.id FROM pgtasks.task r WHERE r.reference = :reference::text)))
                   AND (:any_state::boolean OR c.state::text = ANY (:states::text[]))
+                  AND (:failed_from::timestamptz IS NULL OR c.first_failed_at >= :failed_from::timestamptz)
+                  AND (:failed_until::timestamptz IS NULL OR c.first_failed_at < :failed_until::timestamptz)
                   AND (:any_task::boolean OR EXISTS (
                       SELECT 1 FROM pgtasks.task t
                       WHERE t.id = c.task_id
                         AND (:reference::text IS NULL OR t.reference = :reference::text)
                         AND (:header::text IS NULL OR t.headers @> jsonb_build_object(:header::text, :header_value::text))
-                        AND (:from::timestamptz IS NULL OR t.created_at >= :from::timestamptz)
-                        AND (:until::timestamptz IS NULL OR t.created_at < :until::timestamptz)
+                        AND (:created_from::timestamptz IS NULL OR t.created_at >= :created_from::timestamptz)
+                        AND (:created_until::timestamptz IS NULL OR t.created_at < :created_until::timestamptz)
+                        AND (:error::text IS NULL OR coalesce(t.error->>'type', t.error->>'message', 'unknown') = :error::text)
                       OFFSET 0))))
               AND o.task_id + 0 > :after::bigint
               AND (:any_state::boolean OR o.state::text = ANY (:states::text[]))
@@ -1329,23 +1341,16 @@ public final class PostgresTaskStore implements TaskStore {
              ResultSet resultSet = statement.executeQuery()) {
             while (resultSet.next()) {
                 long taskId = resultSet.getLong("task_id");
-                tasks.add(new ClaimedTask(
-                    taskId,
-                    resultSet.getString("identifier"),
-                    resultSet.getInt("attempt"),
-                    resultSet.getInt("priority"),
-                    resultSet.getString("payload"),
-                    resultSet.getString("payload_type"),
-                    resultSet.getString("reference"),
-                    resultSet.getObject("parent_id", Long.class),
-                    resultSet.getObject("root_id", Long.class),
-                    requiredInstant(resultSet, "created_at"),
-                    requiredInstant(resultSet, "claimed_at"),
-                    HeaderJson.readOrNone(taskId, resultSet.getString("headers")),
-                    resultSet.getInt("failures"),
-                    instant(resultSet, "first_failed_at"),
-                    includePreviousOutput ? resultSet.getString("previous_output") : null
-                ));
+                tasks.add(ClaimedTask.builder(taskId, resultSet.getString("identifier"), resultSet.getInt("attempt"),
+                        requiredInstant(resultSet, "created_at"), requiredInstant(resultSet, "claimed_at"))
+                    .priority(resultSet.getInt("priority"))
+                    .payload(resultSet.getString("payload"), resultSet.getString("payload_type"))
+                    .reference(resultSet.getString("reference"))
+                    .flow(resultSet.getObject("parent_id", Long.class), resultSet.getObject("root_id", Long.class))
+                    .headers(HeaderJson.readOrNone(taskId, resultSet.getString("headers")))
+                    .failures(resultSet.getInt("failures"), instant(resultSet, "first_failed_at"))
+                    .previousOutput(includePreviousOutput ? resultSet.getString("previous_output") : null)
+                    .build());
             }
         }
         return tasks.isEmpty() ? Claim.EMPTY : new Claim(List.copyOf(tasks));
@@ -1763,7 +1768,7 @@ public final class PostgresTaskStore implements TaskStore {
     }
 
     @Override
-    public List<TaskView> deadLetters(StoreTransaction transaction, int topicId, DeadLetterQuery query, int limit) throws SQLException {
+    public List<TaskView> deadLetters(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException {
         List<TaskView> result = new ArrayList<>();
         try (PreparedStatement statement = deadLetters.prepare(transaction.connection(), query(query, topicId, limit));
              ResultSet resultSet = statement.executeQuery()) {
@@ -1775,13 +1780,13 @@ public final class PostgresTaskStore implements TaskStore {
     }
 
     @Override
-    public List<Long> revive(StoreTransaction transaction, int topicId, DeadLetterQuery query, int limit) throws SQLException {
-        return deadLetterIds(revive, transaction, topicId, query, limit);
+    public List<Long> revive(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException {
+        return ids(revive, transaction, query(query, topicId, limit));
     }
 
     @Override
-    public List<Long> discard(StoreTransaction transaction, int topicId, DeadLetterQuery query, int limit) throws SQLException {
-        List<Long> discarded = deadLetterIds(discard, transaction, topicId, query, limit);
+    public List<Long> discard(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException {
+        List<Long> discarded = ids(discard, transaction, query(query, topicId, limit));
         if (!discarded.isEmpty()) {
             notifyReady(transaction, List.of(topicId));
         }
@@ -1849,18 +1854,6 @@ public final class PostgresTaskStore implements TaskStore {
         }
     }
 
-    private static NamedSql.Parameters query(DeadLetterQuery query, int topicId, int limit) {
-        return NamedSql.parameters()
-            .set("topic", topicId)
-            .set("after", query.afterId())
-            .set("all", query.taskIds() == null)
-            .array("ids", "bigint", query.taskIds() == null ? new Object[0] : query.taskIds().toArray())
-            .set("error", query.error())
-            .set("from", query.failedFrom() == null ? null : OffsetDateTime.ofInstant(query.failedFrom(), ZoneOffset.UTC))
-            .set("until", query.failedUntil() == null ? null : OffsetDateTime.ofInstant(query.failedUntil(), ZoneOffset.UTC))
-            .set("limit", query.taskIds() == null ? limit : Math.min(limit, query.taskIds().size()));
-    }
-
     private static NamedSql.Parameters query(TaskQuery query, int topicId, int limit) {
         return NamedSql.parameters()
             .set("topic", topicId)
@@ -1868,19 +1861,19 @@ public final class PostgresTaskStore implements TaskStore {
             .set("all", query.taskIds() == null)
             .array("ids", "bigint", query.taskIds() == null ? new Object[0] : query.taskIds().toArray())
             .set("identifier", query.identifier())
-            .set("any_task", query.reference() == null && query.headerName() == null && query.createdFrom() == null && query.createdUntil() == null)
+            .set("any_task", query.reference() == null && query.headerName() == null && query.createdFrom() == null
+                && query.createdUntil() == null && query.error() == null)
             .set("reference", query.reference())
             .set("any_state", query.states().isEmpty())
             .array("states", "text", query.states().stream().map(QueueState::label).toArray())
             .set("header", query.headerName())
             .set("header_value", query.headerValue())
-            .set("from", query.createdFrom() == null ? null : OffsetDateTime.ofInstant(query.createdFrom(), ZoneOffset.UTC))
-            .set("until", query.createdUntil() == null ? null : OffsetDateTime.ofInstant(query.createdUntil(), ZoneOffset.UTC))
+            .set("created_from", query.createdFrom() == null ? null : OffsetDateTime.ofInstant(query.createdFrom(), ZoneOffset.UTC))
+            .set("created_until", query.createdUntil() == null ? null : OffsetDateTime.ofInstant(query.createdUntil(), ZoneOffset.UTC))
+            .set("error", query.error())
+            .set("failed_from", query.failedFrom() == null ? null : OffsetDateTime.ofInstant(query.failedFrom(), ZoneOffset.UTC))
+            .set("failed_until", query.failedUntil() == null ? null : OffsetDateTime.ofInstant(query.failedUntil(), ZoneOffset.UTC))
             .set("limit", query.taskIds() == null ? limit : Math.min(limit, query.taskIds().size()));
-    }
-
-    private static List<Long> deadLetterIds(NamedSql sql, StoreTransaction transaction, int topicId, DeadLetterQuery query, int limit) throws SQLException {
-        return ids(sql, transaction, query(query, topicId, limit));
     }
 
     /** Runs a statement that returns task ids, and sorts them. */
@@ -1911,30 +1904,27 @@ public final class PostgresTaskStore implements TaskStore {
     }
 
     private static TaskView taskView(ResultSet resultSet) throws SQLException {
-        return new TaskView(
-            resultSet.getString("topic"),
-            resultSet.getLong("id"),
-            resultSet.getString("identifier"),
-            resultSet.getString("state"),
-            resultSet.getBoolean("finished"),
-            resultSet.getInt("attempt"),
-            instant(resultSet, "run_at"),
-            resultSet.getInt("priority"),
-            resultSet.getObject("node_id", Integer.class),
-            resultSet.getString("reference"),
-            resultSet.getObject("parent_id", Long.class),
-            resultSet.getObject("root_id", Long.class),
-            resultSet.getString("payload"),
-            resultSet.getString("payload_type"),
-            resultSet.getString("output"),
-            resultSet.getString("error"),
-            resultSet.getString("previous_outcome"),
-            requiredInstant(resultSet, "created_at"),
-            instant(resultSet, "completed_at"),
-            resultSet.getInt("failures"),
-            instant(resultSet, "first_failed_at"),
-            HeaderJson.readOrNone(resultSet.getLong("id"), resultSet.getString("headers"))
-        );
+        long id = resultSet.getLong("id");
+        return TaskView.builder(resultSet.getString("topic"), id, resultSet.getString("identifier"),
+                resultSet.getString("state"), requiredInstant(resultSet, "created_at"))
+            .finished(resultSet.getBoolean("finished"))
+            .attempt(resultSet.getInt("attempt"))
+            .runAt(instant(resultSet, "run_at"))
+            .priority(resultSet.getInt("priority"))
+            .nodeId(resultSet.getObject("node_id", Integer.class))
+            .reference(resultSet.getString("reference"))
+            .parentId(resultSet.getObject("parent_id", Long.class))
+            .rootId(resultSet.getObject("root_id", Long.class))
+            .payload(resultSet.getString("payload"))
+            .payloadType(resultSet.getString("payload_type"))
+            .output(resultSet.getString("output"))
+            .error(resultSet.getString("error"))
+            .previousOutcome(resultSet.getString("previous_outcome"))
+            .completedAt(instant(resultSet, "completed_at"))
+            .failures(resultSet.getInt("failures"))
+            .firstFailedAt(instant(resultSet, "first_failed_at"))
+            .headers(HeaderJson.readOrNone(id, resultSet.getString("headers")))
+            .build();
     }
 
     @Override
@@ -1954,9 +1944,10 @@ public final class PostgresTaskStore implements TaskStore {
         try (PreparedStatement statement = listNodes.prepare(transaction.connection(), NamedSql.parameters());
              ResultSet resultSet = statement.executeQuery()) {
             while (resultSet.next()) {
-                nodes.add(new NodeView(resultSet.getInt("id"), resultSet.getString("name"), resultSet.getString("version"),
-                    requiredInstant(resultSet, "started_at"), requiredInstant(resultSet, "heartbeat_at"),
-                    List.of((String[]) resultSet.getArray("leases").getArray())));
+                nodes.add(NodeView.of(resultSet.getInt("id"), resultSet.getString("name"),
+                        requiredInstant(resultSet, "started_at"), requiredInstant(resultSet, "heartbeat_at"))
+                    .withVersion(resultSet.getString("version"))
+                    .withLeases(List.of((String[]) resultSet.getArray("leases").getArray())));
             }
         }
         return nodes;

@@ -413,6 +413,41 @@
               (<exclude>io.github.khopland.pgtasks.Foo#bar(java.lang.String)</exclude>).
             -->
             <excludes>
+              <!-- #86: extensible public records converted to final classes -->
+              <exclude>io.github.khopland.pgtasks.Creation</exclude>
+              <exclude>io.github.khopland.pgtasks.Task</exclude>
+              <exclude>io.github.khopland.pgtasks.admin.NodeView</exclude>
+              <exclude>io.github.khopland.pgtasks.admin.TaskQuery</exclude>
+              <exclude>io.github.khopland.pgtasks.admin.TaskView</exclude>
+              <exclude>io.github.khopland.pgtasks.admin.TopicStatus</exclude>
+              <exclude>io.github.khopland.pgtasks.spi.TaskStore$NewTask</exclude>
+              <exclude>io.github.khopland.pgtasks.spi.TaskStore$ClaimRequest</exclude>
+              <exclude>io.github.khopland.pgtasks.spi.TaskStore$ClaimedTask</exclude>
+              <exclude>io.github.khopland.pgtasks.spi.TaskStore$Resolution$Finished</exclude>
+              <exclude>io.github.khopland.pgtasks.spi.TaskStore$Resolution$Waiting</exclude>
+              <exclude>io.github.khopland.pgtasks.postgres.LegacyImport$Options</exclude>
+              <exclude>io.github.khopland.pgtasks.spring.TaskProperties</exclude>
+              <exclude>io.github.khopland.pgtasks.spring.TaskDashboardProperties</exclude>
+              <exclude>io.github.khopland.pgtasks.spring.TaskEndpointProperties</exclude>
+              <!-- #87: DeadLetterQuery unified into TaskQuery -->
+              <exclude>io.github.khopland.pgtasks.admin.DeadLetterQuery</exclude>
+              <exclude>io.github.khopland.pgtasks.spi.TaskStore#deadLetters(io.github.khopland.pgtasks.spi.StoreTransaction,int,io.github.khopland.pgtasks.admin.DeadLetterQuery,int)</exclude>
+              <exclude>io.github.khopland.pgtasks.spi.TaskStore#deadLetters(io.github.khopland.pgtasks.spi.StoreTransaction,int,io.github.khopland.pgtasks.admin.TaskQuery,int)</exclude>
+              <exclude>io.github.khopland.pgtasks.spi.TaskStore#revive(io.github.khopland.pgtasks.spi.StoreTransaction,int,io.github.khopland.pgtasks.admin.DeadLetterQuery,int)</exclude>
+              <exclude>io.github.khopland.pgtasks.spi.TaskStore#revive(io.github.khopland.pgtasks.spi.StoreTransaction,int,io.github.khopland.pgtasks.admin.TaskQuery,int)</exclude>
+              <exclude>io.github.khopland.pgtasks.spi.TaskStore#discard(io.github.khopland.pgtasks.spi.StoreTransaction,int,io.github.khopland.pgtasks.admin.DeadLetterQuery,int)</exclude>
+              <exclude>io.github.khopland.pgtasks.spi.TaskStore#discard(io.github.khopland.pgtasks.spi.StoreTransaction,int,io.github.khopland.pgtasks.admin.TaskQuery,int)</exclude>
+              <exclude>io.github.khopland.pgtasks.postgres.PostgresTaskStore#deadLetters(io.github.khopland.pgtasks.spi.StoreTransaction,int,io.github.khopland.pgtasks.admin.DeadLetterQuery,int)</exclude>
+              <exclude>io.github.khopland.pgtasks.postgres.PostgresTaskStore#revive(io.github.khopland.pgtasks.spi.StoreTransaction,int,io.github.khopland.pgtasks.admin.DeadLetterQuery,int)</exclude>
+              <exclude>io.github.khopland.pgtasks.postgres.PostgresTaskStore#discard(io.github.khopland.pgtasks.spi.StoreTransaction,int,io.github.khopland.pgtasks.admin.DeadLetterQuery,int)</exclude>
+              <exclude>io.github.khopland.pgtasks.memory.InMemoryTaskStore#deadLetters(io.github.khopland.pgtasks.spi.StoreTransaction,int,io.github.khopland.pgtasks.admin.DeadLetterQuery,int)</exclude>
+              <exclude>io.github.khopland.pgtasks.memory.InMemoryTaskStore#revive(io.github.khopland.pgtasks.spi.StoreTransaction,int,io.github.khopland.pgtasks.admin.DeadLetterQuery,int)</exclude>
+              <exclude>io.github.khopland.pgtasks.memory.InMemoryTaskStore#discard(io.github.khopland.pgtasks.spi.StoreTransaction,int,io.github.khopland.pgtasks.admin.DeadLetterQuery,int)</exclude>
+              <exclude>io.github.khopland.pgtasks.engine.TaskAdmin#deadLetters(java.lang.String,io.github.khopland.pgtasks.admin.DeadLetterQuery,int)</exclude>
+              <exclude>io.github.khopland.pgtasks.engine.TaskAdmin#revive(java.lang.String,io.github.khopland.pgtasks.admin.DeadLetterQuery)</exclude>
+              <exclude>io.github.khopland.pgtasks.engine.TaskAdmin#discard(java.lang.String,io.github.khopland.pgtasks.admin.DeadLetterQuery)</exclude>
+              <!-- #89: ExtensionContext no longer exposes raw TaskStore SPI -->
+              <exclude>io.github.khopland.pgtasks.engine.extension.ExtensionContext#store()</exclude>
             </excludes>
             <!-- Methods added to interfaces only the engine implements aren't breaks; see the script. -->
             <postAnalysisScript>${maven.multiModuleProjectDirectory}/pgtasks-parent/japicmp-engine-implemented.groovy</postAnalysisScript>

@@ -36,7 +36,6 @@ import io.github.khopland.pgtasks.Ordering;
 import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.Pushed;
 import io.github.khopland.pgtasks.admin.NodeView;
-import io.github.khopland.pgtasks.admin.DeadLetterQuery;
 import io.github.khopland.pgtasks.admin.QueueCounts;
 import io.github.khopland.pgtasks.admin.QueueState;
 import io.github.khopland.pgtasks.admin.TaskQuery;
@@ -374,9 +373,15 @@ public final class InMemoryTaskStore implements TaskStore {
             String previousOutput = request.includePreviousOutput()
                 ? identifierState.get(new IdentifierKey(request.topicId(), row.identifier()))
                 : null;
-            claimed.add(new ClaimedTask(row.taskId(), row.identifier(), active.attempt(), row.priority(), task.payload(), task.payloadType(),
-                task.reference(), task.parentId(), task.rootId(), task.createdAt(), now, task.headers(), row.failures(), row.firstFailedAt(),
-                previousOutput));
+            claimed.add(ClaimedTask.builder(row.taskId(), row.identifier(), active.attempt(), task.createdAt(), now)
+                .priority(row.priority())
+                .payload(task.payload(), task.payloadType())
+                .reference(task.reference())
+                .flow(task.parentId(), task.rootId())
+                .headers(task.headers())
+                .failures(row.failures(), row.firstFailedAt())
+                .previousOutput(previousOutput)
+                .build());
         }
         return claimed.isEmpty() ? Claim.EMPTY : new Claim(List.copyOf(claimed));
     }
@@ -761,24 +766,24 @@ public final class InMemoryTaskStore implements TaskStore {
     }
 
     @Override
-    public List<TaskView> deadLetters(StoreTransaction transaction, int topicId, DeadLetterQuery query, int limit) {
-        return failed(topicId, query, limit).stream()
+    public List<TaskView> deadLetters(StoreTransaction transaction, int topicId, TaskQuery query, int limit) {
+        return unfinished(topicId, query.inStates(QueueState.DEAD_LETTER), EnumSet.of(State.DEAD_LETTER), limit).stream()
             .map(row -> find(transaction, row.taskId()).orElseThrow())
             .toList();
     }
 
     @Override
-    public List<Long> revive(StoreTransaction transaction, int topicId, DeadLetterQuery query, int limit) {
+    public List<Long> revive(StoreTransaction transaction, int topicId, TaskQuery query, int limit) {
         MemoryTransaction memory = memory(transaction);
-        List<Rows.Queued> revived = failed(topicId, query, limit);
+        List<Rows.Queued> revived = unfinished(topicId, query.inStates(QueueState.DEAD_LETTER), EnumSet.of(State.DEAD_LETTER), limit);
         revived.forEach(row -> putQueued(memory, row.with(State.READY, null, 0, null, null).withoutFailures()));
         return revived.stream().map(Rows.Queued::taskId).toList();
     }
 
     @Override
-    public List<Long> discard(StoreTransaction transaction, int topicId, DeadLetterQuery query, int limit) {
+    public List<Long> discard(StoreTransaction transaction, int topicId, TaskQuery query, int limit) {
         MemoryTransaction memory = memory(transaction);
-        List<Rows.Queued> discarded = failed(topicId, query, limit);
+        List<Rows.Queued> discarded = unfinished(topicId, query.inStates(QueueState.DEAD_LETTER), EnumSet.of(State.DEAD_LETTER), limit);
         Instant now = now();
         for (Rows.Queued row : discarded) {
             memory.remove(queue, row.taskId());
@@ -837,22 +842,8 @@ public final class InMemoryTaskStore implements TaskStore {
             .filter(row -> {
                 Rows.Task task = task(row.taskId());
                 return query.matches(row.taskId(), row.identifier(), task.reference(), QueueState.valueOf(row.state().name()), task.headers(),
-                    task.createdAt());
+                    task.createdAt(), errorKey(task.error()), row.firstFailedAt());
             })
-            .sorted(Comparator.comparingLong(Rows.Queued::taskId))
-            .limit(limit)
-            .toList();
-    }
-
-    /** The topic's dead letters, lowest id first: the given ones, or all, after an id. */
-    private List<Rows.Queued> failed(int topicId, DeadLetterQuery query, int limit) {
-        Set<Long> wanted = query.taskIds() == null ? null : Set.copyOf(query.taskIds());
-        return queue.values().stream()
-            .filter(row -> row.topicId() == topicId && row.state() == State.DEAD_LETTER && row.taskId() > query.afterId())
-            .filter(row -> wanted == null || wanted.contains(row.taskId()))
-            .filter(row -> query.error() == null || query.error().equals(errorKey(task(row.taskId()).error())))
-            .filter(row -> query.failedFrom() == null || (row.firstFailedAt() != null && !row.firstFailedAt().isBefore(query.failedFrom())))
-            .filter(row -> query.failedUntil() == null || (row.firstFailedAt() != null && row.firstFailedAt().isBefore(query.failedUntil())))
             .sorted(Comparator.comparingLong(Rows.Queued::taskId))
             .limit(limit)
             .toList();
@@ -866,30 +857,26 @@ public final class InMemoryTaskStore implements TaskStore {
             return Optional.empty();
         }
         Rows.Queued row = queue.get(taskId);
-        return Optional.of(new TaskView(
-            topic(task.topicId()).name(),
-            task.id(),
-            task.identifier(),
-            row != null ? row.state().label() : Objects.requireNonNull(task.outcome()),
-            row == null,
-            row != null ? row.attempt() : task.attempts(),
-            row != null ? row.runAt() : null,
-            row != null ? row.priority() : 0,
-            row != null ? row.nodeId() : null,
-            task.reference(),
-            task.parentId(),
-            task.rootId(),
-            task.payload(),
-            task.payloadType(),
-            task.output(),
-            task.error(),
-            task.previousOutcome(),
-            task.createdAt(),
-            task.completedAt(),
-            row != null ? row.failures() : 0,
-            row != null ? row.firstFailedAt() : null,
-            task.headers()
-        ));
+        return Optional.of(TaskView.builder(topic(task.topicId()).name(), task.id(), task.identifier(),
+                row != null ? row.state().label() : Objects.requireNonNull(task.outcome()), task.createdAt())
+            .finished(row == null)
+            .attempt(row != null ? row.attempt() : task.attempts())
+            .runAt(row != null ? row.runAt() : null)
+            .priority(row != null ? row.priority() : 0)
+            .nodeId(row != null ? row.nodeId() : null)
+            .reference(task.reference())
+            .parentId(task.parentId())
+            .rootId(task.rootId())
+            .payload(task.payload())
+            .payloadType(task.payloadType())
+            .output(task.output())
+            .error(task.error())
+            .previousOutcome(task.previousOutcome())
+            .completedAt(task.completedAt())
+            .failures(row != null ? row.failures() : 0)
+            .firstFailedAt(row != null ? row.firstFailedAt() : null)
+            .headers(task.headers())
+            .build());
     }
 
     @Override
@@ -978,8 +965,9 @@ public final class InMemoryTaskStore implements TaskStore {
         Instant now = now();
         return nodes.values().stream()
             .sorted(Comparator.comparingInt(Rows.Node::id))
-            .map(node -> new NodeView(node.id(), node.name(), node.version(), node.startedAt(), node.heartbeatAt(),
-                leases.entrySet().stream()
+            .map(node -> NodeView.of(node.id(), node.name(), node.startedAt(), node.heartbeatAt())
+                .withVersion(node.version())
+                .withLeases(leases.entrySet().stream()
                     .filter(lease -> lease.getValue().nodeId() == node.id() && !lease.getValue().until().isBefore(now))
                     .map(Map.Entry::getKey).sorted().toList()))
             .toList();

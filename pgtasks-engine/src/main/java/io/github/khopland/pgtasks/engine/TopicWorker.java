@@ -92,7 +92,8 @@ final class TopicWorker<T> {
     }
 
     private TaskStore.ClaimRequest request(int size) {
-        return new TaskStore.ClaimRequest(topicId, core.nodeId(), topic.settings().ordering(), size, topic.settings().keepLastOutput());
+        return TaskStore.ClaimRequest.of(topicId, core.nodeId(), topic.settings().ordering(), size)
+            .withIncludePreviousOutput(topic.settings().keepLastOutput());
     }
 
     private void loop() {
