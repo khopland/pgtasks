@@ -18,7 +18,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 import io.github.khopland.pgtasks.Outcome;
-import io.github.khopland.pgtasks.admin.DeadLetterQuery;
 import io.github.khopland.pgtasks.admin.NodeView;
 import io.github.khopland.pgtasks.admin.QueueCounts;
 import io.github.khopland.pgtasks.admin.QueueState;
@@ -319,9 +318,9 @@ public class TaskEndpoint {
         body.put("action", action);
         switch (action) {
             case "revive", "discard" -> {
-                DeadLetterQuery query;
+                TaskQuery query;
                 try {
-                    query = deadLetterQuery(taskIds, error, failedFrom, failedUntil, all);
+                    query = deadLetterQuery(taskIds, error, failedFrom, failedUntil, all, identifier);
                 } catch (IllegalArgumentException | DateTimeParseException e) {
                     return badRequest(e.getMessage());
                 }
@@ -668,16 +667,17 @@ public class TaskEndpoint {
      * Ids, or a filter, or all of them, but only when asked for in so many words: one stray call
      * with an empty body would otherwise finish every dead letter of a topic.
      */
-    private static DeadLetterQuery deadLetterQuery(@Nullable List<Long> taskIds, @Nullable String error, @Nullable String failedFrom,
-                                                   @Nullable String failedUntil, @Nullable String all) {
-        boolean filtered = error != null || failedFrom != null || failedUntil != null;
+    private static TaskQuery deadLetterQuery(@Nullable List<Long> taskIds, @Nullable String error, @Nullable String failedFrom,
+                                             @Nullable String failedUntil, @Nullable String all, @Nullable String identifier) {
+        String only = blankToNull(identifier);
+        boolean filtered = error != null || failedFrom != null || failedUntil != null || only != null;
         if (taskIds != null) {
-            return DeadLetterQuery.ids(taskIds);
+            return TaskQuery.ids(taskIds).withIdentifier(only);
         }
         if (!filtered && !"true".equalsIgnoreCase(all)) {
-            throw new IllegalArgumentException("Name the dead letters: \"ids\", or \"error\", \"failedFrom\" and \"failedUntil\", or \"all\": \"true\" for every one");
+            throw new IllegalArgumentException("Name the dead letters: \"ids\", or \"identifier\", \"error\", \"failedFrom\" and \"failedUntil\", or \"all\": \"true\" for every one");
         }
-        return DeadLetterQuery.ALL.withError(error)
+        return TaskQuery.ALL.withIdentifier(only).withError(error)
             .failedBetween(failedFrom == null ? null : Instant.parse(failedFrom), failedUntil == null ? null : Instant.parse(failedUntil));
     }
 

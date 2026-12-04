@@ -12,15 +12,15 @@ import io.github.khopland.pgtasks.TopicRef;
 import io.github.khopland.pgtasks.engine.TaskAdmin;
 import io.github.khopland.pgtasks.engine.TaskObserver;
 import io.github.khopland.pgtasks.spi.StoreTransaction;
-import io.github.khopland.pgtasks.spi.TaskStore;
 
 import org.jspecify.annotations.Nullable;
 
 /**
- * What an {@link Extension} gets to work with in one engine: the engine's store, producer and
- * operator APIs, and the hooks it can register. Hooks are registered while the extension is
- * installed: one registered after {@link Extension#install} returns throws. The rest can be used
- * for as long as the engine lives, so an extension may keep its context.
+ * What an {@link Extension} gets to work with in one engine: producer and operator APIs,
+ * transactions, extension data, store capabilities, and the hooks it can register. Hooks are
+ * registered while the extension is installed: one registered after {@link Extension#install}
+ * returns throws. The rest can be used for as long as the engine lives, so an extension may keep
+ * its context.
  *
  * <p>The engine starts an extension's hooks in this order: its {@linkplain #onStart start
  * actions}, then its {@linkplain #channel channel reloads} (messages that arrived meanwhile are
@@ -33,9 +33,6 @@ import org.jspecify.annotations.Nullable;
  * implement them.
  */
 public interface ExtensionContext {
-
-    /** The engine's store, for an extension's own statements. */
-    TaskStore store();
 
     /**
      * The extension's own view of the store, from the first {@link io.github.khopland.pgtasks.spi.StoreCapability}
@@ -51,11 +48,11 @@ public interface ExtensionContext {
     Tasks tasks();
 
     /**
-     * Pushes in a transaction the extension opened on {@link #store()}, such as in
-     * {@link #transact}, so the tasks commit or roll back with the extension's own writes in it:
-     * a schedule that fires and the task it pushes, say. Payloads are encoded with the engine's
-     * codecs, the observers see each push as it is written, and workers are woken once the
-     * transaction commits. Nothing is committed here; the transaction's owner commits or rolls back.
+     * Pushes in a transaction the extension holds, such as in {@link #transact} or a hook, so the
+     * tasks commit or roll back with the extension's own writes in it: a schedule that fires and
+     * the task it pushes, say. Payloads are encoded with the engine's codecs, the observers see
+     * each push as it is written, and workers are woken once the transaction commits. Nothing is
+     * committed here; the transaction's owner commits or rolls back.
      */
     TaskWriter tasks(StoreTransaction transaction);
 
@@ -69,7 +66,7 @@ public interface ExtensionContext {
     List<TopicRef<?>> topics();
 
     /**
-     * Runs work in a transaction of its own on {@link #store()}: committed if it returns, rolled
+     * Runs work in a transaction of its own on the engine's store: committed if it returns, rolled
      * back if it throws. A failure comes out unchecked: as it was if it was unchecked, otherwise
      * as a {@link io.github.khopland.pgtasks.TaskStorageException} that says what failed.
      *
@@ -208,8 +205,8 @@ public interface ExtensionContext {
         /**
          * Sends a message on the channel in this transaction: once it commits, the reloads on the
          * channel get the payload, on every node of every application that shares the store, and
-         * none do if it rolls back. Keep the payload short, such as a topic's name; see
-         * {@link TaskStore#send}.
+         * none do if it rolls back. Keep the payload short, such as a topic's name: Postgres
+         * refuses payloads of 8000 bytes or more.
          */
         void send(StoreTransaction transaction, String payload) throws SQLException;
     }

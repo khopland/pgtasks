@@ -6,7 +6,7 @@ import java.util.List;
 
 import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.Ordering;
-import io.github.khopland.pgtasks.admin.DeadLetterQuery;
+import io.github.khopland.pgtasks.admin.TaskQuery;
 import io.github.khopland.pgtasks.spi.TaskStore.ClaimedTask;
 import io.github.khopland.pgtasks.spi.TaskStore.Resolution;
 import io.github.khopland.pgtasks.test.PostgresDatabase;
@@ -101,7 +101,7 @@ class CompletionPlanTest {
         finish(fixture, topic, node, StoreFixture.later(Duration.ofHours(1)));
         finish(fixture, topic, node, StoreFixture.suspension());
         finish(fixture, topic, node, StoreFixture.deadLetter());
-        List<Long> discarded = fixture.inTransaction(transaction -> fixture.store().discard(transaction, topic, DeadLetterQuery.ALL, BATCH));
+        List<Long> discarded = fixture.inTransaction(transaction -> fixture.store().discard(transaction, topic, TaskQuery.ALL, BATCH));
         assertThat(discarded).hasSize(BATCH);
 
         // A node that died holding claims: the expiry writes an error on each task.

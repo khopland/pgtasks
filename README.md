@@ -30,6 +30,12 @@ pgtasks is pre-1.0. Before 1.0, a minor version may break the API; the
 [changelog](CHANGELOG.md) says what changed. The schema only ever moves forward, with
 migrations the store applies itself.
 
+### Compatibility tiers (for 1.0+)
+
+- **Application API (`pgtasks-api`, core `pgtasks-engine`, `pgtasks-spring-boot-starter`, shipped extensions):** strict SemVer binary and source compatibility across minor releases, enforced by `japicmp`.
+- **Extension API (`io.github.khopland.pgtasks.engine.extension`):** incubating until 1.0; from 1.0, SemVer-stable for callers, while engine-implemented interfaces (`ExtensionContext`, `Job`, `Channel`, `ExtensionData`, `PushHook.Pushing`, `CompletionHook.Completing`) may gain methods in minor releases (call them, don't implement them).
+- **Store SPI (`pgtasks-spi`):** for store implementations only, not applications. Evolves separately from `pgtasks-api` (new operations are added with default methods or capabilities where practical, verified against `pgtasks-test`).
+
 ## Requirements
 
 - Java 25. The engine uses scoped values and virtual threads.

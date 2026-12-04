@@ -11,61 +11,116 @@ import org.jspecify.annotations.Nullable;
 /**
  * A claimed task, as a handler sees it.
  *
- * @param topic     the topic the task belongs to
- * @param id        the task's sequence number, unique across topics
- * @param identifier the application key used for insertion policies and ordering
- * @param payload   the decoded payload, or {@code null} if the task has none
- * @param attempt   the counted attempt this claim belongs to, starting at 1. Suspended, delayed
- *                  runs, and failures the retry policy doesn't count, don't count
- * @param reference an optional correlation value
- * @param parentId  the task that pushed this one, if any
- * @param rootId    the first task of the flow this one belongs to, if it has a parent
- * @param createdAt when the task was pushed
- * @param claimedAt when this attempt was claimed
- * @param headers        names and values stored with the task when it was pushed: the creation's
- *                       own, and what the engine's observers added, such as the pushing code's
- *                       trace propagation headers ({@code traceparent}, {@code tracestate},
- *                       {@code baggage}, {@code b3}) or MDC values
- * @param previousOutput the latest non-null output from a previous succeeded task for the same
- *                       identifier, when the topic has {@code keepLastOutput} enabled; {@code null}
- *                       otherwise
+ * @param <T> the payload type
  */
-public record Task<T>(
-    TopicRef<T> topic,
-    long id,
-    String identifier,
-    @Nullable T payload,
-    int attempt,
-    @Nullable String reference,
-    @Nullable Long parentId,
-    @Nullable Long rootId,
-    Instant createdAt,
-    Instant claimedAt,
-    Map<String, String> headers,
-    @Nullable String previousOutput
-) {
+public final class Task<T> {
 
-    public Task {
-        Objects.requireNonNull(topic, "topic");
-        Objects.requireNonNull(identifier, "identifier");
-        headers = Headers.copy(headers);
+    private final TopicRef<T> topic;
+    private final long id;
+    private final String identifier;
+    private final @Nullable T payload;
+    private final int attempt;
+    private final @Nullable String reference;
+    private final @Nullable Long parentId;
+    private final @Nullable Long rootId;
+    private final Instant createdAt;
+    private final Instant claimedAt;
+    private final Map<String, String> headers;
+    private final @Nullable String previousOutput;
+
+    private Task(Builder<T> builder) {
+        this.topic = Objects.requireNonNull(builder.topic, "topic");
+        this.id = builder.id;
+        this.identifier = Objects.requireNonNull(builder.identifier, "identifier");
+        this.payload = builder.payload;
+        this.attempt = builder.attempt;
+        this.reference = builder.reference;
+        this.parentId = builder.parentId;
+        this.rootId = builder.rootId;
+        this.createdAt = Objects.requireNonNull(builder.createdAt, "createdAt");
+        this.claimedAt = Objects.requireNonNull(builder.claimedAt, "claimedAt");
+        this.headers = Headers.copy(builder.headers);
+        this.previousOutput = builder.previousOutput;
     }
 
-    /** A task without a previous output carried over. */
-    public Task(
-        TopicRef<T> topic,
-        long id,
-        String identifier,
-        @Nullable T payload,
-        int attempt,
-        @Nullable String reference,
-        @Nullable Long parentId,
-        @Nullable Long rootId,
-        Instant createdAt,
-        Instant claimedAt,
-        Map<String, String> headers
-    ) {
-        this(topic, id, identifier, payload, attempt, reference, parentId, rootId, createdAt, claimedAt, headers, null);
+    /** Starts building a claimed task with its required identity and timestamps. */
+    public static <T> Builder<T> builder(TopicRef<T> topic, long id, String identifier, int attempt, Instant createdAt, Instant claimedAt) {
+        return new Builder<>(topic, id, identifier, attempt, createdAt, claimedAt);
+    }
+
+    /** A minimal first-attempt task with epoch timestamps and no optional metadata, convenient for tests. */
+    public static <T> Task<T> of(TopicRef<T> topic, long id, String identifier, @Nullable T payload) {
+        return builder(topic, id, identifier, 1, Instant.EPOCH, Instant.EPOCH).payload(payload).build();
+    }
+
+    /** The topic the task belongs to. */
+    public TopicRef<T> topic() {
+        return topic;
+    }
+
+    /** The task's sequence number, unique across topics. */
+    public long id() {
+        return id;
+    }
+
+    /** The application key used for insertion policies and ordering. */
+    public String identifier() {
+        return identifier;
+    }
+
+    /** The decoded payload, or {@code null} if the task has none. */
+    public @Nullable T payload() {
+        return payload;
+    }
+
+    /**
+     * The counted attempt this claim belongs to, starting at 1. Suspended, delayed runs, and
+     * failures the retry policy doesn't count, don't count.
+     */
+    public int attempt() {
+        return attempt;
+    }
+
+    /** An optional correlation value. */
+    public @Nullable String reference() {
+        return reference;
+    }
+
+    /** The task that pushed this one, if any. */
+    public @Nullable Long parentId() {
+        return parentId;
+    }
+
+    /** The first task of the flow this one belongs to, if it has a parent. */
+    public @Nullable Long rootId() {
+        return rootId;
+    }
+
+    /** When the task was pushed. */
+    public Instant createdAt() {
+        return createdAt;
+    }
+
+    /** When this attempt was claimed. */
+    public Instant claimedAt() {
+        return claimedAt;
+    }
+
+    /**
+     * Names and values stored with the task when it was pushed: the creation's own, and what the
+     * engine's observers added, such as the pushing code's trace propagation headers
+     * ({@code traceparent}, {@code tracestate}, {@code baggage}, {@code b3}) or MDC values.
+     */
+    public Map<String, String> headers() {
+        return headers;
+    }
+
+    /**
+     * The latest non-null output from a previous succeeded task for the same identifier, when the
+     * topic has {@code keepLastOutput} enabled; {@code null} otherwise.
+     */
+    public @Nullable String previousOutput() {
+        return previousOutput;
     }
 
     /**
@@ -99,5 +154,101 @@ public record Task<T>(
     /** The root of this task's flow: its root, or the task itself if it has no parent. */
     public long flowRootId() {
         return rootId == null ? id : rootId;
+    }
+
+    @Override
+    public boolean equals(@Nullable Object other) {
+        return other instanceof Task<?> that
+            && topic.equals(that.topic)
+            && id == that.id
+            && identifier.equals(that.identifier)
+            && Objects.equals(payload, that.payload)
+            && attempt == that.attempt
+            && Objects.equals(reference, that.reference)
+            && Objects.equals(parentId, that.parentId)
+            && Objects.equals(rootId, that.rootId)
+            && createdAt.equals(that.createdAt)
+            && claimedAt.equals(that.claimedAt)
+            && headers.equals(that.headers)
+            && Objects.equals(previousOutput, that.previousOutput);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(topic, id, identifier, payload, attempt, reference, parentId, rootId, createdAt, claimedAt, headers, previousOutput);
+    }
+
+    @Override
+    public String toString() {
+        return "Task[topic=" + topic + ", id=" + id + ", identifier=" + identifier + ", payload=" + payload + ", attempt=" + attempt
+            + ", reference=" + reference + ", parentId=" + parentId + ", rootId=" + rootId + ", createdAt=" + createdAt
+            + ", claimedAt=" + claimedAt + ", headers=" + headers + ", previousOutput=" + previousOutput + "]";
+    }
+
+    /** Builds a {@link Task}. */
+    public static final class Builder<T> {
+
+        private final TopicRef<T> topic;
+        private final long id;
+        private final String identifier;
+        private final int attempt;
+        private final Instant createdAt;
+        private final Instant claimedAt;
+        private @Nullable T payload;
+        private @Nullable String reference;
+        private @Nullable Long parentId;
+        private @Nullable Long rootId;
+        private Map<String, String> headers = Map.of();
+        private @Nullable String previousOutput;
+
+        private Builder(TopicRef<T> topic, long id, String identifier, int attempt, Instant createdAt, Instant claimedAt) {
+            this.topic = Objects.requireNonNull(topic, "topic");
+            this.id = id;
+            this.identifier = Objects.requireNonNull(identifier, "identifier");
+            this.attempt = attempt;
+            this.createdAt = Objects.requireNonNull(createdAt, "createdAt");
+            this.claimedAt = Objects.requireNonNull(claimedAt, "claimedAt");
+        }
+
+        /** Sets the decoded payload. */
+        public Builder<T> payload(@Nullable T payload) {
+            this.payload = payload;
+            return this;
+        }
+
+        /** Sets the optional correlation reference. */
+        public Builder<T> reference(@Nullable String reference) {
+            this.reference = reference;
+            return this;
+        }
+
+        /** Sets the parent task id. */
+        public Builder<T> parentId(@Nullable Long parentId) {
+            this.parentId = parentId;
+            return this;
+        }
+
+        /** Sets the root task id. */
+        public Builder<T> rootId(@Nullable Long rootId) {
+            this.rootId = rootId;
+            return this;
+        }
+
+        /** Sets the headers stored with the task. */
+        public Builder<T> headers(Map<String, String> headers) {
+            this.headers = Objects.requireNonNull(headers, "headers");
+            return this;
+        }
+
+        /** Sets the latest non-null output carried over from a previous succeeded task for this identifier. */
+        public Builder<T> previousOutput(@Nullable String previousOutput) {
+            this.previousOutput = previousOutput;
+            return this;
+        }
+
+        /** Builds the immutable {@link Task}. */
+        public Task<T> build() {
+            return new Task<>(this);
+        }
     }
 }

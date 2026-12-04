@@ -17,7 +17,10 @@ import org.jspecify.annotations.Nullable;
  * store of its own. From {@link ExtensionContext#data()}.
  *
  * <p>Entries are kept under the extension's {@linkplain Extension#name() name}: every engine on the
- * store, every node and every application on the same database shares them. Each call runs in a
+ * store, every node and every application on the same database shares them. Because {@code name()}
+ * is the permanent primary-key namespace for these rows, extensions that persist data here should
+ * override {@link Extension#name()} with an explicit, stable identifier and never change it once
+ * data has been stored. Each call runs in a
  * transaction the extension holds, such as one from {@link ExtensionContext#transact} or the one
  * a {@link PushHook} or {@link CompletionHook} is given, so the writes commit or roll back with
  * everything else in it.

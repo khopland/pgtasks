@@ -99,15 +99,19 @@ class ExtensionTest {
         InMemoryTaskStore store = new InMemoryTaskStore();
         AtomicInteger reloads = new AtomicInteger();
         ExtensionContext[] sender = new ExtensionContext[1];
+        ExtensionContext.Channel[] channel = new ExtensionContext.Channel[1];
         Extension listening = context -> context.channel("settings", reloads::incrementAndGet);
-        Extension sending = context -> sender[0] = context;
+        Extension sending = context -> {
+            sender[0] = context;
+            channel[0] = context.channel("settings", () -> { });
+        };
         try (TaskEngine ignored = builder(store).extension(listening).build().start();
              TaskEngine other = builder(store).extension(sending).build().start()) {
             int before = reloads.get();
-            try (var transaction = sender[0].store().begin()) {
-                sender[0].store().send(transaction, "settings", "changed");
-                transaction.commit();
-            }
+            sender[0].transact("Notifying", transaction -> {
+                channel[0].send(transaction, "changed");
+                return null;
+            });
             EngineFixture.await("the reload on the other node", Duration.ofSeconds(5), () -> reloads.get() > before);
             assertThat(other.extensions()).hasSize(1);
         }

@@ -182,11 +182,13 @@ class TaskEndpointCustomAuthorizerTest {
     }
 
     @Test
-    void properties_constructor_compatibility_and_autoconfiguration_binding() {
-        TaskEndpointProperties compat = new TaskEndpointProperties(Show.WHEN_AUTHORIZED, Set.of("VIEW"));
-        assertThat(compat.showValues()).isEqualTo(Show.WHEN_AUTHORIZED);
-        assertThat(compat.roles()).containsExactly("VIEW");
-        assertThat(compat.writeRoles()).isEmpty();
+    void properties_defaults_and_autoconfiguration_binding() {
+        TaskEndpointProperties configured = TaskEndpointProperties.defaults()
+            .withShowValues(Show.WHEN_AUTHORIZED)
+            .withRoles(Set.of("VIEW"));
+        assertThat(configured.showValues()).isEqualTo(Show.WHEN_AUTHORIZED);
+        assertThat(configured.roles()).containsExactly("VIEW");
+        assertThat(configured.writeRoles()).isEmpty();
 
         ApplicationContextRunner runner = new ApplicationContextRunner()
             .withConfiguration(AutoConfigurations.of(TaskAutoConfiguration.class, TaskActuatorAutoConfiguration.class))

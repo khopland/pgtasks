@@ -29,6 +29,11 @@ lambda with a name: `Extension.of("audit", context -> context.batchListener(audi
 
 ## Lifecycle
 
+- **Stable `name()` as storage namespace.** `Extension.name()` defaults to the class's simple name,
+  and is used as the permanent primary-key namespace in `pgtasks.extension_data` and as the prefix
+  for leader job leases (`<name>/<job>`). Any extension that persists data or runs leader jobs
+  should override `name()` with an explicit, stable identifier so renaming the class cannot orphan
+  persisted state or collide with another extension.
 - **Installed once per engine**, when the engine is built: `install` gets a context of that
   engine's own. One instance may be installed in several engines (one per test, or the nodes of a
   `TaskTester` on one store), so keep what belongs to one engine in what `install` creates, not in
@@ -66,7 +71,7 @@ lambda with a name: `Extension.of("audit", context -> context.batchListener(audi
 
 And what it can use:
 
-- `store()`, `capability(Type.class)`: the engine's store, and the extension's own view of it (below).
+- `capability(Type.class)`: the extension's own view of the store (below), when `data()` isn't enough.
 - `transact(what, transaction -> ...)`: work in a transaction of its own, committed if it returns
   and rolled back if it throws, with failures unchecked.
 - `tasks()`, and `tasks(transaction)` to push in the extension's own transaction, so a schedule

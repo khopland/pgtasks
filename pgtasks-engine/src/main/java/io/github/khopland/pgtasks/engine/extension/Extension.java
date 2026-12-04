@@ -20,7 +20,16 @@ import io.github.khopland.pgtasks.engine.TaskEngineBuilder;
  */
 public interface Extension {
 
-    /** For logs, errors and the starter's views; the class's simple name unless overridden. Unique per engine. */
+    /**
+     * Stable identifier for this extension: used in logs, errors, operator views, leader job
+     * leases ({@code <name>/<job>}), and as the permanent namespace in {@code pgtasks.extension_data}
+     * ({@link ExtensionContext#data()}). Unique per engine.
+     *
+     * <p>Defaults to the class's simple name. Any extension that stores persistent data in
+     * {@link ExtensionData} or runs leader jobs should override this method to return an explicit,
+     * stable identifier so renaming the class cannot orphan stored state or collide with another
+     * extension sharing the same simple class name.
+     */
     default String name() {
         return getClass().getSimpleName();
     }

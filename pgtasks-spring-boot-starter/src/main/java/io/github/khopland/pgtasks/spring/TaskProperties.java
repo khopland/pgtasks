@@ -3,11 +3,14 @@ package io.github.khopland.pgtasks.spring;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.TreeMap;
 
 import io.github.khopland.pgtasks.SchemaMode;
 
+import org.jspecify.annotations.Nullable;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
 /**
@@ -22,70 +25,9 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * </pre>
  *
  * A topic that no configurer defines, or an unknown setting, fails startup.
- *
- * @param enabled         false for a node that only pushes tasks: it applies the schema and
- *                        registers its configured topics, so its pushes work whichever node starts
- *                        first, but it processes nothing, runs no housekeeping and listens for no
- *                        notifications. Other nodes, with it true, run the topics
- * @param store           where tasks live: postgres (the default, through the application's
- *                        DataSource) or memory, for local runs and tests. Memory is never
- *                        chosen on its own: without a DataSource, startup fails
- * @param schema          the Postgres schema the tasks live in, pgtasks by default: a plain
- *                        lowercase identifier. Applications sharing a database each need their own.
- *                        With Flyway or Liquibase, pass the same name to them (docs/operations.md)
- * @param schemaMode      how the Postgres store treats the pgtasks schema at startup: migrate
- *                        (the built-in runner), validate (Flyway, Liquibase or a DBA pipeline
- *                        applies it) or none, which leaves it to the application
- * @param node            this node's name in pgtasks.node, shown by the endpoint and the dashboard;
- *                        by default the application name (or pgtasks if unset), followed by @ and
- *                        the host. The host is HOSTNAME (the pod's name in Kubernetes) or the
- *                        machine's name; if host lookup fails, it is unknown-host
- * @param heartbeat       how often this node records that it is alive, 15 s by default; over what
- *                        a TaskGlobals bean sets
- * @param nodeExpiry      how long a node may stay silent before another node requeues its tasks,
- *                        10 minutes by default: what a node that dies without stopping
- *                        (kill -9) costs. Several heartbeats long, so a short pause or a
- *                        slow database isn't taken for a dead node
- * @param notifications   wake workers through LISTEN/NOTIFY; off relies on polling alone
- * @param shutdownTimeout how long running batches may finish when the application stops; what is
- *                        left is handed back without counting the attempt. 20 s, so the stop,
- *                        cancellation included, fits in Kubernetes' default grace period of 30 s;
- *                        keep it about 10 s below the platform's
- * @param topics          per topic: concurrency, batch-size, ordering, poll-interval,
- *                        batch-deadline, keep-last-output, retry.max-attempts (a number or forever),
- *                        retry.give-up-after (such as 7d, or never), retry.first-backoff,
- *                        retry.max-backoff, and retention by outcome
- * @param testing         adds a TaskTester bean, which records every push, for tests
- * @param version         the application's version, recorded with this node in pgtasks.node;
- *                        by default the build's, from BuildProperties
- *                        (the build-info goal of the Spring Boot Maven or Gradle plugin)
- * @param mdcHeaders      MDC keys that follow the work, such as a correlation id: each one the MDC
- *                        has when a task is pushed is stored as a header of the same name, and is
- *                        in the MDC again while a handler works on the task, so downstream pushes
- *                        carry it too (TaskObserver.mdc)
- * @param extensions      the extensions' engine-wide settings by name, such as
- *                        recurring.interval: 5s; an extension's per-topic settings go under
- *                        topics, like the engine's own. One no installed extension declares
- *                        fails startup
  */
 @ConfigurationProperties("pgtasks")
-@SuppressWarnings("InvalidParam") // {@code none} is a schema mode, not a misspelt {@code node}
-public record TaskProperties(
-    @DefaultValue("true") boolean enabled,
-    @DefaultValue("postgres") Store store,
-    @DefaultValue("migrate") SchemaMode schemaMode,
-    @DefaultValue("pgtasks") String schema,
-    String node,
-    Duration heartbeat,
-    Duration nodeExpiry,
-    @DefaultValue("true") boolean notifications,
-    @DefaultValue("20s") Duration shutdownTimeout,
-    Map<String, Map<String, String>> topics,
-    @DefaultValue("false") boolean testing,
-    String version,
-    List<String> mdcHeaders,
-    Map<String, String> extensions
-) {
+public final class TaskProperties {
 
     /** Where tasks live; see {@code pgtasks.store}. */
     public enum Store {
@@ -95,10 +37,196 @@ public record TaskProperties(
         MEMORY
     }
 
-    public TaskProperties {
-        topics = topics == null ? Map.of() : topics;
-        mdcHeaders = mdcHeaders == null ? List.of() : List.copyOf(mdcHeaders);
-        extensions = extensions == null ? Map.of() : Map.copyOf(extensions);
+    /**
+     * False for a node that only pushes tasks: it applies the schema and registers its configured
+     * topics, so its pushes work whichever node starts first, but it processes nothing, runs no
+     * housekeeping and listens for no notifications. Other nodes, with it true, run the topics.
+     */
+    private final boolean enabled;
+
+    /**
+     * Where tasks live: postgres (the default, through the application's DataSource) or memory,
+     * for local runs and tests. Memory is never chosen on its own: without a DataSource, startup
+     * fails.
+     */
+    private final Store store;
+
+    /**
+     * How the Postgres store treats the pgtasks schema at startup: migrate (the built-in runner),
+     * validate (Flyway, Liquibase or a DBA pipeline applies it) or none, which leaves it to the
+     * application.
+     */
+    private final SchemaMode schemaMode;
+
+    /**
+     * The Postgres schema the tasks live in, pgtasks by default: a plain lowercase identifier.
+     * Applications sharing a database each need their own. With Flyway or Liquibase, pass the same
+     * name to them (docs/operations.md).
+     */
+    private final String schema;
+
+    /**
+     * This node's name in pgtasks.node, shown by the endpoint and the dashboard; by default the
+     * application name (or pgtasks if unset), followed by @ and the host. The host is HOSTNAME
+     * (the pod's name in Kubernetes) or the machine's name; if host lookup fails, it is
+     * unknown-host.
+     */
+    private final @Nullable String node;
+
+    /**
+     * How often this node records that it is alive, 15 s by default; over what a TaskGlobals bean
+     * sets.
+     */
+    private final @Nullable Duration heartbeat;
+
+    /**
+     * How long a node may stay silent before another node requeues its tasks, 10 minutes by
+     * default: what a node that dies without stopping (kill -9) costs. Several heartbeats long, so
+     * a short pause or a slow database isn't taken for a dead node.
+     */
+    private final @Nullable Duration nodeExpiry;
+
+    /** Wake workers through LISTEN/NOTIFY; off relies on polling alone. */
+    private final boolean notifications;
+
+    /**
+     * How long running batches may finish when the application stops; what is left is handed back
+     * without counting the attempt. 20 s, so the stop, cancellation included, fits in Kubernetes'
+     * default grace period of 30 s; keep it about 10 s below the platform's.
+     */
+    private final Duration shutdownTimeout;
+
+    /**
+     * Per topic: concurrency, batch-size, ordering, poll-interval, batch-deadline,
+     * keep-last-output, retry.max-attempts (a number or forever), retry.give-up-after (such as 7d,
+     * or never), retry.first-backoff, retry.max-backoff, and retention by outcome.
+     */
+    private final Map<String, Map<String, String>> topics;
+
+    /** Adds a TaskTester bean, which records every push, for tests. */
+    private final boolean testing;
+
+    /**
+     * The application's version, recorded with this node in pgtasks.node; by default the build's,
+     * from BuildProperties (the build-info goal of the Spring Boot Maven or Gradle plugin).
+     */
+    private final @Nullable String version;
+
+    /**
+     * MDC keys that follow the work, such as a correlation id: each one the MDC has when a task is
+     * pushed is stored as a header of the same name, and is in the MDC again while a handler works
+     * on the task, so downstream pushes carry it too (TaskObserver.mdc).
+     */
+    private final List<String> mdcHeaders;
+
+    /**
+     * The extensions' engine-wide settings by name, such as recurring.interval: 5s; an
+     * extension's per-topic settings go under topics, like the engine's own. One no installed
+     * extension declares fails startup.
+     */
+    private final Map<String, String> extensions;
+
+    @ConstructorBinding
+    TaskProperties(
+        @DefaultValue("true") boolean enabled,
+        @DefaultValue("postgres") Store store,
+        @DefaultValue("migrate") SchemaMode schemaMode,
+        @DefaultValue("pgtasks") String schema,
+        @Nullable String node,
+        @Nullable Duration heartbeat,
+        @Nullable Duration nodeExpiry,
+        @DefaultValue("true") boolean notifications,
+        @DefaultValue("20s") Duration shutdownTimeout,
+        @Nullable Map<String, Map<String, String>> topics,
+        @DefaultValue("false") boolean testing,
+        @Nullable String version,
+        @Nullable List<String> mdcHeaders,
+        @Nullable Map<String, String> extensions
+    ) {
+        this.enabled = enabled;
+        this.store = Objects.requireNonNull(store, "store");
+        this.schemaMode = Objects.requireNonNull(schemaMode, "schemaMode");
+        this.schema = Objects.requireNonNull(schema, "schema");
+        this.node = node;
+        this.heartbeat = heartbeat;
+        this.nodeExpiry = nodeExpiry;
+        this.notifications = notifications;
+        this.shutdownTimeout = Objects.requireNonNull(shutdownTimeout, "shutdownTimeout");
+        this.topics = topics == null ? Map.of() : topics;
+        this.testing = testing;
+        this.version = version;
+        this.mdcHeaders = mdcHeaders == null ? List.of() : List.copyOf(mdcHeaders);
+        this.extensions = extensions == null ? Map.of() : Map.copyOf(extensions);
+    }
+
+    /** Whether this node processes topics, runs housekeeping, and listens for notifications. */
+    public boolean enabled() {
+        return enabled;
+    }
+
+    /** Where tasks live: {@link Store#POSTGRES} or {@link Store#MEMORY}. */
+    public Store store() {
+        return store;
+    }
+
+    /** How the Postgres store treats the pgtasks schema at startup. */
+    public SchemaMode schemaMode() {
+        return schemaMode;
+    }
+
+    /** The Postgres schema the tasks live in. */
+    public String schema() {
+        return schema;
+    }
+
+    /** This node's configured name, or null for the default. */
+    public @Nullable String node() {
+        return node;
+    }
+
+    /** This node's configured heartbeat interval, or null for the default. */
+    public @Nullable Duration heartbeat() {
+        return heartbeat;
+    }
+
+    /** This node's configured expiry duration, or null for the default. */
+    public @Nullable Duration nodeExpiry() {
+        return nodeExpiry;
+    }
+
+    /** Whether workers are woken through LISTEN/NOTIFY. */
+    public boolean notifications() {
+        return notifications;
+    }
+
+    /** How long running batches may finish when the application stops. */
+    public Duration shutdownTimeout() {
+        return shutdownTimeout;
+    }
+
+    /** Per-topic setting overrides. */
+    public Map<String, Map<String, String>> topics() {
+        return topics;
+    }
+
+    /** Whether a {@code TaskTester} bean is registered for tests. */
+    public boolean testing() {
+        return testing;
+    }
+
+    /** The configured application version, or null for the default. */
+    public @Nullable String version() {
+        return version;
+    }
+
+    /** MDC keys propagated as task headers. */
+    public List<String> mdcHeaders() {
+        return mdcHeaders;
+    }
+
+    /** Engine-wide extension setting overrides. */
+    public Map<String, String> extensions() {
+        return extensions;
     }
 
     /** As the engine builder takes them: {@code topics.<topic>.<setting>} and {@code extensions.<setting>}. */
@@ -107,5 +235,38 @@ public record TaskProperties(
         topics.forEach((topic, settings) -> settings.forEach((key, value) -> overrides.put("topics." + topic + "." + key, value)));
         extensions.forEach((key, value) -> overrides.put("extensions." + key, value));
         return overrides;
+    }
+
+    @Override
+    public boolean equals(@Nullable Object other) {
+        return other instanceof TaskProperties that
+            && enabled == that.enabled
+            && store == that.store
+            && schemaMode == that.schemaMode
+            && schema.equals(that.schema)
+            && Objects.equals(node, that.node)
+            && Objects.equals(heartbeat, that.heartbeat)
+            && Objects.equals(nodeExpiry, that.nodeExpiry)
+            && notifications == that.notifications
+            && shutdownTimeout.equals(that.shutdownTimeout)
+            && topics.equals(that.topics)
+            && testing == that.testing
+            && Objects.equals(version, that.version)
+            && mdcHeaders.equals(that.mdcHeaders)
+            && extensions.equals(that.extensions);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(enabled, store, schemaMode, schema, node, heartbeat, nodeExpiry, notifications,
+            shutdownTimeout, topics, testing, version, mdcHeaders, extensions);
+    }
+
+    @Override
+    public String toString() {
+        return "TaskProperties[enabled=" + enabled + ", store=" + store + ", schemaMode=" + schemaMode + ", schema=" + schema
+            + ", node=" + node + ", heartbeat=" + heartbeat + ", nodeExpiry=" + nodeExpiry + ", notifications=" + notifications
+            + ", shutdownTimeout=" + shutdownTimeout + ", topics=" + topics + ", testing=" + testing + ", version=" + version
+            + ", mdcHeaders=" + mdcHeaders + ", extensions=" + extensions + "]";
     }
 }

@@ -297,7 +297,7 @@ public abstract class PushTck extends StoreTck {
     @Test
     void lineage_and_reference_are_stored() throws SQLException {
         StoreFixture fixture = setUp();
-        var child = new TaskStore.NewTask("a", null, "v1", "ref-1", null, false, 0, null, 10L, 7L, Map.of("korrelasjonsid", "k-1"));
+        var child = TaskStore.NewTask.builder("a").payload(null, "v1").reference("ref-1").flow(10L, 7L).headers(Map.of("korrelasjonsid", "k-1")).build();
         long id = StoreFixture.id(fixture.push(topic, Insertion.APPEND, child).getFirst());
 
         TaskView view = fixture.view(id).orElseThrow();

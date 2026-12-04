@@ -91,12 +91,12 @@ class StuckTransactionTest {
         transact(store, transaction -> store.push(transaction, topic, Insertion.APPEND, List.of(StoreFixture.task("a"), StoreFixture.task("b"))));
         StoreTransaction stuck = store.begin();
         resources.add(stuck);
-        assertThat(store.claim(stuck, new TaskStore.ClaimRequest(topic, frozen, Ordering.SINGULAR_BY_IDENTIFIER, 1)).tasks())
+        assertThat(store.claim(stuck, TaskStore.ClaimRequest.of(topic, frozen, Ordering.SINGULAR_BY_IDENTIFIER, 1)).tasks())
             .as("holds the topic's claim lock, and never commits").hasSize(1);
 
         long started = System.nanoTime();
         List<TaskStore.ClaimedTask> claimed = within(Duration.ofSeconds(20), () -> transact(store,
-            transaction -> store.claim(transaction, new TaskStore.ClaimRequest(topic, healthy, Ordering.SINGULAR_BY_IDENTIFIER, 10)).tasks()));
+            transaction -> store.claim(transaction, TaskStore.ClaimRequest.of(topic, healthy, Ordering.SINGULAR_BY_IDENTIFIER, 10)).tasks()));
 
         assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(10));
         assertThat(claimed).as("the stuck claim went with its session, so both tasks are ready again").hasSize(2);
@@ -138,7 +138,7 @@ class StuckTransactionTest {
         long started = System.nanoTime();
         Exception failure = within(Duration.ofSeconds(20), () -> {
             try {
-                store.claim(transaction, new TaskStore.ClaimRequest(topic, node, Ordering.FIFO, 10));
+                store.claim(transaction, TaskStore.ClaimRequest.of(topic, node, Ordering.FIFO, 10));
                 return null;
             } catch (SQLException e) {
                 return e;

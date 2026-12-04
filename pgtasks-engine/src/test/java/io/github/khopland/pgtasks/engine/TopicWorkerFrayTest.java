@@ -59,7 +59,7 @@ class TopicWorkerFrayTest {
         EngineCore.transact(store, transaction -> {
             for (int task = 0; task < tasks; task++) {
                 store.push(transaction, topicId, Insertion.APPEND,
-                    List.of(new TaskStore.NewTask("task-" + task, "payload", null, null, null, false, 0, null, null, null, Map.of())));
+                    List.of(TaskStore.NewTask.of("task-" + task, "payload", null)));
             }
             return null;
         });

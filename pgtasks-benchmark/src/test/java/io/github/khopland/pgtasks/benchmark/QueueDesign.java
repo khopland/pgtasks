@@ -93,7 +93,7 @@ final class QueueDesign implements Design {
     @Override
     public List<Claimed> claim(int ignored, Ordering ordering, int limit) throws SQLException {
         try (StoreTransaction transaction = store.begin()) {
-            TaskStore.Claim claim = store.claim(transaction, new TaskStore.ClaimRequest(topic, node, ordering, limit));
+            TaskStore.Claim claim = store.claim(transaction, TaskStore.ClaimRequest.of(topic, node, ordering, limit));
             transaction.commit();
             return claim.tasks().stream().map(task -> new Claimed(task.id(), task.attempt())).toList();
         }
@@ -103,7 +103,7 @@ final class QueueDesign implements Design {
     public void complete(int ignored, List<Claimed> claimed) throws SQLException {
         try (StoreTransaction transaction = store.begin()) {
             store.complete(transaction, topic, node, claimed.stream()
-                .map(each -> new TaskStore.Completion(each.id(), each.attempt(), null, new TaskStore.Resolution.Finished(Outcome.SUCCEEDED, null)))
+                .map(each -> new TaskStore.Completion(each.id(), each.attempt(), null, TaskStore.Resolution.Finished.of(Outcome.SUCCEEDED, null)))
                 .toList());
             transaction.commit();
         }

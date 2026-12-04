@@ -55,8 +55,13 @@ final class UpgradeSeed {
         fixture.push(topic, Insertion.APPEND, StoreFixture.task("superseding"));
         fixture.push(topic, Insertion.SUPERSEDE, StoreFixture.task("superseding"));
         fixture.push(topic, "ready");
-        fixture.push(topic, Insertion.APPEND, new NewTask("keyed", "{\"order\":7}", "com.example.Order", "ref-7", null, false, 5,
-            KEY, null, null, HEADERS));
+        fixture.push(topic, Insertion.APPEND, NewTask.builder("keyed")
+            .payload("{\"order\":7}", "com.example.Order")
+            .reference("ref-7")
+            .priority(5)
+            .dedupKey(KEY)
+            .headers(HEADERS)
+            .build());
         fixture.push(topic, Insertion.APPEND, StoreFixture.suspended("suspended"));
         fixture.push(topic, Insertion.APPEND, StoreFixture.at("scheduled", Instant.now().plus(Duration.ofDays(36_500))));
 

@@ -966,11 +966,6 @@ public final class TaskEngine implements AutoCloseable {
         }
 
         @Override
-        public TaskStore store() {
-            return store;
-        }
-
-        @Override
         public <C> C capability(Class<C> type) {
             Objects.requireNonNull(type, "type");
             return store.shared(Capabilities.class, Capabilities::new).get(type, store);

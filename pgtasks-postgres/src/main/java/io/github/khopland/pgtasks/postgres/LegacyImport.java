@@ -22,6 +22,8 @@ import javax.sql.DataSource;
 
 import io.github.khopland.pgtasks.TopicRef;
 
+import org.jspecify.annotations.Nullable;
+
 /**
  * Copies the tasks of a Task 1.x {@code TASK} table, in the same database, into the pgtasks
  * schema: the move from 1.x without losing what is queued. Stop every 1.x node for the topics
@@ -125,34 +127,36 @@ public final class LegacyImport {
     private LegacyImport() {
     }
 
-    /**
-     * @param table            the 1.x table, {@code task} by default, schema-qualified if it isn't on the search path
-     * @param history          whether finished tasks are copied too
-     * @param topicNames       the topic name for each 1.x topic
-     * @param schema           the pgtasks schema to import into, {@value TaskSchema#DEFAULT_SCHEMA} by default
-     * @param topics           which 1.x topic names to include, all by default
-     * @param legacyZone       the time zone used to interpret naive {@code timestamp without time zone} columns, UTC by default
-     * @param historyBatchSize how many finished tasks to copy per transaction when {@code history} is enabled
-     */
-    public record Options(
-        String table,
-        boolean history,
-        Function<String, String> topicNames,
-        String schema,
-        Predicate<String> topics,
-        ZoneId legacyZone,
-        int historyBatchSize
-    ) {
+    /** What to copy, and how. Start from {@link #defaults()} and refine with the {@code with*} methods. */
+    public static final class Options {
+
+        private final String table;
+        private final boolean history;
+        private final Function<String, String> topicNames;
+        private final String schema;
+        private final Predicate<String> topics;
+        private final ZoneId legacyZone;
+        private final int historyBatchSize;
 
         private static boolean allTopics(String legacy) {
             return true;
         }
 
-        public Options {
-            Objects.requireNonNull(table, "table");
-            Objects.requireNonNull(topicNames, "topicNames");
-            Objects.requireNonNull(topics, "topics");
-            Objects.requireNonNull(legacyZone, "legacyZone");
+        private Options(
+            String table,
+            boolean history,
+            Function<String, String> topicNames,
+            String schema,
+            Predicate<String> topics,
+            ZoneId legacyZone,
+            int historyBatchSize
+        ) {
+            this.table = Objects.requireNonNull(table, "table");
+            this.history = history;
+            this.topicNames = Objects.requireNonNull(topicNames, "topicNames");
+            this.schema = schema;
+            this.topics = Objects.requireNonNull(topics, "topics");
+            this.legacyZone = Objects.requireNonNull(legacyZone, "legacyZone");
             if (!TABLE.matcher(table).matches()) {
                 throw new IllegalArgumentException("Not a table name: '" + table + "'");
             }
@@ -160,16 +164,47 @@ public final class LegacyImport {
             if (historyBatchSize <= 0) {
                 throw new IllegalArgumentException("historyBatchSize must be positive: " + historyBatchSize);
             }
-        }
-
-        /** Four-argument constructor preserved for compatibility, with default topic filter, UTC zone and history batch size. */
-        public Options(String table, boolean history, Function<String, String> topicNames, String schema) {
-            this(table, history, topicNames, schema, Options::allTopics, ZoneOffset.UTC, DEFAULT_HISTORY_BATCH_SIZE);
+            this.historyBatchSize = historyBatchSize;
         }
 
         /** The {@code task} table, unfinished tasks only, topic names lower-cased, into the {@value TaskSchema#DEFAULT_SCHEMA} schema. */
         public static Options defaults() {
             return new Options("task", false, LegacyImport::topicName, TaskSchema.DEFAULT_SCHEMA, Options::allTopics, ZoneOffset.UTC, DEFAULT_HISTORY_BATCH_SIZE);
+        }
+
+        /** The 1.x table name, {@code task} by default, optionally schema-qualified. */
+        public String table() {
+            return table;
+        }
+
+        /** Whether finished tasks are copied too. */
+        public boolean history() {
+            return history;
+        }
+
+        /** The topic name mapping for each 1.x topic. */
+        public Function<String, String> topicNames() {
+            return topicNames;
+        }
+
+        /** The pgtasks schema to import into, {@value TaskSchema#DEFAULT_SCHEMA} by default. */
+        public String schema() {
+            return schema;
+        }
+
+        /** Which 1.x topic names to include, all by default. */
+        public Predicate<String> topics() {
+            return topics;
+        }
+
+        /** The time zone used to interpret naive {@code timestamp without time zone} columns, UTC by default. */
+        public ZoneId legacyZone() {
+            return legacyZone;
+        }
+
+        /** How many finished tasks to copy per transaction when {@link #history()} is enabled. */
+        public int historyBatchSize() {
+            return historyBatchSize;
         }
 
         /** The 1.x table to read, if it isn't {@code task}, such as one in another schema. */
@@ -205,6 +240,29 @@ public final class LegacyImport {
         /** How many finished tasks to copy per transaction when {@link #withHistory()} is enabled; {@value LegacyImport#DEFAULT_HISTORY_BATCH_SIZE} by default. */
         public Options withHistoryBatchSize(int batchSize) {
             return new Options(table, history, topicNames, schema, topics, legacyZone, batchSize);
+        }
+
+        @Override
+        public boolean equals(@Nullable Object other) {
+            return other instanceof Options that
+                && table.equals(that.table)
+                && history == that.history
+                && topicNames.equals(that.topicNames)
+                && schema.equals(that.schema)
+                && topics.equals(that.topics)
+                && legacyZone.equals(that.legacyZone)
+                && historyBatchSize == that.historyBatchSize;
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(table, history, topicNames, schema, topics, legacyZone, historyBatchSize);
+        }
+
+        @Override
+        public String toString() {
+            return "Options[table=" + table + ", history=" + history + ", schema=" + schema + ", legacyZone=" + legacyZone
+                + ", historyBatchSize=" + historyBatchSize + "]";
         }
     }
 
