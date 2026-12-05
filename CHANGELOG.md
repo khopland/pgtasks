@@ -39,6 +39,15 @@ applies itself.
 - Schema version 2: `pgtasks.queue.expires_at`, the partial index `queue_expires_idx`, the
   `expired` value of `pgtasks.task_outcome`, and `expires_at` at the end of `pgtasks.task_view`.
 - `OutcomeRollup` counts expired tasks (`Counts.expired()`); it still reads rollups stored by 0.3.x.
+- Fan-in failure policies (`pgtasks-fanin`): a join's `FailurePolicy` says what a child that
+  finishes without succeeding (discarded from the dead letters, cancelled, expired, or any finishing
+  result added later) does to its barrier. `countTerminal()` (the default) joins once every child
+  has finished; `failFast(topic, payload)` pushes a failure task, exactly once, on the first
+  unsuccessful child and ignores the rest; `waitForSuccess()` keeps 0.3's behaviour. Succeeded and
+  filtered children count as succeeded. The join (or failure) payload is built from a `JoinSummary`:
+  succeeded and unsuccessful counts, the unsuccessful children by result, the first of them, and
+  why the barrier closed. The `fan-in` operator view and `BarrierStatus` show each barrier's policy
+  and its finished, succeeded and failed counts.
 - Choose which topics a node processes, for one application deployed as several worker pools:
   `TaskEngineBuilder.includeTopics(...)` / `excludeTopics(...)` and the Spring properties
   `pgtasks.processing.include` / `pgtasks.processing.exclude` (topic names or `*` patterns such
@@ -72,6 +81,18 @@ applies itself.
 - `TaskStore.expireTasks(StoreTransaction, int)` is a new abstract SPI method that a custom store
   must implement, like `cancelTasks`; `NewTask` and `ClaimedTask` carry the deadline
   (`ttl()`, `expiresAt()`).
+- `pgtasks-fanin`: a barrier no longer waits forever for a child that was discarded, cancelled or
+  expired: by default (`FailurePolicy.countTerminal()`) it joins once every child has finished,
+  however it ended. Pass `join -> join.failurePolicy(FailurePolicy.waitForSuccess())` to keep
+  0.3's behaviour.
+- `pgtasks-fanin` API: `FanIn.Builder.join(...)` builds the join payload from a `JoinSummary`
+  instead of the barrier key (`summary.barrierKey()`; mind string concatenation such as
+  `key -> "x:" + key`, which still compiles), and the `join(name, child, join, barrierKeyOf, payload)`
+  overload is replaced by the options argument: `join(name, child, join, payload, join ->
+  join.barrierKeyOf(...))`. `BarrierStatus.completed()` is replaced by `succeeded()`,
+  `unsuccessful()` and `finished()`; the operator view's `progress` column by `finished`,
+  `succeeded` and `failed`, plus `policy`. Barriers stored by 0.3.x are still read, so open
+  barriers needn't drain before upgrading.
 
 ## [0.3.0] - 2026-12-05
 

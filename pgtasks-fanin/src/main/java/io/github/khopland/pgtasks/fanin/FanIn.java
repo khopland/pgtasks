@@ -6,20 +6,25 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import io.github.khopland.pgtasks.Creation;
 import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.TopicRef;
+import io.github.khopland.pgtasks.engine.TaskObserver;
 import io.github.khopland.pgtasks.engine.extension.BatchListener;
 import io.github.khopland.pgtasks.engine.extension.CompletionHook;
 import io.github.khopland.pgtasks.engine.extension.Extension;
@@ -42,17 +47,19 @@ import org.slf4j.LoggerFactory;
  * <pre>{@code
  * FanIn fanIn = FanIn.builder()
  *     .join("invoice-lines", LINE_ITEMS, MERGE_INVOICE,
- *           FanIn.prefixBefore(":"),
- *           MergeRequest::new)
+ *           summary -> new MergeRequest(summary.barrierKey(), summary.allSucceeded()))
+ *     .join("shipment", PARCELS, SHIP, summary -> new Ship(summary.barrierKey()), join -> join
+ *           .barrierKeyOf(FanIn.prefixBefore(":"))
+ *           .failurePolicy(FailurePolicy.failFast(CANCEL_SHIPMENT, summary -> new Cancel(summary.barrierKey()))))
  *     .build();
  * }</pre>
  *
  * <p>When fanning out child tasks in a transaction or handler, mark the batch with
  * {@link #batch(String, List, BiFunction)} (which sets the {@value #BARRIER_HEADER} and
  * {@value #EXPECTED_HEADER} headers) and push them to the child topic. {@code PushHook} opens the
- * barrier atomically inside the push transaction. As each child task finishes ({@code SUCCEEDED} or
- * {@code FILTERED}), {@code CompletionHook} advances the barrier inside the completion transaction;
- * when the final child finishes, the barrier is cleared and the join task is pushed atomically in
+ * barrier atomically inside the push transaction. As each child task finishes, {@code CompletionHook}
+ * advances the barrier inside the completion transaction; when the join's {@link FailurePolicy} says
+ * the barrier is done, the barrier is cleared and the join (or failure) task is pushed atomically in
  * that same completion transaction via {@link ExtensionContext#tasks(StoreTransaction)}.
  *
  * <p>Open barriers are exposed through the {@code fan-in} {@link OperatorView} in the Actuator
@@ -178,7 +185,11 @@ public final class FanIn implements Extension {
         return requireInstalled().listBarriers();
     }
 
-    /** Triggers a barrier's join task immediately and removes the open barrier. Returns false if not open. */
+    /**
+     * Pushes a barrier's join task immediately, with a {@link JoinSummary} of what its children
+     * have done so far ({@link JoinSummary.Reason#TRIGGERED}), and removes the open barrier.
+     * Returns false if not open.
+     */
     public boolean triggerNow(String ruleName, String barrierKey) {
         Rule<?> rule = requireRule(ruleName);
         return requireInstalled().triggerNow(rule, barrierKey);
@@ -216,6 +227,36 @@ public final class FanIn implements Extension {
         return BARRIER_PREFIX + ruleName + "/" + barrierKey;
     }
 
+    /** How a child's completion counts toward its barrier. */
+    enum ChildState {
+        /** Not finished: retrying, unavailable, delayed, suspended, or in the dead letters. */
+        PENDING,
+        /** Finished as succeeded or filtered. */
+        SUCCEEDED,
+        /** Finished any other way: discarded, cancelled, expired, or a finishing result added later. */
+        UNSUCCESSFUL
+    }
+
+    /**
+     * How a child's result counts; see {@link FailurePolicy}. Non-finishing results are listed, and
+     * any other result is a finish, so a finishing result the engine adds later (as it added
+     * {@code EXPIRED}) counts as unsuccessful without a change here.
+     */
+    static ChildState classify(BatchListener.Completed task) {
+        TaskObserver.Result result = task.result();
+        if (result == TaskObserver.Result.SUCCEEDED || result == TaskObserver.Result.FILTERED) {
+            return ChildState.SUCCEEDED;
+        }
+        if (task.failure() != BatchListener.Failure.NONE) {
+            // It failed as it ran: it is retried, or waits in the dead letters to be revived or discarded.
+            return ChildState.PENDING;
+        }
+        return switch (result) {
+            case SUSPENDED, DELAYED, UNAVAILABLE, RETRYING, DEAD_LETTERED -> ChildState.PENDING;
+            default -> ChildState.UNSUCCESSFUL;
+        };
+    }
+
     /** Builds a {@link FanIn} extension with one or more join rules. */
     public static final class Builder {
 
@@ -239,46 +280,36 @@ public final class FanIn implements Extension {
         }
 
         /**
-         * Registers a header-based fan-in rule: reads the barrier key from the
-         * {@value FanIn#BARRIER_HEADER} header set by {@link FanIn#batch} (without requiring the
-         * barrier key to be encoded in child identifiers), and pushes the join task to
-         * {@code joinTopic} once all expected children succeed or are filtered.
+         * Registers a fan-in rule with the default options: reads the barrier key from the
+         * {@value FanIn#BARRIER_HEADER} header set by {@link FanIn#batch}, and under
+         * {@link FailurePolicy#countTerminal()} pushes the join task to {@code joinTopic} once every
+         * expected child has finished, with the barrier key as its identifier and the payload
+         * {@code joinPayload} builds from the barrier's {@link JoinSummary}.
          */
         public <J> Builder join(String ruleName, TopicRef<?> childTopic, TopicRef<J> joinTopic,
-                                Function<String, J> joinPayload) {
-            Objects.requireNonNull(ruleName, "ruleName");
-            if (ruleName.isBlank() || !RULE_NAME.matcher(ruleName).matches()) {
-                throw new IllegalArgumentException("Invalid FanIn rule name '" + ruleName + "'");
-            }
-            rules.add(new Rule<>(
-                ruleName,
-                Objects.requireNonNull(childTopic, "childTopic"),
-                Objects.requireNonNull(joinTopic, "joinTopic"),
-                completed -> completed.headers().get(BARRIER_HEADER),
-                Objects.requireNonNull(joinPayload, "joinPayload")));
-            return this;
+                                Function<JoinSummary, J> joinPayload) {
+            return join(ruleName, childTopic, joinTopic, joinPayload, options -> { });
         }
 
         /**
-         * Registers a fan-in rule extracting the barrier key from each child's identifier: when
-         * all expected tasks on {@code childTopic} sharing a barrier key finish ({@code SUCCEEDED}
-         * or {@code FILTERED}), pushes a join task to {@code joinTopic} with that barrier key as
-         * its identifier and payload built by {@code joinPayload}.
+         * Registers a fan-in rule as {@link #join(String, TopicRef, TopicRef, Function)} does, with
+         * {@code options} choosing how the barrier key is found and the {@link FailurePolicy}.
          */
         public <J> Builder join(String ruleName, TopicRef<?> childTopic, TopicRef<J> joinTopic,
-                                Function<String, @Nullable String> barrierKeyOf,
-                                Function<String, J> joinPayload) {
+                                Function<JoinSummary, J> joinPayload, Consumer<JoinOptions> options) {
             Objects.requireNonNull(ruleName, "ruleName");
             if (ruleName.isBlank() || !RULE_NAME.matcher(ruleName).matches()) {
                 throw new IllegalArgumentException("Invalid FanIn rule name '" + ruleName + "'");
             }
-            Objects.requireNonNull(barrierKeyOf, "barrierKeyOf");
+            JoinOptions configured = new JoinOptions();
+            Objects.requireNonNull(options, "options").accept(configured);
             rules.add(new Rule<>(
                 ruleName,
                 Objects.requireNonNull(childTopic, "childTopic"),
                 Objects.requireNonNull(joinTopic, "joinTopic"),
-                completed -> barrierKeyOf.apply(completed.identifier()),
-                Objects.requireNonNull(joinPayload, "joinPayload")));
+                configured.barrierKeyOf,
+                Objects.requireNonNull(joinPayload, "joinPayload"),
+                configured.policy));
             return this;
         }
 
@@ -291,40 +322,79 @@ public final class FanIn implements Extension {
         }
     }
 
+    /** A join rule's options; see {@link Builder#join(String, TopicRef, TopicRef, Function, Consumer)}. */
+    public static final class JoinOptions {
+
+        private Function<BatchListener.Completed, @Nullable String> barrierKeyOf = completed -> completed.headers().get(BARRIER_HEADER);
+        private FailurePolicy policy = FailurePolicy.countTerminal();
+
+        private JoinOptions() {
+        }
+
+        /**
+         * Extracts the barrier key from each child's identifier (such as
+         * {@link FanIn#prefixBefore(String)}) instead of reading the {@value FanIn#BARRIER_HEADER}
+         * header; a null or blank key means the child belongs to no barrier.
+         */
+        public JoinOptions barrierKeyOf(Function<String, @Nullable String> barrierKeyOf) {
+            Objects.requireNonNull(barrierKeyOf, "barrierKeyOf");
+            this.barrierKeyOf = completed -> barrierKeyOf.apply(completed.identifier());
+            return this;
+        }
+
+        /** What the join does when a child finishes without succeeding; {@link FailurePolicy#countTerminal()} by default. */
+        public JoinOptions failurePolicy(FailurePolicy policy) {
+            this.policy = Objects.requireNonNull(policy, "policy");
+            return this;
+        }
+    }
+
     private record Rule<J>(
         String name,
         TopicRef<?> childTopic,
         TopicRef<J> joinTopic,
         Function<BatchListener.Completed, @Nullable String> barrierKeyOf,
-        Function<String, J> joinPayload
+        Function<JoinSummary, J> joinPayload,
+        FailurePolicy policy
     ) {
-        void pushJoin(ExtensionContext context, StoreTransaction tx, String barrierKey) {
-            pushJoin(context, tx, barrierKey, null, null);
+        void pushJoin(ExtensionContext context, StoreTransaction tx, JoinSummary summary,
+                      @Nullable Long parentId, @Nullable Long rootId) {
+            J payload = joinPayload.apply(summary);
+            Creation<J> creation = Creation.of(summary.barrierKey(), payload)
+                .withDedupKey("fanin:" + name + ":" + summary.barrierKey());
+            context.tasks(tx, parentId, rootId).push(joinTopic, Insertion.APPEND, List.of(creation));
         }
 
-        void pushJoin(ExtensionContext context, StoreTransaction tx, String barrierKey,
-                      @Nullable Long parentId, @Nullable Long rootId) {
-            J payload = joinPayload.apply(barrierKey);
-            Creation<J> creation = Creation.of(barrierKey, payload)
-                .withDedupKey("fanin:" + name + ":" + barrierKey);
-            context.tasks(tx, parentId, rootId).push(joinTopic, Insertion.APPEND, List.of(creation));
+        /** What a barrier in this state does now: stays open, joins, or fails. */
+        JoinSummary.@Nullable Reason decide(BarrierState state) {
+            return switch (policy.kind()) {
+                case WAIT -> state.succeeded() >= state.expected() ? JoinSummary.Reason.COMPLETED : null;
+                case COUNT_TERMINAL -> state.finished() >= state.expected() ? JoinSummary.Reason.COMPLETED : null;
+                case FAIL_FAST -> state.unsuccessful() > 0 ? JoinSummary.Reason.FAILED_FAST
+                    : state.succeeded() >= state.expected() ? JoinSummary.Reason.COMPLETED : null;
+            };
         }
     }
 
-    private record StoredBarrier(int expected, int completed, Instant createdAt) {
-        String encode() {
-            return expected + "," + completed + "," + createdAt.toEpochMilli();
-        }
+    /** One completion batch's children of one barrier. */
+    private static final class Delta {
+        int succeeded;
+        final Map<String, Integer> unsuccessful = new TreeMap<>();
+        BarrierState.@Nullable FirstFailure firstFailure;
+        BatchListener.@Nullable Completed firstFailureTask;
+        BatchListener.@Nullable Completed lastTask;
 
-        static StoredBarrier decode(String key, String value) {
-            String[] parts = value.split(",", -1);
-            if (parts.length != 3) {
-                throw new IllegalStateException("FanIn entry " + key + " is corrupted: " + value);
+        void add(BatchListener.Completed task, ChildState state) {
+            lastTask = task;
+            if (state == ChildState.SUCCEEDED) {
+                succeeded++;
+                return;
             }
-            return new StoredBarrier(
-                Integer.parseInt(parts[0]),
-                Integer.parseInt(parts[1]),
-                Instant.ofEpochMilli(Long.parseLong(parts[2])));
+            unsuccessful.merge(task.result().name(), 1, Integer::sum);
+            if (firstFailure == null) {
+                firstFailure = new BarrierState.FirstFailure(task.taskId(), task.result().name(), task.identifier());
+                firstFailureTask = task;
+            }
         }
     }
 
@@ -366,7 +436,7 @@ public final class FanIn implements Extension {
         void openBarrier(StoreTransaction tx, Rule<?> rule, String barrierKey, int expected) throws SQLException {
             String key = storageKey(rule.name(), barrierKey);
             Instant now = context.clock().instant();
-            String encoded = new StoredBarrier(expected, 0, now).encode();
+            String encoded = BarrierState.opened(expected, now).encode();
             if (barrierTtl != null) {
                 data.putIf(tx, key, 0L, encoded, barrierTtl);
             } else {
@@ -381,52 +451,73 @@ public final class FanIn implements Extension {
             }
             for (Rule<?> rule : rules) {
                 // Sorted by barrier key so multi-barrier completion batches lock rows in a deterministic order.
-                Map<String, Integer> counts = new TreeMap<>();
-                Map<String, BatchListener.Completed> lastTrigger = new LinkedHashMap<>();
+                Map<String, Delta> deltas = new TreeMap<>();
                 for (BatchListener.Completed task : batch.tasks()) {
-                    if (!task.succeeded()) {
+                    ChildState state = classify(task);
+                    if (state == ChildState.PENDING) {
                         continue;
                     }
                     String barrierKey = rule.barrierKeyOf().apply(task);
                     if (barrierKey != null && !barrierKey.isBlank()) {
-                        counts.merge(barrierKey, 1, Integer::sum);
-                        lastTrigger.put(barrierKey, task);
+                        deltas.computeIfAbsent(barrierKey, ignored -> new Delta()).add(task, state);
                     }
                 }
-                for (Map.Entry<String, Integer> entry : counts.entrySet()) {
-                    advance(batch.transaction(), rule, entry.getKey(), entry.getValue(), lastTrigger.get(entry.getKey()));
+                for (Map.Entry<String, Delta> entry : deltas.entrySet()) {
+                    advance(batch.transaction(), rule, entry.getKey(), entry.getValue());
                 }
             }
         }
 
-        private void advance(StoreTransaction tx, Rule<?> rule, String barrierKey, int delta,
-                             BatchListener.@Nullable Completed trigger) throws SQLException {
+        private void advance(StoreTransaction tx, Rule<?> rule, String barrierKey, Delta delta) throws SQLException {
             String key = storageKey(rule.name(), barrierKey);
-            AtomicBoolean fireJoin = new AtomicBoolean(false);
-            java.util.function.UnaryOperator<@Nullable String> updater = current -> {
-                fireJoin.set(false);
+            // The barrier as it closes, if this completion closes it; set by the last run of the updater.
+            AtomicReference<@Nullable BarrierState> closed = new AtomicReference<>();
+            AtomicReference<JoinSummary.@Nullable Reason> reason = new AtomicReference<>();
+            UnaryOperator<@Nullable String> updater = current -> {
+                closed.set(null);
+                reason.set(null);
                 if (current == null) {
-                    return null;
+                    return null; // not open (never opened, already closed, discarded or expired): ignore the child
                 }
-                StoredBarrier barrier = StoredBarrier.decode(key, current);
-                int nextCompleted = barrier.completed() + delta;
-                if (nextCompleted >= barrier.expected()) {
-                    fireJoin.set(true);
-                    return null; // delete the completed barrier atomically
+                BarrierState next = BarrierState.decode(key, current)
+                    .plus(delta.succeeded, delta.unsuccessful, delta.firstFailure);
+                JoinSummary.Reason decided = rule.decide(next);
+                if (decided != null) {
+                    closed.set(next);
+                    reason.set(decided);
+                    return null; // delete the closed barrier atomically
                 }
-                return new StoredBarrier(barrier.expected(), nextCompleted, barrier.createdAt()).encode();
+                return next.encode();
             };
             if (barrierTtl != null) {
                 data.update(tx, key, barrierTtl, updater);
             } else {
                 data.update(tx, key, updater);
             }
-            if (fireJoin.get()) {
-                Long parentId = trigger == null ? null : trigger.taskId();
-                Long rootId = trigger == null ? null : (trigger.rootId() != null ? trigger.rootId() : trigger.taskId());
-                rule.pushJoin(context, tx, barrierKey, parentId, rootId);
+            BarrierState state = closed.get();
+            JoinSummary.Reason decided = reason.get();
+            if (state == null || decided == null) {
+                return;
+            }
+            JoinSummary summary = state.summary(rule.name(), barrierKey, decided);
+            if (decided == JoinSummary.Reason.FAILED_FAST) {
+                FailurePolicy.Failure<?> failure = Objects.requireNonNull(rule.policy().failure(), "failure");
+                // The child that failed the barrier, or (for a failure recorded before) the last child counted now.
+                BatchListener.Completed trigger = delta.firstFailureTask != null ? delta.firstFailureTask : delta.lastTask;
+                failure.push(context, tx, rule.name(), summary, parentOf(trigger), rootOf(trigger));
+                LOGGER.debug("FanIn barrier {}/{} failed fast; pushed failure task to {}", rule.name(), barrierKey, failure.topic().name());
+            } else {
+                rule.pushJoin(context, tx, summary, parentOf(delta.lastTask), rootOf(delta.lastTask));
                 LOGGER.debug("FanIn barrier {}/{} completed; pushed join task to {}", rule.name(), barrierKey, rule.joinTopic().name());
             }
+        }
+
+        private static @Nullable Long parentOf(BatchListener.@Nullable Completed trigger) {
+            return trigger == null ? null : trigger.taskId();
+        }
+
+        private static @Nullable Long rootOf(BatchListener.@Nullable Completed trigger) {
+            return trigger == null ? null : (trigger.rootId() != null ? trigger.rootId() : trigger.taskId());
         }
 
         List<BarrierStatus> listBarriers() {
@@ -444,9 +535,11 @@ public final class FanIn implements Extension {
                 if (rule == null) {
                     continue;
                 }
-                StoredBarrier stored = StoredBarrier.decode(entry.key(), entry.value());
+                BarrierState stored = BarrierState.decode(entry.key(), entry.value());
+                TopicRef<?> failureTopic = rule.policy().failureTopic();
                 statuses.add(new BarrierStatus(rule.name(), barrierKey, rule.childTopic().name(), rule.joinTopic().name(),
-                    stored.expected(), stored.completed(), stored.createdAt()));
+                    rule.policy().kind(), failureTopic == null ? null : failureTopic.name(),
+                    stored.expected(), stored.succeeded(), stored.unsuccessful(), stored.knownResults(), stored.createdAt()));
             }
             return List.copyOf(statuses);
         }
@@ -454,12 +547,13 @@ public final class FanIn implements Extension {
         boolean triggerNow(Rule<?> rule, String barrierKey) {
             String key = storageKey(rule.name(), barrierKey);
             return Boolean.TRUE.equals(context.transact("Triggering fan-in barrier " + rule.name() + "/" + barrierKey, tx -> {
-                Optional<ExtensionEntry> existing = data.get(tx, key);
+                Optional<ExtensionEntry> existing = data.getForUpdate(tx, key);
                 if (existing.isEmpty()) {
                     return false;
                 }
                 if (data.deleteIf(tx, key, existing.get().version())) {
-                    rule.pushJoin(context, tx, barrierKey);
+                    BarrierState state = BarrierState.decode(key, existing.get().value());
+                    rule.pushJoin(context, tx, state.summary(rule.name(), barrierKey, JoinSummary.Reason.TRIGGERED), null, null);
                     return true;
                 }
                 return false;
@@ -486,7 +580,9 @@ public final class FanIn implements Extension {
 
                 @Override
                 public String note() {
-                    return "Open fan-in barriers waiting for child tasks to finish before pushing their join task.";
+                    return "Open fan-in barriers waiting for child tasks to finish before pushing their join task. "
+                        + "Policy wait counts only succeeded children; fail-fast pushes the failure task on the first "
+                        + "unsuccessful child; count-terminal joins once every child has finished.";
                 }
 
                 @Override
@@ -496,7 +592,10 @@ public final class FanIn implements Extension {
                         Column.of("barrier", "Barrier", Column.Kind.CODE),
                         Column.of("childTopic", "Child topic", Column.Kind.TOPIC),
                         Column.of("joinTopic", "Join topic", Column.Kind.TOPIC),
-                        Column.text("progress", "Progress"),
+                        Column.of("policy", "Policy", Column.Kind.CODE),
+                        Column.text("finished", "Finished"),
+                        Column.text("succeeded", "Succeeded"),
+                        Column.text("failed", "Failed"),
                         Column.of("created", "Opened", Column.Kind.TIME));
                 }
 
@@ -510,11 +609,24 @@ public final class FanIn implements Extension {
                         values.put("barrier", status.barrierKey());
                         values.put("childTopic", status.childTopic());
                         values.put("joinTopic", status.joinTopic());
-                        values.put("progress", status.completed() + " / " + status.expected());
+                        values.put("policy", status.failureTopic() == null
+                            ? status.policy().label() : status.policy().label() + " -> " + status.failureTopic());
+                        values.put("finished", status.finished() + " / " + status.expected());
+                        values.put("succeeded", Integer.toString(status.succeeded()));
+                        values.put("failed", failedText(status));
                         values.put("created", status.createdAt());
                         ordered.put(rowKey, new Row(rowKey, values, Set.of("trigger-now", "discard")));
                     }
                     return List.copyOf(ordered.values());
+                }
+
+                private String failedText(BarrierStatus status) {
+                    if (status.unsuccessfulResults().isEmpty()) {
+                        return Integer.toString(status.unsuccessful());
+                    }
+                    return status.unsuccessful() + " (" + status.unsuccessfulResults().entrySet().stream()
+                        .map(e -> e.getKey().name().toLowerCase(Locale.ROOT) + " " + e.getValue())
+                        .collect(Collectors.joining(", ")) + ")";
                 }
 
                 @Override

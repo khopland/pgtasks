@@ -433,6 +433,9 @@
               <exclude>io.github.khopland.pgtasks.engine.Retry#notCounting()</exclude>
               <!-- A store must expire task deadlines; see CHANGELOG [Unreleased]. -->
               <exclude>io.github.khopland.pgtasks.spi.TaskStore#expireTasks(io.github.khopland.pgtasks.spi.StoreTransaction,int)</exclude>
+              <!-- Fan-in failure policies: join options replace the barrierKeyOf overload, and a barrier counts succeeded and unsuccessful children; see CHANGELOG [Unreleased]. -->
+              <exclude>io.github.khopland.pgtasks.fanin.FanIn$Builder#join(java.lang.String,io.github.khopland.pgtasks.TopicRef,io.github.khopland.pgtasks.TopicRef,java.util.function.Function,java.util.function.Function)</exclude>
+              <exclude>io.github.khopland.pgtasks.fanin.BarrierStatus#completed()</exclude>
             </excludes>
             <!-- Methods added to interfaces only the engine implements aren't breaks; see the script. -->
             <postAnalysisScript>${maven.multiModuleProjectDirectory}/pgtasks-parent/japicmp-engine-implemented.groovy</postAnalysisScript>
