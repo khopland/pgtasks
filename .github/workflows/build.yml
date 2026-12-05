@@ -220,7 +220,7 @@ jobs:
             maven-${{ runner.os }}-${{ runner.arch }}-
       - name: Test on Postgres ${{ matrix.postgres }}
         run: |
-          modules=pgtasks-postgres,pgtasks-engine,pgtasks-spring-boot-starter,pgtasks-rate-limit,pgtasks-recurring,pgtasks-rollup
+          modules=pgtasks-postgres,pgtasks-engine,pgtasks-spring-boot-starter,pgtasks-rate-limit,pgtasks-recurring,pgtasks-circuit-breaker,pgtasks-rollup,pgtasks-fanin
           mvn -B -ntp -T 1C install -DskipTests -Djapicmp.skip=true -pl "$modules" -am \
             -Dpgtasks.test.postgres.version=${{ matrix.postgres }}
           mvn -B -ntp -T 1C test -pl "$modules" \

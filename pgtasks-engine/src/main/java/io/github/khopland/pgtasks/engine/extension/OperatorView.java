@@ -188,27 +188,189 @@ public interface OperatorView {
     }
 
     /**
-     * Something operators can do to a row or a topic, such as "Run now" or "Pause".
-     *
-     * @param name    its path in the endpoint, {@code extensions/<view>/<name>}: lowercase words with hyphens
-     * @param label   the button's text
-     * @param confirm what the dashboard asks the operator to confirm before it acts, if it should ask
-     * @param perform does it, given the row's key or the topic's name
+     * An input parameter for a parameterized {@link Action}, rendered as a form field in the
+     * dashboard and passed in the {@code params} map of {@code POST /extensions/<view>/<action>}.
      */
-    record Action(String name, String label, @Nullable String confirm, Perform perform) {
+    final class Parameter {
 
-        public Action {
-            Objects.requireNonNull(name, "name");
-            Objects.requireNonNull(label, "label");
-            Objects.requireNonNull(perform, "perform");
+        private final String name;
+        private final String label;
+        private final boolean required;
+        private final @Nullable String placeholder;
+        private final List<String> options;
+        private final @Nullable String defaultValue;
+
+        private Parameter(String name, String label, boolean required, @Nullable String placeholder,
+                          List<String> options, @Nullable String defaultValue) {
+            this.name = Objects.requireNonNull(name, "name");
+            this.label = Objects.requireNonNull(label, "label");
+            if (name.isBlank()) {
+                throw new IllegalArgumentException("A parameter needs a non-blank name");
+            }
+            if (label.isBlank()) {
+                throw new IllegalArgumentException("A parameter needs a non-blank label");
+            }
+            this.required = required;
+            this.placeholder = placeholder;
+            this.options = List.copyOf(Objects.requireNonNull(options, "options"));
+            this.defaultValue = defaultValue;
+        }
+
+        /** A required text parameter. */
+        public static Parameter required(String name, String label) {
+            return new Parameter(name, label, true, null, List.of(), null);
+        }
+
+        /** An optional text parameter. */
+        public static Parameter optional(String name, String label) {
+            return new Parameter(name, label, false, null, List.of(), null);
+        }
+
+        /** The parameter key sent in {@code params}. */
+        public String name() {
+            return name;
+        }
+
+        /** The label shown next to the input in the dashboard. */
+        public String label() {
+            return label;
+        }
+
+        /** Whether a non-blank value must be supplied. */
+        public boolean required() {
+            return required;
+        }
+
+        /** Example input hint for text fields, or null. */
+        public @Nullable String placeholder() {
+            return placeholder;
+        }
+
+        /** Allowed values when shown as a dropdown, or empty for free text. */
+        public List<String> options() {
+            return options;
+        }
+
+        /** Pre-filled value in the dashboard, or null. */
+        public @Nullable String defaultValue() {
+            return defaultValue;
+        }
+
+        /** Returns a copy with an input placeholder. */
+        public Parameter withPlaceholder(@Nullable String placeholder) {
+            return new Parameter(name, label, required, placeholder, options, defaultValue);
+        }
+
+        /** Returns a copy restricted to a fixed list of choices (shown as a dropdown). */
+        public Parameter withOptions(List<String> options) {
+            return new Parameter(name, label, required, placeholder, options, defaultValue);
+        }
+
+        /** Returns a copy with a pre-filled default value. */
+        public Parameter withDefault(@Nullable String defaultValue) {
+            return new Parameter(name, label, required, placeholder, options, defaultValue);
+        }
+
+        @Override
+        public boolean equals(@Nullable Object other) {
+            return other instanceof Parameter that
+                && name.equals(that.name)
+                && label.equals(that.label)
+                && required == that.required
+                && Objects.equals(placeholder, that.placeholder)
+                && options.equals(that.options)
+                && Objects.equals(defaultValue, that.defaultValue);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(name, label, required, placeholder, options, defaultValue);
+        }
+
+        @Override
+        public String toString() {
+            return "Parameter[name=" + name + ", label=" + label + ", required=" + required + "]";
+        }
+    }
+
+    /**
+     * Something operators can do to a row or a topic, such as "Run now", "Pause", or a
+     * parameterized action such as "Set override".
+     */
+    final class Action {
+
+        private final String name;
+        private final String label;
+        private final @Nullable String confirm;
+        private final List<Parameter> parameters;
+        private final Perform perform;
+        private final PerformWithParameters performWithParameters;
+
+        private Action(String name, String label, @Nullable String confirm, List<Parameter> parameters,
+                       Perform perform, PerformWithParameters performWithParameters) {
+            this.name = Objects.requireNonNull(name, "name");
+            this.label = Objects.requireNonNull(label, "label");
+            this.confirm = confirm;
+            this.parameters = List.copyOf(Objects.requireNonNull(parameters, "parameters"));
+            this.perform = Objects.requireNonNull(perform, "perform");
+            this.performWithParameters = Objects.requireNonNull(performWithParameters, "performWithParameters");
             if (!NAME.matcher(name).matches()) {
                 throw new IllegalArgumentException("Invalid action name '" + name + "': lowercase words with hyphens, such as run-now");
+            }
+            Set<String> seen = new LinkedHashSet<>();
+            for (Parameter param : this.parameters) {
+                if (!seen.add(param.name())) {
+                    throw new IllegalArgumentException("Duplicate parameter name '" + param.name() + "' on action '" + name + "'");
+                }
             }
         }
 
         /** An action; {@code confirm} null for one the dashboard runs without asking. */
         public static Action of(String name, String label, @Nullable String confirm, Perform perform) {
-            return new Action(name, label, confirm, perform);
+            Objects.requireNonNull(perform, "perform");
+            return new Action(name, label, confirm, List.of(), perform, (key, ignored) -> perform.perform(key));
+        }
+
+        /** A parameterized action: the dashboard shows a form for {@code parameters} before calling {@code perform}. */
+        public static Action withParameters(String name, String label, @Nullable String confirm,
+                                            List<Parameter> parameters, PerformWithParameters perform) {
+            Objects.requireNonNull(perform, "perform");
+            return new Action(name, label, confirm, parameters, key -> perform.perform(key, Map.of()), perform);
+        }
+
+        /** Its path in the endpoint, {@code extensions/<view>/<name>}: lowercase words with hyphens. */
+        public String name() {
+            return name;
+        }
+
+        /** The button's text. */
+        public String label() {
+            return label;
+        }
+
+        /** What the dashboard asks the operator to confirm before it acts, if it should ask. */
+        public @Nullable String confirm() {
+            return confirm;
+        }
+
+        /** The input parameters accepted by this action, in display order; empty for parameterless actions. */
+        public List<Parameter> parameters() {
+            return parameters;
+        }
+
+        /** Performs this action with no parameters (for parameterless actions). */
+        public Perform perform() {
+            return perform;
+        }
+
+        /** Performs this action with the given target key/topic and parameters map. */
+        public void execute(String key, Map<String, String> params) throws Exception {
+            performWithParameters.perform(key, params);
+        }
+
+        @Override
+        public String toString() {
+            return "Action[name=" + name + ", label=" + label + ", parameters=" + parameters + "]";
         }
     }
 
@@ -220,5 +382,15 @@ public interface OperatorView {
     interface Perform {
         /** Acts on the row with this key, or the topic of this name. */
         void perform(String key) throws Exception;
+    }
+
+    /**
+     * Performs a parameterized action on a row or topic; throws to fail the request with its
+     * message.
+     */
+    @FunctionalInterface
+    interface PerformWithParameters {
+        /** Acts on the row with this key, or the topic of this name, with validated operator parameters. */
+        void perform(String key, Map<String, String> parameters) throws Exception;
     }
 }

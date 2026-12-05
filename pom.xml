@@ -27,6 +27,8 @@
     <module>pgtasks-recurring</module>
     <module>pgtasks-circuit-breaker</module>
     <module>pgtasks-rollup</module>
+    <module>pgtasks-fanin</module>
+    <module>pgtasks-http</module>
     <module>pgtasks-micrometer</module>
     <module>pgtasks-jackson</module>
     <module>pgtasks-junit</module>

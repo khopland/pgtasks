@@ -432,16 +432,22 @@ final class ClusterRateLimitTest {
                 .containsEntry("used", "3 / 20")
                 .containsEntry("override", false)
                 .doesNotContainKey("version");
-            assertThat(strictRow.actions()).isEmpty();
+            assertThat(strictRow.actions()).containsExactly("set-override");
 
             Map<String, OperatorView.TopicState> states = view.topics(Set.of("sliding", "strict", "unlimited"));
             assertThat(states).containsOnlyKeys("sliding", "strict");
-            assertThat(states.get("sliding")).isEqualTo(OperatorView.TopicState.of("50 / 1m"));
-            assertThat(states.get("strict")).isEqualTo(OperatorView.TopicState.of("20 / 10s (strict)"));
+            assertThat(states.get("sliding")).isEqualTo(OperatorView.TopicState.of("50 / 1m", "set-override"));
+            assertThat(states.get("strict")).isEqualTo(OperatorView.TopicState.of("20 / 10s (strict)", "set-override"));
             assertThat(view.topic("unlimited")).isNull();
 
-            // Apply overrides: modify sliding, throttle unlimited in strict mode, disable strict.
-            rateLimit.setOverride("sliding", 10L);
+            // Operator executes parameterized "set-override" action on sliding, then programmatic overrides on strict/unlimited.
+            OperatorView.Action setAction = view.actions().stream()
+                .filter(action -> action.name().equals("set-override"))
+                .findFirst()
+                .orElseThrow();
+            assertThat(setAction.parameters()).extracting(OperatorView.Parameter::name)
+                .containsExactly("perWindow", "window", "mode");
+            setAction.execute("sliding", Map.of("perWindow", "10"));
             rateLimit.setOverride("unlimited", 5L, Duration.ofSeconds(30), ClusterRateLimit.Mode.STRICT);
             rateLimit.setOverride("strict", 0L);
 
@@ -450,7 +456,7 @@ final class ClusterRateLimitTest {
                 .containsEntry("limit", "10 / 1m")
                 .containsEntry("override", true)
                 .containsEntry("version", 1L);
-            assertThat(view.rows().get(0).actions()).containsExactly("clear-override");
+            assertThat(view.rows().get(0).actions()).containsExactlyInAnyOrder("set-override", "clear-override");
 
             assertThat(view.rows().get(1).values())
                 .containsEntry("limit", "unlimited")
@@ -463,9 +469,9 @@ final class ClusterRateLimitTest {
                 .containsEntry("override", true)
                 .containsEntry("version", 1L);
 
-            assertThat(view.topic("sliding")).isEqualTo(OperatorView.TopicState.of("10 / 1m (override)", "clear-override"));
-            assertThat(view.topic("strict")).isEqualTo(OperatorView.TopicState.of("unlimited (override)", "clear-override"));
-            assertThat(view.topic("unlimited")).isEqualTo(OperatorView.TopicState.of("5 / 30s (strict, override)", "clear-override"));
+            assertThat(view.topic("sliding")).isEqualTo(OperatorView.TopicState.of("10 / 1m (override)", "set-override", "clear-override"));
+            assertThat(view.topic("strict")).isEqualTo(OperatorView.TopicState.of("unlimited (override)", "set-override", "clear-override"));
+            assertThat(view.topic("unlimited")).isEqualTo(OperatorView.TopicState.of("5 / 30s (strict, override)", "set-override", "clear-override"));
 
             // Operator executes "clear-override" action on sliding and unlimited.
             OperatorView.Action clearAction = view.actions().stream()
@@ -477,7 +483,7 @@ final class ClusterRateLimitTest {
 
             assertThat(rateLimit.override("sliding")).isEmpty();
             assertThat(rateLimit.override("unlimited")).isEmpty();
-            assertThat(view.topic("sliding")).isEqualTo(OperatorView.TopicState.of("50 / 1m"));
+            assertThat(view.topic("sliding")).isEqualTo(OperatorView.TopicState.of("50 / 1m", "set-override"));
             assertThat(view.topic("unlimited")).isNull();
             assertThat(view.rows()).extracting(OperatorView.Row::key).containsExactly("sliding", "strict");
 

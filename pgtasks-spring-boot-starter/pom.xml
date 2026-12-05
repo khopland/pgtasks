@@ -47,6 +47,11 @@
       <groupId>io.github.khopland.pgtasks</groupId>
       <artifactId>pgtasks-micrometer</artifactId>
     </dependency>
+    <!-- Dashboard static assets (and standalone HTTP server). -->
+    <dependency>
+      <groupId>io.github.khopland.pgtasks</groupId>
+      <artifactId>pgtasks-http</artifactId>
+    </dependency>
     <!-- pgtasks.store=memory, for local runs and tests; the app adds it. -->
     <dependency>
       <groupId>io.github.khopland.pgtasks</groupId>

@@ -547,7 +547,7 @@ public final class ClusterRateLimit implements Extension {
             } else {
                 status = base;
             }
-            return new OperatorView.TopicState(status, override != null ? Set.of("clear-override") : Set.of());
+            return new OperatorView.TopicState(status, override != null ? Set.of("set-override", "clear-override") : Set.of("set-override"));
         }
 
         /** Every topic with a cluster rate limit or runtime override, with usage and clear-override. */
@@ -616,7 +616,7 @@ public final class ClusterRateLimit implements Extension {
                         if (override != null) {
                             values.put("version", override.version());
                         }
-                        rows.add(new Row(topic, values, override != null ? Set.of("clear-override") : Set.of()));
+                        rows.add(new Row(topic, values, override != null ? Set.of("set-override", "clear-override") : Set.of("set-override")));
                     }
                     return rows;
                 }
@@ -643,12 +643,32 @@ public final class ClusterRateLimit implements Extension {
 
                 @Override
                 public List<Action> actions() {
-                    return List.of(Action.of("clear-override", "Clear override",
-                        "Remove the runtime rate limit override for this topic and revert to its configured settings.", topic -> {
-                            if (!clearOverride(topic, null)) {
-                                throw new IllegalStateException("No active rate limit override for " + topic);
-                            }
-                        }));
+                    return List.of(
+                        Action.withParameters("set-override", "Set override",
+                            "Persist a live cluster-wide rate limit override for this topic. Set claims per window to 0 to disable the limit.",
+                            List.of(
+                                Parameter.required("perWindow", "Claims per window (0 = unlimited)").withPlaceholder("100"),
+                                Parameter.optional("window", "Window duration (blank = keep configured)").withPlaceholder("1m"),
+                                Parameter.optional("mode", "Mode (blank = keep configured)").withOptions(List.of("", "sliding", "strict"))
+                            ),
+                            (topic, params) -> {
+                                String rawPerWindow = params.get("perWindow");
+                                if (rawPerWindow == null || rawPerWindow.isBlank()) {
+                                    throw new IllegalArgumentException("perWindow is required");
+                                }
+                                long perWindow = Long.parseLong(rawPerWindow.trim());
+                                String rawWindow = params.get("window");
+                                Duration window = rawWindow == null || rawWindow.isBlank() ? null : WINDOW.parse(rawWindow.trim());
+                                String rawMode = params.get("mode");
+                                Mode mode = rawMode == null || rawMode.isBlank() ? null : parseMode(rawMode.trim());
+                                setOverride(topic, perWindow, window, mode, null);
+                            }),
+                        Action.of("clear-override", "Clear override",
+                            "Remove the runtime rate limit override for this topic and revert to its configured settings.", topic -> {
+                                if (!clearOverride(topic, null)) {
+                                    throw new IllegalStateException("No active rate limit override for " + topic);
+                                }
+                            }));
                 }
             };
         }

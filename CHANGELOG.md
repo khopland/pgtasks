@@ -71,6 +71,23 @@ break the API; the schema only ever moves forward, with migrations the store app
 - Transparent `pgtasks.task_archive` reads and cleanup: in partitioned history mode with archive
   evacuation enabled, `PostgresTaskStore.find`, `flow`, and `purgeAll` (used by `deleteTopic`) now
   also query and clean `pgtasks.task_archive`.
+- Parameterized `OperatorView` actions and live `ClusterRateLimit` override UI: added
+  `OperatorView.Parameter`, `OperatorView.Action.withParameters(...)`, parameter validation and
+  forwarding in `TaskEndpoint` / `TaskDashboardApi` / `TaskHttpHandler`, dynamic form dialogs in
+  the dashboard, and a parameterized `set-override` action on `ClusterRateLimit`'s `rate-limit` view.
+- `pgtasks-fanin`: event-driven fan-in barrier extension (`FanIn`, `BarrierStatus`) built on
+  `PushHook`, `CompletionHook`, and `ExtensionData` that tracks child completions and pushes a join
+  task atomically inside the final child's completion transaction, with a `fan-in` operator view
+  (`trigger-now`, `discard`).
+- `pgtasks-http`: standalone operator REST API and web dashboard (`TaskHttpServer`,
+  `TaskHttpHandler`) built on `jdk.httpserver` for non-Spring applications, sharing the single set
+  of dashboard static assets with `pgtasks-spring-boot-starter`.
+- Spring AOT / GraalVM Native Image `RuntimeHintsRegistrar` (`TaskRuntimeHints`, registered via
+  `@ImportRuntimeHints` on `TaskAutoConfiguration`).
+- Expanded `SoakBenchmark` with a combined v0.3 feature soak scenario
+  (`-Dbenchmark.soak.v03=<duration>`) exercising partitioned history, archive evacuation, ephemeral
+  topics, coalesced/merged entity sync with `keepLastOutput(true)`, `OutcomeRollup`, and
+  cluster-scoped `CircuitBreaker` under node kills and rolling deploys.
 
 ### Changed
 
@@ -97,7 +114,7 @@ break the API; the schema only ever moves forward, with migrations the store app
   throwing `UnsupportedOperationException` by default.
 - **Breaking (pre-1.0):** Replaced extensible public `record` types with `public final class` value
   types (`Creation`, `Task`, `TaskView`, `TopicStatus`, `NodeView`, `TaskQuery`, `Retry`,
-  `TaskStore.NewTask`, `TaskStore.ClaimRequest`, `TaskStore.ClaimedTask`,
+  `OperatorView.Action`, `TaskStore.NewTask`, `TaskStore.ClaimRequest`, `TaskStore.ClaimedTask`,
   `TaskStore.Resolution.Finished`, `TaskStore.Resolution.Waiting`,
   `TaskProperties`, `TaskDashboardProperties`, `TaskEndpointProperties`, `TaskAuditEvent`,
   `TaskOperationRequest`, `Counts`, `ClusterRateLimit.LimitOverride`, `Schedule`,
