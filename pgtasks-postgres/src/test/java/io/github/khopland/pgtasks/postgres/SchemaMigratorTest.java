@@ -190,7 +190,9 @@ class SchemaMigratorTest {
 
     private static String changedView() {
         String script = nextRevision("R__task_view.sql", "q.headers\nFROM", "q.headers,\n       NULL::timestamptz AS finished_at\nFROM");
-        return script.replace("t.headers\nFROM", "t.headers,\n       t.completed_at AS finished_at\nFROM");
+        return script
+            .replace("t.headers\nFROM", "t.headers,\n       t.completed_at AS finished_at\nFROM")
+            .replace("a.headers\nFROM", "a.headers,\n       a.completed_at AS finished_at\nFROM");
     }
 
     @Test
@@ -204,8 +206,9 @@ class SchemaMigratorTest {
         assertThat(status.applied()).containsExactly("R__task_view.sql");
         assertThat(database.count("SELECT count(*) FROM information_schema.columns WHERE table_name = 'task_view' AND column_name = 'finished_at'")).isEqualTo(1);
         assertThat(migrate(database, replacing("R__task_view.sql", changed)).applied()).isEmpty();
+        int shippedRevision = shipped("R__task_view.sql").revision();
         assertThat(database.rows("SELECT revision FROM pgtasks.schema_history WHERE script = 'R__task_view.sql' ORDER BY installed_rank"))
-            .containsExactly(List.of(1), List.of(2));
+            .containsExactly(List.of(shippedRevision), List.of(shippedRevision + 1));
     }
 
     @Test

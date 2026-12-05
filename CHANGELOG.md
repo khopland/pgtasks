@@ -79,9 +79,11 @@ break the API; the schema only ever moves forward, with migrations the store app
   (`pgtasks.jobs.failing` gauge), new Prometheus alert rules (`PgtasksDeadLetterBurst`,
   `PgtasksClaimsHeld`, `PgtasksFailingJobs`), and new Grafana panels for held claims and queue wait
   latency.
-- Transparent `pgtasks.task_archive` reads and cleanup: in partitioned history mode with archive
-  evacuation enabled, `PostgresTaskStore.find`, `flow`, and `purgeAll` (used by `deleteTopic`) now
-  also query and clean `pgtasks.task_archive`.
+- Schema-owned `pgtasks.task_archive`: moved `pgtasks.task_archive` and its indexes into
+  `V001__tasks_schema.sql` and included it in `R__task_view.sql` (revision 2). `PostgresTaskStore.find`,
+  `flow`, `finished`, `purgeAll`, and `deleteTopic` now always cover `pgtasks.task_archive` regardless
+  of the local node's `PostgresHistory` configuration, so admin, dashboard, and producer-only nodes
+  never miss archived rows or hit FK violations on `deleteTopic`.
 - Parameterized `OperatorView` actions and live `ClusterRateLimit` override UI: added
   `OperatorView.Parameter`, `OperatorView.Action.withParameters(...)`, parameter validation and
   forwarding in `TaskEndpoint` / `TaskDashboardApi` / `TaskHttpHandler`, dynamic form dialogs in

@@ -643,8 +643,10 @@ keeps an outcome for good, and anything else fails the build.
   `pgtasks.history.mode=partitioned`) provisions `pgtasks.task` as `PARTITION BY RANGE (completed_at)`
   on a fresh schema. During housekeeping, the leader pre-creates upcoming partitions, optionally
   evacuates `Retention.forever()` outcomes and configured `archive-topics` into
-  `pgtasks.task_archive` (which `admin().find(id)`, `admin().flow(...)`, the endpoint, and the
-  dashboard continue to read transparently), and drops expired partitions in O(1) via
+  `pgtasks.task_archive` (a first-class `V001` table included in `pgtasks.task_view` and read
+  transparently by `admin().find(id)`, `admin().flow(...)`, `admin().finished(...)`, `deleteTopic`,
+  the endpoint, and the dashboard from **every** node, even admin/producer nodes running with default
+  unpartitioned settings), and drops expired partitions in O(1) via
   `DETACH PARTITION CONCURRENTLY` + `DROP TABLE`. Because `pgtasks.queue` holds unfinished tasks
   independently with no foreign key to `pgtasks.task`, stuck or dead-lettered tasks never pin old
   history partitions.
@@ -660,8 +662,8 @@ straightforward:
 2. Rename `pgtasks.task` to `pgtasks.task_old` (and drop `pgtasks.task_view` temporarily).
 3. Create the partitioned `pgtasks.task` table with `PRIMARY KEY (completed_at, id)` and its
    indexes (`task_id_idx`, `task_identifier_idx`, `task_reference_idx`, `task_root_idx`,
-   `task_created_brin`, `task_completed_idx`), plus `pgtasks.task_archive` if using archive
-   evacuation.
+   `task_created_brin`, `task_topic_completed_idx`, `task_completed_idx`). `pgtasks.task_archive`
+   is already created by `V001`.
 4. Start nodes with `pgtasks.history.mode=partitioned` — startup pre-creates the current and
    upcoming partitions and reapplies `R__task_view.sql`.
 5. Backfill any rows you still need from `pgtasks.task_old` into `pgtasks.task` (or

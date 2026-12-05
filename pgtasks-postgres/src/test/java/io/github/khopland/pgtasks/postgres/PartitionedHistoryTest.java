@@ -160,13 +160,33 @@ class PartitionedHistoryTest {
         List<TaskView> auditHistory = fixture.inTransaction(tx -> fixture.store().finished(tx, audit, FinishedQuery.ALL, 10));
         assertThat(auditHistory).extracting(TaskView::id).containsExactly(auditOk);
 
-        // Deleting a topic fails cleanly while rows still live in task_archive, then succeeds after purgeAll.
+        // A second node configured with default (unpartitioned) PostgresHistory — e.g. an admin, dashboard or
+        // producer-only node — still sees archived rows through find(), flow(), finished(), deleteTopic(), purgeAll()
+        // and pgtasks.task_view, because task_archive is schema-owned rather than gated on local node config.
+        PostgresTaskStore reader = new PostgresTaskStore(database.dataSource(), io.github.khopland.pgtasks.SchemaMode.VALIDATE);
+        reader.prepare();
+        try (var tx = reader.begin()) {
+            assertThat(reader.find(tx, regFail)).isPresent().get().extracting(TaskView::identifier).isEqualTo("reg-fail");
+            assertThat(reader.find(tx, auditOk)).isPresent().get().extracting(TaskView::identifier).isEqualTo("audit-ok");
+            assertThat(reader.flow(tx, regFail, 10)).extracting(TaskView::id).containsExactly(regFail);
+            assertThat(reader.finished(tx, regular, FinishedQuery.ALL, 10)).extracting(TaskView::id)
+                .containsExactly(recentRegFail, regFail);
+            assertThat(reader.deleteTopic(tx, audit)).as("default-config node refuses to delete topic with archived rows").isFalse();
+            tx.commit();
+        }
+        assertThat(database.rows("SELECT id FROM pgtasks.task_view WHERE id IN (?, ?) ORDER BY id", regFail, recentRegFail))
+            .extracting(row -> ((Number) row.getFirst()).longValue())
+            .containsExactly(regFail, recentRegFail);
+
+        // Deleting a topic fails cleanly while rows still live in task_archive, then succeeds after purgeAll
+        // (verified from the default-config node as well).
         boolean deletedWhileArchived = fixture.inTransaction(tx -> fixture.store().deleteTopic(tx, audit));
         assertThat(deletedWhileArchived).isFalse();
-        int purged = fixture.inTransaction(tx -> fixture.store().purgeAll(tx, audit, 100));
-        assertThat(purged).isEqualTo(1);
-        boolean deleted = fixture.inTransaction(tx -> fixture.store().deleteTopic(tx, audit));
-        assertThat(deleted).isTrue();
+        try (var tx = reader.begin()) {
+            assertThat(reader.purgeAll(tx, audit, 100)).isEqualTo(1);
+            assertThat(reader.deleteTopic(tx, audit)).isTrue();
+            tx.commit();
+        }
         assertThat(fixture.view(auditOk)).isEmpty();
     }
 

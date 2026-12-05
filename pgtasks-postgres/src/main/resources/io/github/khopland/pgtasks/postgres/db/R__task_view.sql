@@ -1,5 +1,6 @@
--- revision: 1
--- Unified view of unfinished tasks (queue) and finished history (task). Repeatable.
+-- revision: 2
+-- Unified view of unfinished tasks (queue), finished history (task) and archived history
+-- (task_archive). Repeatable.
 -- CREATE OR REPLACE VIEW can only add columns at the end; to drop or change one, drop the view
 -- in the versioned file that needs it.
 
@@ -49,4 +50,27 @@ SELECT tp.name AS topic,
        t.error,
        t.headers
 FROM ${pgtasks_schema}.task t
-JOIN ${pgtasks_schema}.topic tp ON tp.id = t.topic_id;
+JOIN ${pgtasks_schema}.topic tp ON tp.id = t.topic_id
+UNION ALL
+SELECT tp.name AS topic,
+       a.id,
+       a.identifier,
+       a.outcome::text AS state,
+       a.attempts AS attempt,
+       NULL::timestamptz AS run_at,
+       NULL::integer AS priority,
+       NULL::text AS node,
+       NULL::timestamptz AS claimed_at,
+       a.reference,
+       a.parent_id,
+       a.root_id,
+       a.created_at,
+       a.completed_at,
+       a.previous_outcome,
+       a.payload_type,
+       a.payload,
+       a.output,
+       a.error,
+       a.headers
+FROM ${pgtasks_schema}.task_archive a
+JOIN ${pgtasks_schema}.topic tp ON tp.id = a.topic_id;
