@@ -22,9 +22,6 @@ interface WindowCounter {
         }
     }
 
-    /** Which windowing algorithm this counter implements. */
-    ClusterRateLimit.Mode mode();
-
     /** Whether anything changed since it was loaded, so a store can skip saving it. */
     boolean changed();
 

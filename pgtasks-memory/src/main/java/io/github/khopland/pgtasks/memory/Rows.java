@@ -3,11 +3,11 @@ package io.github.khopland.pgtasks.memory;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.EnumMap;
-import java.util.Locale;
 import java.util.Map;
 
 import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.Retention;
+import io.github.khopland.pgtasks.admin.QueueState;
 
 import org.jspecify.annotations.Nullable;
 
@@ -17,19 +17,11 @@ final class Rows {
     private Rows() {
     }
 
-    enum State {
-        SCHEDULED, RETRYING, READY, ACTIVE, SUSPENDED, DEAD_LETTER;
-
-        String label() {
-            return name().toLowerCase(Locale.ROOT);
-        }
-    }
-
     /**
      * @param retention per outcome (finite or zero only), or null if no node set it
      * @param pausedAt  when it was paused, or null while it isn't
      */
-    record Topic(int id, String name, Instant createdAt, @Nullable Map<Outcome, Retention> retention, @Nullable Instant pausedAt) {
+    record Topic(int id, String name, @Nullable Map<Outcome, Retention> retention, @Nullable Instant pausedAt) {
 
         Topic withRetention(Map<Outcome, Retention> retention) {
             Map<Outcome, Retention> stored = new EnumMap<>(Outcome.class);
@@ -38,11 +30,11 @@ final class Rows {
                     stored.put(outcome, policy);
                 }
             });
-            return new Topic(id, name, createdAt, Map.copyOf(stored), pausedAt);
+            return new Topic(id, name, Map.copyOf(stored), pausedAt);
         }
 
         Topic withPausedAt(@Nullable Instant pausedAt) {
-            return new Topic(id, name, createdAt, retention, pausedAt);
+            return new Topic(id, name, retention, pausedAt);
         }
     }
 
@@ -89,7 +81,7 @@ final class Rows {
         long taskId,
         int topicId,
         String identifier,
-        State state,
+        QueueState state,
         int priority,
         @Nullable Instant runAt,
         int attempt,
@@ -109,7 +101,7 @@ final class Rows {
         Instant createdAt
     ) {
 
-        Queued with(State state, @Nullable Instant runAt, int attempt, @Nullable Integer nodeId, @Nullable Instant claimedAt) {
+        Queued with(QueueState state, @Nullable Instant runAt, int attempt, @Nullable Integer nodeId, @Nullable Instant claimedAt) {
             return new Queued(taskId, topicId, identifier, state, priority, runAt, attempt, nodeId, claimedAt, dedupKey,
                 failures, firstFailedAt, expiries, reference, payload, payloadType, parentId, rootId, headers, error, createdAt);
         }
@@ -144,7 +136,7 @@ final class Rows {
                 0, null, 0, reference, payload, payloadType, parentId, rootId, headers, error, createdAt);
         }
 
-        Queued coalesced(State state, @Nullable Instant runAt, int priority, @Nullable String payload,
+        Queued coalesced(QueueState state, @Nullable Instant runAt, int priority, @Nullable String payload,
                          @Nullable String payloadType, @Nullable String reference, Map<String, String> headers) {
             return new Queued(taskId, topicId, identifier, state, priority, runAt, attempt, null, null, dedupKey,
                 0, null, expiries, reference, payload, payloadType, parentId, rootId, Map.copyOf(headers), error, createdAt);

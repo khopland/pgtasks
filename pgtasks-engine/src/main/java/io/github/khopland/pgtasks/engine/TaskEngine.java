@@ -95,7 +95,7 @@ public final class TaskEngine implements AutoCloseable {
     private boolean stopped;
     /** What installed extensions registered; see {@link #install}. */
     private final List<Housekeeper.ExtensionJob> extensionJobs = new ArrayList<>();
-    private final List<ClaimGate> gates = new ArrayList<>();
+    private final List<NamedGate> gates = new ArrayList<>();
     private final List<BatchListener> batchListeners = new ArrayList<>();
     private final List<CompletionHook> completionHooks = new ArrayList<>();
     private final List<HandlerDecorator> decorators = new ArrayList<>();
@@ -588,7 +588,7 @@ public final class TaskEngine implements AutoCloseable {
         for (TaskStore.ActiveClaim claim : EngineCore.transact(store, transaction -> store.activeClaims(transaction, node, grace))) {
             if (!held.containsKey(claim.taskId())) {
                 orphans.computeIfAbsent(claim.topicId(), ignored -> new ArrayList<>())
-                    .add(TaskStore.Completion.of(claim.taskId(), claim.attempt(), claim.claimedAt(), BatchRun.RELEASE));
+                    .add(TaskStore.Completion.of(claim.taskId(), claim.attempt(), BatchRun.RELEASE));
             }
         }
         for (Map.Entry<Integer, List<TaskStore.Completion>> entry : orphans.entrySet()) {
@@ -838,10 +838,10 @@ public final class TaskEngine implements AutoCloseable {
     }
 
     /** The engine's channel for a leader job to run soon on the node that holds its lease; its payload is the lease. */
-    static final String JOB_CHANNEL = "job";
+    private static final String JOB_CHANNEL = "job";
 
     /** The engine's own channels, which extensions' channels can't be named. */
-    static final List<String> RESERVED_CHANNELS = List.of("ready", Notifier.TOPIC, JOB_CHANNEL, StoredData.CHANNEL);
+    private static final List<String> RESERVED_CHANNELS = List.of("ready", Notifier.TOPIC, JOB_CHANNEL, StoredData.CHANNEL);
 
     /** Every channel and data reload of the installed extensions. */
     private List<ChannelReload> reloads() {
@@ -855,7 +855,7 @@ public final class TaskEngine implements AutoCloseable {
      * The capabilities extensions asked for on one store, one per type, kept with the store, so
      * every engine on it gets the same; see {@link ExtensionContext#capability}.
      */
-    static final class Capabilities {
+    private static final class Capabilities {
 
         /** Guarded by this. */
         private final Map<Class<?>, Object> made = new HashMap<>();

@@ -53,10 +53,6 @@ final class SharedWindows implements ClusterRateLimit.Counters {
         return mode == ClusterRateLimit.Mode.STRICT ? new StrictWindowCounter() : new SlidingCounter();
     }
 
-    static String encode(WindowCounter counter) {
-        return counter.encode();
-    }
-
     /**
      * Decodes a stored counter for {@code mode}. Switching a topic between {@link ClusterRateLimit.Mode#SLIDING}
      * and {@link ClusterRateLimit.Mode#STRICT} detects the other format cleanly and starts fresh in

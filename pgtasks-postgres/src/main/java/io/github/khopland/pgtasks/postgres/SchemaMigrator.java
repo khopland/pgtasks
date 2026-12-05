@@ -71,7 +71,7 @@ final class SchemaMigrator {
      * @param attempts    tries per file before giving up, each after a lock timeout
      * @param backoff     the wait after the first lock timeout, doubled after each later one
      */
-    SchemaMigrator(List<SchemaScript> scripts, String schema, String historyTable, boolean usesMeta,
+    private SchemaMigrator(List<SchemaScript> scripts, String schema, String historyTable, boolean usesMeta,
                    Duration lockTimeout, int attempts, Duration backoff) {
         if (lockTimeout.toMillis() < 1 || attempts < 1 || backoff.isNegative()) {
             throw new IllegalArgumentException("Need a lock timeout of at least 1 ms, at least one attempt and a backoff of zero or more");
@@ -190,7 +190,7 @@ final class SchemaMigrator {
     }
 
     /** Sets the session's lock_timeout and returns the one it had. */
-    private static String setLockTimeout(Connection connection, String value) throws SQLException {
+    static String setLockTimeout(Connection connection, String value) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
             "SELECT current_setting('lock_timeout'), set_config('lock_timeout', ?, false)")) {
             statement.setString(1, value);
@@ -352,7 +352,7 @@ final class SchemaMigrator {
         }
     }
 
-    private static void record(Connection connection, String schema, String historyTable, SchemaScript script, long started) throws SQLException {
+    static void record(Connection connection, String schema, String historyTable, SchemaScript script, long started) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
             "INSERT INTO " + schema + "." + historyTable + " (version, script, checksum, execution_ms, revision) VALUES (?, ?, ?, ?, ?)")) {
             statement.setObject(1, script.version());
@@ -364,7 +364,7 @@ final class SchemaMigrator {
         }
     }
 
-    private static String history(String schema, String table) {
+    static String history(String schema, String table) {
         return """
             CREATE TABLE IF NOT EXISTS %s.%s (
                 installed_rank  integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -373,11 +373,12 @@ final class SchemaMigrator {
                 checksum        text NOT NULL,
                 applied_at      timestamptz NOT NULL DEFAULT now(),
                 applied_by      text NOT NULL DEFAULT current_user,
-                execution_ms    integer NOT NULL
+                execution_ms    integer NOT NULL,
+                revision        integer
             )""".formatted(schema, table);
     }
 
-    private static void execute(Connection connection, String sql) throws SQLException {
+    static void execute(Connection connection, String sql) throws SQLException {
         try (Statement statement = connection.createStatement()) {
             statement.execute(sql);
         }

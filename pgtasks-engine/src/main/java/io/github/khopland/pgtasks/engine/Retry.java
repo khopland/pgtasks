@@ -55,7 +55,7 @@ public record Retry(int maxAttempts, Duration initial, double multiplier, Durati
     public static final int FOREVER = Integer.MAX_VALUE;
 
     /** The longest backoff, as long as the longest {@link io.github.khopland.pgtasks.Decision#later} delay. */
-    static final Duration MAX_BACKOFF = Duration.ofDays(365_250);
+    private static final Duration MAX_BACKOFF = Duration.ofDays(365_250);
 
     /** What a failure means for its task. */
     enum Kind {

@@ -43,11 +43,6 @@ final class StrictWindowCounter implements WindowCounter {
     }
 
     @Override
-    public ClusterRateLimit.Mode mode() {
-        return ClusterRateLimit.Mode.STRICT;
-    }
-
-    @Override
     public boolean changed() {
         return changed;
     }

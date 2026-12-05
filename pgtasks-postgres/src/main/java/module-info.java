@@ -1,5 +1,5 @@
 /**
- * The Postgres store, its schema and the 1.x importer. The schema's SQL files are open, so
+ * The Postgres store and its schema. The schema's SQL files are open, so
  * Flyway and Liquibase can read them from {@code io/github/khopland/pgtasks/postgres/db}.
  */
 module io.github.khopland.pgtasks.postgres {

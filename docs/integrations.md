@@ -1,8 +1,8 @@
 # Integrations and SPI cookbook
 
 Applications and platform teams integrate with pgtasks through its public interfaces —
-`BatchResource`, `Tasks`, `TaskObserver`, `LegacyImport`, and the Spring starter's bean wiring —
-without modifying or forking the engine. The recipes below show five common patterns.
+`BatchResource`, `Tasks`, `TaskObserver`, and the Spring starter's bean wiring —
+without modifying or forking the engine. The recipes below show four common patterns.
 
 ## Batch HTTP prefetcher as a `BatchResource`
 
@@ -153,38 +153,6 @@ final class TenantObserver implements TaskObserver {
 
 With Spring, expose custom `TaskObserver` instances as beans; the starter combines them with
 `pgtasks.mdc-headers` and Micrometer via `TaskObserver.composite(...)`.
-
-## Incremental topic-by-topic migration from Task 1.x
-
-Because pgtasks uses its own schema (`pgtasks`) and coordinates, it can run alongside Task 1.x in
-the same application while you move one topic at a time. Use `LegacyImport.preview(...)` to inspect
-counts and validate mappings without creating topics or writing rows, then migrate a single topic
-with `Options.withTopics(...)`:
-
-```java
-LegacyImport.Options options = LegacyImport.Options.defaults()
-    .withTopics(Set.of("ASSESSMENT")::contains)
-    .withLegacyZone(ZoneId.of("Europe/Oslo"))
-    .withHistory()
-    .withHistoryBatchSize(25_000);
-
-// 1. Dry-run: validates names, checks skipped topics, writes nothing.
-LegacyImport.Preview preview = LegacyImport.preview(dataSource, options);
-log.info("Will import {} unfinished, {} finished (skipped: {})",
-    preview.totalUnfinished(), preview.totalFinished(), preview.skipped());
-
-// 2. Stop 1.x processing for ASSESSMENT, then copy unfinished tasks + chunked history.
-LegacyImport.Report report = LegacyImport.run(dataSource, options);
-```
-
-- `withTopics(...)` filters which 1.x topic names are considered, so unmigrated topics stay untouched
-  on 1.x and don't need name mappings yet.
-- `withLegacyZone(...)` interprets naive 1.x `timestamp without time zone` columns in the zone the
-  legacy application wrote them in (UTC by default); `timestamptz` columns pass through unchanged.
-- `withHistoryBatchSize(...)` copies finished rows in `sequence`-ordered transactions after the
-  unfinished tasks commit, keeping WAL and lock duration bounded on large history tables.
-
-See [Migrating from 1.x](migrating-from-1.x.md) for the full concept mapping and checklist.
 
 ## Thin organization starter
 

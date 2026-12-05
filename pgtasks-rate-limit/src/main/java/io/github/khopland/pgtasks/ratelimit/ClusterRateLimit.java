@@ -104,10 +104,10 @@ public final class ClusterRateLimit implements Extension {
         SettingKey.of("cluster.mode", Mode.class, Mode.SLIDING, ClusterRateLimit::parseMode);
 
     /** How long a topic waits after the shared counter failed, before asking it again. */
-    static final Duration FAILED_COUNTER_WAIT = Duration.ofSeconds(1);
+    private static final Duration FAILED_COUNTER_WAIT = Duration.ofSeconds(1);
 
     /** Key prefix in extension data for live runtime overrides. Topic names never contain a slash. */
-    static final String OVERRIDE_PREFIX = "override/";
+    private static final String OVERRIDE_PREFIX = "override/";
 
     private static final Logger LOGGER = LoggerFactory.getLogger(ClusterRateLimit.class);
 
@@ -345,13 +345,17 @@ public final class ClusterRateLimit implements Extension {
         }
 
         List<LimitOverride> overrides() {
-            return context.transact("Reading the rate limit overrides", transaction -> {
-                List<LimitOverride> result = new ArrayList<>();
+            return List.copyOf(readOverrides("Reading the rate limit overrides").values());
+        }
+
+        private Map<String, LimitOverride> readOverrides(String what) {
+            return context.transact(what, transaction -> {
+                Map<String, LimitOverride> map = new LinkedHashMap<>();
                 for (ExtensionEntry entry : data.list(transaction, OVERRIDE_PREFIX)) {
                     String topic = entry.key().substring(OVERRIDE_PREFIX.length());
-                    result.add(decodeOverride(topic, entry));
+                    map.put(topic, decodeOverride(topic, entry));
                 }
-                return result;
+                return map;
             });
         }
 
@@ -431,14 +435,7 @@ public final class ClusterRateLimit implements Extension {
         }
 
         private void reloadAllOverrides(boolean wakeChanged) {
-            Map<String, LimitOverride> loaded = context.transact("Loading rate limit overrides", transaction -> {
-                Map<String, LimitOverride> map = new LinkedHashMap<>();
-                for (ExtensionEntry entry : data.list(transaction, OVERRIDE_PREFIX)) {
-                    String topic = entry.key().substring(OVERRIDE_PREFIX.length());
-                    map.put(topic, decodeOverride(topic, entry));
-                }
-                return map;
-            });
+            Map<String, LimitOverride> loaded = readOverrides("Loading rate limit overrides");
             List<String> changed = new ArrayList<>();
             for (String existing : List.copyOf(overrides.keySet())) {
                 if (!loaded.containsKey(existing)) {
@@ -576,14 +573,7 @@ public final class ClusterRateLimit implements Extension {
 
                 @Override
                 public Map<String, TopicState> topics(Set<String> topics) {
-                    Map<String, LimitOverride> storedOverrides = context.transact("Reading rate limit overrides", transaction -> {
-                        Map<String, LimitOverride> map = new LinkedHashMap<>();
-                        for (ExtensionEntry entry : data.list(transaction, OVERRIDE_PREFIX)) {
-                            String name = entry.key().substring(OVERRIDE_PREFIX.length());
-                            map.put(name, decodeOverride(name, entry));
-                        }
-                        return map;
-                    });
+                    Map<String, LimitOverride> storedOverrides = readOverrides("Reading rate limit overrides");
                     Map<String, TopicRef<?>> registered = registeredTopics();
                     Map<String, TopicState> states = new LinkedHashMap<>();
                     for (String topic : topics) {
@@ -611,12 +601,12 @@ public final class ClusterRateLimit implements Extension {
         }
     }
 
-    static String encodeOverride(long perWindow, @Nullable Duration window, @Nullable Mode mode) {
+    private static String encodeOverride(long perWindow, @Nullable Duration window, @Nullable Mode mode) {
         return perWindow + " " + (window == null ? "-" : window.toMillis()) + " "
             + (mode == null ? "-" : mode.name().toLowerCase(Locale.ROOT));
     }
 
-    static LimitOverride decodeOverride(String topic, ExtensionEntry entry) {
+    private static LimitOverride decodeOverride(String topic, ExtensionEntry entry) {
         String[] parts = entry.value().trim().split(" ", -1);
         if (parts.length != 3) {
             throw new IllegalStateException("A cluster rate limit override for " + topic + " is stored as something else: " + entry.value());
@@ -631,14 +621,14 @@ public final class ClusterRateLimit implements Extension {
         }
     }
 
-    static String formatLimit(long perWindow, Duration window) {
+    private static String formatLimit(long perWindow, Duration window) {
         if (perWindow <= 0) {
             return "unlimited";
         }
         return perWindow + " / " + formatDuration(window);
     }
 
-    static String formatDuration(Duration window) {
+    private static String formatDuration(Duration window) {
         long millis = window.toMillis();
         if (millis % 86_400_000L == 0) {
             return (millis / 86_400_000L) + "d";

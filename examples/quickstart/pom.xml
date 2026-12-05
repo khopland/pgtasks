@@ -63,7 +63,6 @@
     <dependency>
       <groupId>io.github.khopland.pgtasks</groupId>
       <artifactId>pgtasks-test</artifactId>
-      <version>${pgtasks.version}</version>
       <scope>test</scope>
     </dependency>
   </dependencies>

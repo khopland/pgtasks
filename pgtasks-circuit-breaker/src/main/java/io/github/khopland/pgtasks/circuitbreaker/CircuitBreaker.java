@@ -202,7 +202,7 @@ public final class CircuitBreaker implements Extension {
         }
 
         private Optional<TopicBreaker> create(TopicRef<?> topic) {
-            if (!context.topicSetting(topic, ENABLED).orElse(false)) {
+            if (!context.topicSetting(topic, ENABLED).orElseThrow()) {
                 return OFF;
             }
             // The settings' checks have passed for every value, set in code or overridden.

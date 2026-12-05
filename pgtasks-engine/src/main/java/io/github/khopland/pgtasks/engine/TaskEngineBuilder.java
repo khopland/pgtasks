@@ -58,9 +58,11 @@ public final class TaskEngineBuilder {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(TaskEngineBuilder.class);
 
-    static final String NO_STORE = "No task store. Give the builder a DataSource for Postgres (with pgtasks-postgres on the "
+    private static final String NO_STORE = "No task store. Give the builder a DataSource for Postgres (with pgtasks-postgres on the "
         + "classpath), or choose the in-memory store explicitly with .store(new InMemoryTaskStore()); in Spring, "
         + "pgtasks.store=memory. The in-memory store is never chosen automatically, because it loses every task on restart.";
+
+    private static final List<Outcome> EPHEMERAL_OUTCOMES = List.of(Outcome.SUCCEEDED, Outcome.FILTERED, Outcome.REDUNDANT);
 
     private record Named<T>(String name, T value) {
     }
@@ -393,9 +395,7 @@ public final class TaskEngineBuilder {
 
         @Override
         public TopicOptions ephemeral() {
-            retain(Outcome.SUCCEEDED, Retention.none());
-            retain(Outcome.FILTERED, Retention.none());
-            retain(Outcome.REDUNDANT, Retention.none());
+            EPHEMERAL_OUTCOMES.forEach(outcome -> retain(outcome, Retention.none()));
             return this;
         }
 
@@ -446,7 +446,7 @@ public final class TaskEngineBuilder {
 
         @Override
         public HousekeepingOptions retain(Outcome outcome, Retention retention) {
-            defaults.set("retain." + outcome.label(), TopicSettings.checkRetention(outcome, retention));
+            defaults.retain(outcome, retention);
             return this;
         }
 
@@ -457,9 +457,7 @@ public final class TaskEngineBuilder {
 
         @Override
         public HousekeepingOptions ephemeral() {
-            retain(Outcome.SUCCEEDED, Retention.none());
-            retain(Outcome.FILTERED, Retention.none());
-            retain(Outcome.REDUNDANT, Retention.none());
+            defaults.ephemeral();
             return this;
         }
 
@@ -505,7 +503,7 @@ public final class TaskEngineBuilder {
             problems.add("Give the builder either a DataSource or a store, not both");
         }
         if (store != null && !storeOptions.isEmpty()) {
-            problems.add("schemaMode(...) and schema(...) set up the store the builder makes from a DataSource, and an explicit store "
+            problems.add("schemaMode(...), schema(...) and storeOption(...) set up the store the builder makes from a DataSource, and an explicit store "
                 + "ignores them: give the store its own, such as new PostgresTaskStore(dataSource, mode, schema)");
         }
         if (globals.size() > 1) {
@@ -614,7 +612,7 @@ public final class TaskEngineBuilder {
             if (own.containsKey("ephemeral")) {
                 try {
                     boolean ephemeral = parseBoolean(Objects.requireNonNull(own.get("ephemeral")));
-                    for (Outcome outcome : List.of(Outcome.SUCCEEDED, Outcome.FILTERED, Outcome.REDUNDANT)) {
+                    for (Outcome outcome : EPHEMERAL_OUTCOMES) {
                         String key = "retain." + outcome.label();
                         Retention policy = ephemeral
                             ? Retention.none()
@@ -728,7 +726,7 @@ public final class TaskEngineBuilder {
     }
 
     /** Connections the engine may use besides claims and completions: heartbeat, housekeeping, retention, reloads. */
-    static final int HOUSEKEEPING_CONNECTIONS = 4;
+    private static final int HOUSEKEEPING_CONNECTIONS = 4;
 
     /**
      * Keeps the engine's store work below the pool's size. Unless set, the node-wide cap on claims
@@ -960,8 +958,14 @@ public final class TaskEngineBuilder {
             case "retry.max-attempts" -> value.trim().equalsIgnoreCase("forever") ? retry.forever() : retry.attempts(Integer.parseInt(value.trim()));
             case "retry.give-up-after" -> Set.of("never", "forever").contains(value.trim().toLowerCase(Locale.ROOT))
                 ? retry.forever() : retry.giveUpAfter(duration(value));
-            case "retry.first-backoff" -> retry.withBackoff(duration(value), retry.max().compareTo(duration(value)) < 0 ? duration(value) : retry.max());
-            case "retry.max-backoff" -> retry.withBackoff(retry.initial().compareTo(duration(value)) > 0 ? duration(value) : retry.initial(), duration(value));
+            case "retry.first-backoff" -> {
+                Duration first = duration(value);
+                yield retry.withBackoff(first, retry.max().compareTo(first) < 0 ? first : retry.max());
+            }
+            case "retry.max-backoff" -> {
+                Duration max = duration(value);
+                yield retry.withBackoff(retry.initial().compareTo(max) > 0 ? max : retry.initial(), max);
+            }
             default -> {
                 Outcome outcome = key.startsWith("retain.") ? outcome(key.substring("retain.".length())) : null;
                 if (outcome != null) {

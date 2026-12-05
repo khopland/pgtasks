@@ -62,10 +62,6 @@ final class NamedSql {
         return new NamedSql(sql.toString(), List.copyOf(names), false);
     }
 
-    String sql() {
-        return sql;
-    }
-
     PreparedStatement prepare(Connection connection, Parameters parameters) throws SQLException {
         PreparedStatement statement = connection.prepareStatement(sql);
         try {

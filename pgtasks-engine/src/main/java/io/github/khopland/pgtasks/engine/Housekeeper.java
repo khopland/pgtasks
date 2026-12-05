@@ -41,7 +41,7 @@ import org.slf4j.LoggerFactory;
  */
 final class Housekeeper {
 
-    static final String LEASE = "housekeeping";
+    private static final String LEASE = "housekeeping";
 
     /** The engine's own jobs: an extension's job can't take these names, which the health shows them by. */
     static final Set<String> RESERVED = Set.of("heartbeat", "fence", "orphan sweep", "reconcile", "expiry", "promotion", "retention",
@@ -369,7 +369,7 @@ final class Housekeeper {
     }
 
     /** Whether this node holds the lease of an extension's leader job now, by the job's name and the store's clock. */
-    boolean leads(String job) {
+    private boolean leads(String job) {
         synchronized (leadership) {
             Instant ends = jobLeases.get(job);
             return ends != null && store.clock().instant().isBefore(ends);

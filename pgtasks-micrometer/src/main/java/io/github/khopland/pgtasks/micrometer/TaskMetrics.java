@@ -39,7 +39,7 @@ import org.slf4j.LoggerFactory;
  *       every scrape reads the snapshots and finds new topics, also when the application starts
  *       before the first snapshot is taken.</li>
  *   <li>{@value #QUEUE}, by topic and state: scheduled, retrying, ready, active, suspended,
- *       failed (dead letters), and due (delayed or retrying tasks whose time has come).</li>
+ *       dead_letter, and due (delayed or retrying tasks whose time has come).</li>
  *   <li>{@value #OLDEST_READY}: seconds since the oldest ready task was pushed, 0 if none is
  *       ready. The most useful thing to alert on: it grows when a topic stops keeping up, however
  *       fast it was going before.</li>

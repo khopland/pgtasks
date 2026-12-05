@@ -12,7 +12,6 @@ import java.util.function.Supplier;
 import java.util.random.RandomGenerator;
 
 import io.github.khopland.pgtasks.engine.extension.BatchListener;
-import io.github.khopland.pgtasks.engine.extension.ClaimGate;
 import io.github.khopland.pgtasks.engine.extension.CompletionHook;
 import io.github.khopland.pgtasks.spi.StaleClaimException;
 import io.github.khopland.pgtasks.spi.StoreTransaction;
@@ -40,7 +39,7 @@ record EngineCore(
     Map<Long, Integer> held,
     BooleanSupplier stopping,
     TaskObserver observer,
-    List<ClaimGate> gates,
+    List<NamedGate> gates,
     List<BatchListener> listeners,
     List<CompletionHook> completionHooks,
     BooleanSupplier fenced,
@@ -50,7 +49,7 @@ record EngineCore(
     private static final Logger LOGGER = LoggerFactory.getLogger(EngineCore.class);
     private static final Duration MAX_BACKOFF = Duration.ofSeconds(5);
     /** Tries after the first for a failure that {@linkplain Transient#mayPass may pass}. */
-    static final int MAY_PASS_RETRIES = 3;
+    private static final int MAY_PASS_RETRIES = 3;
 
     @FunctionalInterface
     interface Work<T extends @Nullable Object> {

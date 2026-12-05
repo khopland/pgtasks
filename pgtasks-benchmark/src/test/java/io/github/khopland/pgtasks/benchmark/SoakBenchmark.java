@@ -89,7 +89,6 @@ class SoakBenchmark {
 
     private final List<Node> nodes = new CopyOnWriteArrayList<>();
     private final AtomicInteger generation = new AtomicInteger();
-    private final AtomicLong pushed = new AtomicLong();
     private final AtomicLong pushFailures = new AtomicLong();
     private final AtomicLong injectedFailures = new AtomicLong();
     private final Latencies latencies = new Latencies();
@@ -237,7 +236,6 @@ class SoakBenchmark {
                 }
                 try {
                     node.engine.tasks().independently().push(WORK, Insertion.APPEND, batch);
-                    pushed.addAndGet(batch.size());
                 } catch (RuntimeException e) {
                     // Counted by what the database holds at the end, so a push whose commit was lost doesn't matter.
                     pushFailures.addAndGet(batch.size());
@@ -307,7 +305,8 @@ class SoakBenchmark {
     private long sample(PrintWriter results, int minute, long lastDone) throws SQLException {
         int work = topicId(WORK);
         long done = count("SELECT count(*) FROM pgtasks.task WHERE topic_id = " + work + " AND outcome = 'succeeded'");
-        long total = count("SELECT count(*) FROM pgtasks.task WHERE topic_id = " + work);
+        long total = count("SELECT count(*) FROM pgtasks.queue WHERE topic_id = " + work)
+            + count("SELECT count(*) FROM pgtasks.task WHERE topic_id = " + work);
         long backlog = count("SELECT count(*) FROM pgtasks.queue");
         long dead = count("SELECT count(*) FROM pgtasks.queue WHERE state = 'dead_letter'");
         long reruns = count("SELECT count(*) FROM pgtasks.task WHERE topic_id = " + work + " AND attempts > 1");

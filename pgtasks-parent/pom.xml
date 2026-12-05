@@ -45,7 +45,7 @@
     <assertj.version>3.27.7</assertj.version>
     <postgresql.version>42.7.15</postgresql.version>
     <hikari.version>7.1.0</hikari.version>
-    <!-- Test scope only: pgtasks depends on no migration tool. For the 1.x schema and the parity test. -->
+    <!-- Test scope only: pgtasks depends on no migration tool. For the schema parity test. -->
     <liquibase.version>5.0.4</liquibase.version>
     <flyway.version>13.13.0</flyway.version>
     <embedded-postgres.version>2.2.3</embedded-postgres.version>
@@ -163,6 +163,11 @@
       <dependency>
         <groupId>io.github.khopland.pgtasks</groupId>
         <artifactId>pgtasks-junit</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.pgtasks</groupId>
+        <artifactId>pgtasks-spring-boot-starter</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
@@ -425,29 +430,23 @@
               <exclude>io.github.khopland.pgtasks.spi.TaskStore$ClaimedTask</exclude>
               <exclude>io.github.khopland.pgtasks.spi.TaskStore$Resolution$Finished</exclude>
               <exclude>io.github.khopland.pgtasks.spi.TaskStore$Resolution$Waiting</exclude>
-              <exclude>io.github.khopland.pgtasks.postgres.LegacyImport$Options</exclude>
               <exclude>io.github.khopland.pgtasks.spring.TaskProperties</exclude>
               <exclude>io.github.khopland.pgtasks.spring.TaskDashboardProperties</exclude>
               <exclude>io.github.khopland.pgtasks.spring.TaskEndpointProperties</exclude>
               <!-- #87: DeadLetterQuery unified into TaskQuery -->
               <exclude>io.github.khopland.pgtasks.admin.DeadLetterQuery</exclude>
-              <exclude>io.github.khopland.pgtasks.spi.TaskStore#deadLetters(io.github.khopland.pgtasks.spi.StoreTransaction,int,io.github.khopland.pgtasks.admin.DeadLetterQuery,int)</exclude>
-              <exclude>io.github.khopland.pgtasks.spi.TaskStore#deadLetters(io.github.khopland.pgtasks.spi.StoreTransaction,int,io.github.khopland.pgtasks.admin.TaskQuery,int)</exclude>
-              <exclude>io.github.khopland.pgtasks.spi.TaskStore#revive(io.github.khopland.pgtasks.spi.StoreTransaction,int,io.github.khopland.pgtasks.admin.DeadLetterQuery,int)</exclude>
-              <exclude>io.github.khopland.pgtasks.spi.TaskStore#revive(io.github.khopland.pgtasks.spi.StoreTransaction,int,io.github.khopland.pgtasks.admin.TaskQuery,int)</exclude>
-              <exclude>io.github.khopland.pgtasks.spi.TaskStore#discard(io.github.khopland.pgtasks.spi.StoreTransaction,int,io.github.khopland.pgtasks.admin.DeadLetterQuery,int)</exclude>
-              <exclude>io.github.khopland.pgtasks.spi.TaskStore#discard(io.github.khopland.pgtasks.spi.StoreTransaction,int,io.github.khopland.pgtasks.admin.TaskQuery,int)</exclude>
-              <exclude>io.github.khopland.pgtasks.postgres.PostgresTaskStore#deadLetters(io.github.khopland.pgtasks.spi.StoreTransaction,int,io.github.khopland.pgtasks.admin.DeadLetterQuery,int)</exclude>
-              <exclude>io.github.khopland.pgtasks.postgres.PostgresTaskStore#revive(io.github.khopland.pgtasks.spi.StoreTransaction,int,io.github.khopland.pgtasks.admin.DeadLetterQuery,int)</exclude>
-              <exclude>io.github.khopland.pgtasks.postgres.PostgresTaskStore#discard(io.github.khopland.pgtasks.spi.StoreTransaction,int,io.github.khopland.pgtasks.admin.DeadLetterQuery,int)</exclude>
-              <exclude>io.github.khopland.pgtasks.memory.InMemoryTaskStore#deadLetters(io.github.khopland.pgtasks.spi.StoreTransaction,int,io.github.khopland.pgtasks.admin.DeadLetterQuery,int)</exclude>
-              <exclude>io.github.khopland.pgtasks.memory.InMemoryTaskStore#revive(io.github.khopland.pgtasks.spi.StoreTransaction,int,io.github.khopland.pgtasks.admin.DeadLetterQuery,int)</exclude>
-              <exclude>io.github.khopland.pgtasks.memory.InMemoryTaskStore#discard(io.github.khopland.pgtasks.spi.StoreTransaction,int,io.github.khopland.pgtasks.admin.DeadLetterQuery,int)</exclude>
               <exclude>io.github.khopland.pgtasks.engine.TaskAdmin#deadLetters(java.lang.String,io.github.khopland.pgtasks.admin.DeadLetterQuery,int)</exclude>
               <exclude>io.github.khopland.pgtasks.engine.TaskAdmin#revive(java.lang.String,io.github.khopland.pgtasks.admin.DeadLetterQuery)</exclude>
               <exclude>io.github.khopland.pgtasks.engine.TaskAdmin#discard(java.lang.String,io.github.khopland.pgtasks.admin.DeadLetterQuery)</exclude>
               <!-- #89: ExtensionContext no longer exposes raw TaskStore SPI -->
               <exclude>io.github.khopland.pgtasks.engine.extension.ExtensionContext#store()</exclude>
+              <!-- Removed LegacyImport -->
+              <exclude>io.github.khopland.pgtasks.postgres.LegacyImport</exclude>
+              <exclude>io.github.khopland.pgtasks.postgres.LegacyImport$Options</exclude>
+              <exclude>io.github.khopland.pgtasks.postgres.LegacyImport$Preview</exclude>
+              <exclude>io.github.khopland.pgtasks.postgres.LegacyImport$Report</exclude>
+              <exclude>io.github.khopland.pgtasks.postgres.LegacyImport$TopicPreview</exclude>
+              <exclude>io.github.khopland.pgtasks.postgres.LegacyImport$TopicReport</exclude>
               <!-- Pre-1.0 schema, SPI, Retention, ephemeral & partitioned history redesign -->
               <exclude>io.github.khopland.pgtasks.Outcome</exclude>
               <exclude>io.github.khopland.pgtasks.TaskWriter</exclude>

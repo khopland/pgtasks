@@ -80,11 +80,6 @@
 
     <dependency>
       <groupId>io.github.khopland.pgtasks</groupId>
-      <artifactId>pgtasks-memory</artifactId>
-      <scope>test</scope>
-    </dependency>
-    <dependency>
-      <groupId>io.github.khopland.pgtasks</groupId>
       <artifactId>pgtasks-junit</artifactId>
       <scope>test</scope>
     </dependency>
