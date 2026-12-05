@@ -551,6 +551,29 @@ final class Housekeeper {
         if (purgedExtensionData > 0) {
             LOGGER.debug("Purged {} expired extension data entr{}", purgedExtensionData, purgedExtensionData == 1 ? "y" : "ies");
         }
+        if (!leading() || System.nanoTime() > deadline) {
+            return;
+        }
+        Map<Integer, Duration> lastOutputRetentions = EngineCore.transact(store, store::lastOutputRetention);
+        int purgedIdentifierState = 0;
+        for (Map.Entry<Integer, Duration> entry : lastOutputRetentions.entrySet()) {
+            if (!leading() || System.nanoTime() > deadline) {
+                break;
+            }
+            int topicId = entry.getKey();
+            Instant cutoff = store.clock().instant().minus(entry.getValue());
+            int removed;
+            do {
+                if (!leading() || System.nanoTime() > deadline) {
+                    break;
+                }
+                removed = EngineCore.transact(store, transaction -> store.purgeIdentifierState(transaction, topicId, cutoff, BATCH));
+                purgedIdentifierState += removed;
+            } while (removed == BATCH);
+        }
+        if (purgedIdentifierState > 0) {
+            LOGGER.debug("Purged {} expired identifier state entr{}", purgedIdentifierState, purgedIdentifierState == 1 ? "y" : "ies");
+        }
     }
 
     private void snapshot() throws Exception {

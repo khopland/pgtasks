@@ -166,6 +166,12 @@ public final class TaskHttpServer implements AutoCloseable {
             return this;
         }
 
+        /** Maximum allowed request body size in bytes for API {@code POST} requests; defaults to 1 MiB. */
+        public Builder maxBodyBytes(int maxBodyBytes) {
+            handlerBuilder.maxBodyBytes(maxBodyBytes);
+            return this;
+        }
+
         /** Builds the server (call {@link TaskHttpServer#start()} to begin listening). */
         public TaskHttpServer build() {
             return new TaskHttpServer(this);

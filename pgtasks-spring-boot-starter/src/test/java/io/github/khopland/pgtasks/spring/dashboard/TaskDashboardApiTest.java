@@ -142,7 +142,12 @@ class TaskDashboardApiTest {
         assertThat(get("/admin/pgtasks/api/nonsense/work/x/y").status()).isEqualTo(404);
         assertThat(send("POST", "/admin/pgtasks/api/topics/work/revive", "{}").status()).as("all only when asked for").isEqualTo(400);
         assertThat(send("POST", "/admin/pgtasks/api/topics/work/revive", "{not json").status()).isEqualTo(400);
+        assertThat(send("POST", "/admin/pgtasks/api/topics/work/pause", null).status()).as("POST without JSON Content-Type").isEqualTo(415);
         assertThat(send("PUT", "/admin/pgtasks/api/topics/work", "{}").status()).isEqualTo(405);
+        HttpResponse<String> headers = http.send(HttpRequest.newBuilder(URI.create(server + "/admin/pgtasks/api"))
+            .timeout(Duration.ofSeconds(10)).GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(headers.headers().firstValue("X-Frame-Options")).contains("DENY");
+        assertThat(headers.headers().firstValue("Referrer-Policy")).contains("no-referrer");
         JsonNode topic = json.readTree(get("/admin/pgtasks/api/topics/work").body());
         assertThat(topic.path("settings").path("retry").path("source").asString()).isEqualTo("topic");
     }

@@ -447,7 +447,7 @@ public final class OutcomeRollup implements Extension {
             if (counts.isEmpty()) {
                 return "0";
             }
-            List<String> parts = new ArrayList<>(6);
+            List<String> parts = new ArrayList<>(8);
             if (counts.succeeded() > 0) {
                 parts.add(formatCount(counts.succeeded()) + " succeeded");
             }
@@ -456,6 +456,12 @@ public final class OutcomeRollup implements Extension {
             }
             if (counts.deadLetters() > 0) {
                 parts.add(formatCount(counts.deadLetters()) + " dead-lettered");
+            }
+            if (counts.discarded() > 0) {
+                parts.add(formatCount(counts.discarded()) + " discarded");
+            }
+            if (counts.cancelled() > 0) {
+                parts.add(formatCount(counts.cancelled()) + " cancelled");
             }
             if (counts.failedAttempts() > 0) {
                 parts.add(formatCount(counts.failedAttempts()) + (counts.failedAttempts() == 1 ? " failed attempt" : " failed attempts"));

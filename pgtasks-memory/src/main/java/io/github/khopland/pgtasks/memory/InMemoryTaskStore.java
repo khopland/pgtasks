@@ -78,7 +78,7 @@ public final class InMemoryTaskStore implements TaskStore {
     private final Map<String, Held> leases = new HashMap<>();
     private final Map<Class<?>, Object> shared = new ConcurrentHashMap<>();
     private final TreeMap<DataKey, ExtensionEntry> extensionData = new TreeMap<>();
-    private final Map<IdentifierKey, String> identifierState = new HashMap<>();
+    private final Map<IdentifierKey, IdentifierOutput> identifierState = new HashMap<>();
     private int nextTopic = 1, nextNode = 1;
     private long nextTask = 1;
     private volatile @Nullable Integer purgeStoppedAt;
@@ -185,7 +185,7 @@ public final class InMemoryTaskStore implements TaskStore {
             return existing.getAsInt();
         }
         int id = nextTopic++;
-        memory.put(topics, id, new Rows.Topic(id, name, null, null));
+        memory.put(topics, id, new Rows.Topic(id, name, null, null, null));
         memory.send(Notifier.TOPIC, name);
         return id;
     }
@@ -376,9 +376,10 @@ public final class InMemoryTaskStore implements TaskStore {
         for (Rows.Queued row : picked) {
             Rows.Queued active = row.with(QueueState.ACTIVE, null, row.attempt() + 1, request.nodeId(), now);
             putQueued(memory, active);
-            String previousOutput = request.includePreviousOutput()
+            IdentifierOutput savedOutput = request.includePreviousOutput()
                 ? identifierState.get(new IdentifierKey(request.topicId(), row.identifier()))
                 : null;
+            String previousOutput = savedOutput == null ? null : savedOutput.output();
             claimed.add(ClaimedTask.builder(row.taskId(), row.identifier(), active.attempt(), row.createdAt(), now)
                 .priority(row.priority())
                 .payload(row.payload(), row.payloadType())
@@ -474,7 +475,8 @@ public final class InMemoryTaskStore implements TaskStore {
                         Long previous = latestTaskByIdentifier.get(row.identifier());
                         if (previous == null || row.taskId() > previous) {
                             latestTaskByIdentifier.put(row.identifier(), row.taskId());
-                            memory.put(identifierState, new IdentifierKey(topicId, row.identifier()), finished.output());
+                            memory.put(identifierState, new IdentifierKey(topicId, row.identifier()),
+                                new IdentifierOutput(finished.output(), now));
                         }
                     }
                 }
@@ -543,6 +545,9 @@ public final class InMemoryTaskStore implements TaskStore {
     }
 
     private record IdentifierKey(int topicId, String identifier) {
+    }
+
+    private record IdentifierOutput(String output, Instant updatedAt) {
     }
 
     private record DataKey(String extension, String key) implements Comparable<DataKey> {
@@ -780,6 +785,50 @@ public final class InMemoryTaskStore implements TaskStore {
             .filter(topic -> topic.retention() != null && !topic.retention().isEmpty())
             .forEach(topic -> result.put(topic.id(), Objects.requireNonNull(topic.retention())));
         return result;
+    }
+
+    @Override
+    public void setLastOutputRetention(StoreTransaction transaction, int topicId, @Nullable Duration retention) throws SQLException {
+        if (retention != null && !retention.isPositive()) {
+            throw new IllegalArgumentException("lastOutputRetention must be positive, not " + retention);
+        }
+        MemoryTransaction memory = memory(transaction);
+        Rows.Topic topic = topics.get(topicId);
+        if (topic == null) {
+            throw new SQLException("No topic with id " + topicId);
+        }
+        memory.put(topics, topicId, topic.withLastOutputRetention(retention));
+    }
+
+    @Override
+    public Map<Integer, Duration> lastOutputRetention(StoreTransaction transaction) {
+        memory(transaction);
+        Map<Integer, Duration> result = new LinkedHashMap<>();
+        topics.values().stream()
+            .filter(topic -> topic.lastOutputRetention() != null)
+            .sorted(Comparator.comparingInt(Rows.Topic::id))
+            .forEach(topic -> result.put(topic.id(), Objects.requireNonNull(topic.lastOutputRetention())));
+        return result;
+    }
+
+    @Override
+    public int purgeIdentifierState(StoreTransaction transaction, int topicId, Instant updatedBefore, int limit) {
+        Objects.requireNonNull(updatedBefore, "updatedBefore");
+        MemoryTransaction memory = memory(transaction);
+        if (limit < 1) {
+            return 0;
+        }
+        List<IdentifierKey> doomed = identifierState.entrySet().stream()
+            .filter(entry -> entry.getKey().topicId() == topicId && entry.getValue().updatedAt().isBefore(updatedBefore))
+            .sorted(Comparator.<Map.Entry<IdentifierKey, IdentifierOutput>, Instant>comparing(entry -> entry.getValue().updatedAt())
+                .thenComparing(entry -> entry.getKey().identifier()))
+            .limit(limit)
+            .map(Map.Entry::getKey)
+            .toList();
+        for (IdentifierKey key : doomed) {
+            memory.remove(identifierState, key);
+        }
+        return doomed.size();
     }
 
     @Override

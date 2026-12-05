@@ -112,7 +112,7 @@ public final class PostgresTaskStore implements TaskStore {
     private final NamedSql deadLetters, revive, discard, notifyReady, notifyChannel, lockTopic, topicHasTasks, deleteTopic;
     private final NamedSql searchTasks, makeReady, cancel;
     private final NamedSql deleteDeadNodes, deregisterNode, listNodes;
-    private final NamedSql lead, resign, setRetention, retention;
+    private final NamedSql lead, resign, setRetention, retention, setLastOutputRetention, lastOutputRetention, purgeIdentifierState;
     private final NamedSql extensionEntry, extensionEntryForUpdate, extensionEntries, purgeExpiredExtensionData;
     private final Guarded putExtensionEntry, insertExtensionEntry, updateExtensionEntry, deleteExtensionEntry, deleteExtensionEntryAt;
     private final NamedSql singularClaimLock, identifierLocks, identifierLocksGuarded, topicLock, topicLockGuarded;
@@ -731,6 +731,31 @@ public final class PostgresTaskStore implements TaskStore {
             FROM pgtasks.topic t
             CROSS JOIN LATERAL jsonb_each_text(t.retention) AS r
             ORDER BY t.id
+            """);
+        setLastOutputRetention = sql("""
+            UPDATE pgtasks.topic
+            SET last_output_retention = :retention::bigint * interval '1 millisecond'
+            WHERE id = :topic::integer
+              AND last_output_retention IS DISTINCT FROM (:retention::bigint * interval '1 millisecond')
+            """);
+        lastOutputRetention = sql("""
+            SELECT id, (EXTRACT(EPOCH FROM last_output_retention) * 1000)::bigint
+            FROM pgtasks.topic
+            WHERE last_output_retention IS NOT NULL
+            ORDER BY id
+            """);
+        purgeIdentifierState = sql("""
+            WITH doomed AS (
+                SELECT topic_id, identifier
+                FROM pgtasks.identifier_state
+                WHERE topic_id = :topic::integer AND updated_at < :before::timestamptz
+                ORDER BY updated_at
+                LIMIT :limit::integer
+                FOR UPDATE SKIP LOCKED
+            )
+            DELETE FROM pgtasks.identifier_state s
+            USING doomed
+            WHERE s.topic_id = doomed.topic_id AND s.identifier = doomed.identifier
             """);
         snapshot = sql("""
             INSERT INTO pgtasks.topic_count (topic_id, taken_at, scheduled, retrying, ready, active, suspended, dead_letters, due, next_run_at,
@@ -1954,6 +1979,46 @@ public final class PostgresTaskStore implements TaskStore {
             }
         }
         return result;
+    }
+
+    @Override
+    public void setLastOutputRetention(StoreTransaction transaction, int topicId, @Nullable Duration retention) throws SQLException {
+        if (retention != null && !retention.isPositive()) {
+            throw new IllegalArgumentException("lastOutputRetention must be positive, not " + retention);
+        }
+        NamedSql.Parameters parameters = NamedSql.parameters()
+            .set("topic", topicId)
+            .set("retention", retention == null ? null : retention.toMillis());
+        try (PreparedStatement statement = setLastOutputRetention.prepare(transaction.connection(), parameters)) {
+            statement.executeUpdate();
+        }
+    }
+
+    @Override
+    public Map<Integer, Duration> lastOutputRetention(StoreTransaction transaction) throws SQLException {
+        Map<Integer, Duration> result = new LinkedHashMap<>();
+        try (PreparedStatement statement = lastOutputRetention.prepare(transaction.connection(), NamedSql.parameters());
+             ResultSet resultSet = statement.executeQuery()) {
+            while (resultSet.next()) {
+                result.put(resultSet.getInt(1), Duration.ofMillis(resultSet.getLong(2)));
+            }
+        }
+        return result;
+    }
+
+    @Override
+    public int purgeIdentifierState(StoreTransaction transaction, int topicId, Instant updatedBefore, int limit) throws SQLException {
+        Objects.requireNonNull(updatedBefore, "updatedBefore");
+        if (limit < 1) {
+            return 0;
+        }
+        NamedSql.Parameters parameters = NamedSql.parameters()
+            .set("topic", topicId)
+            .set("before", OffsetDateTime.ofInstant(updatedBefore, ZoneOffset.UTC))
+            .set("limit", limit);
+        try (PreparedStatement statement = purgeIdentifierState.prepare(transaction.connection(), parameters)) {
+            return statement.executeUpdate();
+        }
     }
 
     @Override

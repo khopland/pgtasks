@@ -18,12 +18,16 @@ final class TaskRuntimeHints implements RuntimeHintsRegistrar {
         hints.resources()
             .registerPattern("io/github/khopland/pgtasks/postgres/db/*")
             .registerPattern("META-INF/pgtasks/dashboard/*")
-            .registerPattern("META-INF/services/io.github.khopland.pgtasks.spi.StoreProvider");
+            .registerPattern("META-INF/services/io.github.khopland.pgtasks.spi.StoreProvider")
+            .registerPattern("META-INF/services/io.github.khopland.pgtasks.spi.StoreCapability");
 
         hints.reflection()
             .registerType(
                 TypeReference.of("io.github.khopland.pgtasks.postgres.PostgresStoreProvider"),
                 MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS)
+            .registerType(
+                TypeReference.of("com.zaxxer.hikari.HikariDataSource"),
+                MemberCategory.INVOKE_PUBLIC_METHODS)
             .registerType(
                 TypeReference.of("org.springframework.security.web.csrf.CsrfToken"),
                 MemberCategory.INVOKE_PUBLIC_METHODS);

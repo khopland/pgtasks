@@ -182,7 +182,7 @@ public final class TaskEngineBuilder {
     /**
      * Per-environment overrides, as flat properties: {@code topics.<topic>.concurrency},
      * {@code topics.<topic>.batch-size}, {@code ordering}, {@code poll-interval},
-     * {@code batch-deadline}, {@code keep-last-output}, {@code retry.max-attempts} (a number or
+     * {@code batch-deadline}, {@code keep-last-output}, {@code last-output-retention}, {@code retry.max-attempts} (a number or
      * {@code forever}), {@code retry.give-up-after} (such as 7d, or {@code never}),
      * {@code retry.first-backoff}, {@code retry.max-backoff}, {@code retain.<outcome>}; an
      * extension's per-topic settings by their names, and its engine-wide ones as
@@ -415,6 +415,11 @@ public final class TaskEngineBuilder {
         @Override
         public TopicOptions keepLastOutput(boolean keep) {
             return set("keep-last-output", keep);
+        }
+
+        @Override
+        public TopicOptions lastOutputRetention(Retention retention) {
+            return set("last-output-retention", TopicSettings.checkLastOutputRetention(retention));
         }
 
         private static int positive(String key, int value) {
@@ -786,6 +791,7 @@ public final class TaskEngineBuilder {
         values.put("batch-deadline", defaults.batchDeadline());
         values.put("poll-interval", defaults.pollInterval());
         values.put("keep-last-output", defaults.keepLastOutput());
+        values.put("last-output-retention", defaults.lastOutputRetention());
         for (Outcome outcome : Outcome.values()) {
             values.put("retain." + outcome.label(), defaults.retentionOf(outcome));
         }
@@ -826,7 +832,8 @@ public final class TaskEngineBuilder {
             setting(values, "batch-deadline", Duration.class),
             setting(values, "poll-interval", Duration.class),
             retention,
-            setting(values, "keep-last-output", Boolean.class)
+            setting(values, "keep-last-output", Boolean.class),
+            setting(values, "last-output-retention", Retention.class)
         );
         return new Topic<>(TopicRef.of(topic.name, topic.type), topic.handler, codec, settings, topic.spec.resources);
     }
@@ -977,6 +984,7 @@ public final class TaskEngineBuilder {
             case "ordering" -> Ordering.valueOf(value.trim().toUpperCase(Locale.ROOT).replace('-', '_'));
             case "batch-deadline", "poll-interval" -> duration(value);
             case "keep-last-output" -> parseBoolean(value);
+            case "last-output-retention" -> TopicSettings.checkLastOutputRetention(Retention.parse(value));
             case "retry.max-attempts" -> value.trim().equalsIgnoreCase("forever") ? retry.forever() : retry.attempts(Integer.parseInt(value.trim()));
             case "retry.give-up-after" -> Set.of("never", "forever").contains(value.trim().toLowerCase(Locale.ROOT))
                 ? retry.forever() : retry.giveUpAfter(duration(value));
@@ -994,7 +1002,7 @@ public final class TaskEngineBuilder {
                     yield TopicSettings.checkRetention(outcome, Retention.parse(value));
                 }
                 throw new IllegalArgumentException("unknown setting; known: batch-size, concurrency, ordering, batch-deadline, "
-                    + "poll-interval, keep-last-output, ephemeral, retry.max-attempts, retry.give-up-after, retry.first-backoff, retry.max-backoff, retain.<outcome>");
+                    + "poll-interval, keep-last-output, last-output-retention, ephemeral, retry.max-attempts, retry.give-up-after, retry.first-backoff, retry.max-backoff, retain.<outcome>");
             }
         };
     }

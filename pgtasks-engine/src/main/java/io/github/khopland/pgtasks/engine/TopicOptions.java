@@ -58,4 +58,14 @@ public interface TopicOptions {
      * {@code false} by default.
      */
     TopicOptions keepLastOutput(boolean keep);
+
+    /**
+     * How long an idle identifier's carried-over last output ({@link #keepLastOutput}) is kept
+     * before housekeeping deletes it, counted from the last update; {@link Retention#forever()} by
+     * default. Set a finite duration (such as {@link Retention#ofDays(long)}) on high-cardinality
+     * topics to keep {@code identifier_state} bounded.
+     *
+     * @throws IllegalArgumentException if {@code retention} is {@link Retention#none()}
+     */
+    TopicOptions lastOutputRetention(Retention retention);
 }

@@ -35,6 +35,7 @@ import static io.github.khopland.pgtasks.test.tck.StoreFixture.delayed;
 import static io.github.khopland.pgtasks.test.tck.StoreFixture.suspended;
 import static io.github.khopland.pgtasks.test.tck.StoreFixture.task;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** TCK: in-place coalescing primitives and per-identifier last-output carry-over. */
 public abstract class CoalesceTck extends StoreTck {
@@ -362,5 +363,85 @@ public abstract class CoalesceTck extends StoreTck {
         ClaimedTask fresh = fixture.inTransaction(tx -> fixture.store()
             .claim(tx, ClaimRequest.of(recreated, node, Ordering.FIFO, 10).withIncludePreviousOutput(true)).tasks()).getFirst();
         assertThat(fresh.previousOutput()).isNull();
+    }
+
+    @Test
+    void last_output_retention_persists_and_purge_identifier_state_prunes_oldest_entries_in_batches() throws Exception {
+        StoreFixture fixture = setUp();
+
+        // Retention round-trip: default absent -> finite -> cleared back to null (forever).
+        Map<Integer, Duration> initialRetention = fixture.inTransaction(tx -> fixture.store().lastOutputRetention(tx));
+        assertThat(initialRetention).isEmpty();
+        assertThatThrownBy(() -> fixture.inTransaction(tx -> {
+            fixture.store().setLastOutputRetention(tx, topic, Duration.ZERO);
+            return null;
+        })).isInstanceOf(IllegalArgumentException.class);
+
+        fixture.inTransaction(tx -> {
+            fixture.store().setLastOutputRetention(tx, topic, Duration.ofDays(14));
+            return null;
+        });
+        Map<Integer, Duration> configuredRetention = fixture.inTransaction(tx -> fixture.store().lastOutputRetention(tx));
+        assertThat(configuredRetention).containsExactlyEntriesOf(Map.of(topic, Duration.ofDays(14)));
+
+        fixture.inTransaction(tx -> {
+            fixture.store().setLastOutputRetention(tx, topic, null);
+            return null;
+        });
+        Map<Integer, Duration> clearedRetention = fixture.inTransaction(tx -> fixture.store().lastOutputRetention(tx));
+        assertThat(clearedRetention).isEmpty();
+
+        // Record two older identifier outputs, advance the clock, then record a fresh one.
+        fixture.push(topic, "old-1");
+        fixture.push(topic, "old-2");
+        List<ClaimedTask> oldBatch = fixture.claim(topic, node, Ordering.FIFO, 10);
+        fixture.inTransaction(tx -> {
+            List<TaskStore.Completion> completions = oldBatch.stream()
+                .map(task -> StoreFixture.completion(task, Resolution.Finished.of(Outcome.SUCCEEDED, "out-" + task.identifier())))
+                .toList();
+            fixture.store().complete(tx, CompleteRequest.of(topic, node, completions).withKeepLastOutput(true));
+            return null;
+        });
+
+        fixture.advance(Duration.ofHours(2));
+
+        fixture.push(topic, "fresh");
+        ClaimedTask freshTask = fixture.claim(topic, node).getFirst();
+        fixture.inTransaction(tx -> {
+            fixture.store().complete(tx, CompleteRequest.of(topic, node,
+                List.of(StoreFixture.completion(freshTask, Resolution.Finished.of(Outcome.SUCCEEDED, "out-fresh"))))
+                .withKeepLastOutput(true));
+            return null;
+        });
+
+        Instant cutoff = fixture.store().clock().instant().minus(Duration.ofHours(1));
+
+        // Rolled-back purge leaves entries intact.
+        try (StoreTransaction tx = fixture.store().begin()) {
+            assertThat(fixture.store().purgeIdentifierState(tx, topic, cutoff, 10)).isEqualTo(2);
+            tx.rollback();
+        }
+
+        // Batched purge with limit=1 removes one old row per call and leaves "fresh" untouched.
+        int firstPurge = fixture.inTransaction(tx -> fixture.store().purgeIdentifierState(tx, topic, cutoff, 1));
+        int secondPurge = fixture.inTransaction(tx -> fixture.store().purgeIdentifierState(tx, topic, cutoff, 10));
+        int thirdPurge = fixture.inTransaction(tx -> fixture.store().purgeIdentifierState(tx, topic, cutoff, 10));
+        assertThat(firstPurge).isEqualTo(1);
+        assertThat(secondPurge).isEqualTo(1);
+        assertThat(thirdPurge).isZero();
+
+        fixture.push(topic, "old-1");
+        fixture.push(topic, "old-2");
+        fixture.push(topic, "fresh");
+        List<ClaimedTask> next = fixture.inTransaction(tx -> fixture.store()
+            .claim(tx, ClaimRequest.of(topic, node, Ordering.FIFO, 10).withIncludePreviousOutput(true)).tasks());
+        Map<String, String> previousByIdentifier = new java.util.LinkedHashMap<>();
+        for (ClaimedTask task : next) {
+            previousByIdentifier.put(task.identifier(), task.previousOutput());
+        }
+        assertThat(previousByIdentifier)
+            .containsEntry("old-1", null)
+            .containsEntry("old-2", null)
+            .containsEntry("fresh", "out-fresh");
     }
 }

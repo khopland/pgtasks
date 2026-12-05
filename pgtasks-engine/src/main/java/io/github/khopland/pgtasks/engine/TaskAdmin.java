@@ -442,6 +442,26 @@ public final class TaskAdmin {
         });
     }
 
+    /**
+     * Deletes a topic's carried-over per-identifier last outputs ({@code keepLastOutput}) last
+     * updated before {@code updatedBefore}, as {@code lastOutputRetention} housekeeping does.
+     * Returns how many entries were deleted.
+     */
+    public long purgeIdentifierState(String topic, Instant updatedBefore) {
+        Objects.requireNonNull(updatedBefore, "updatedBefore");
+        return Unchecked.call("Purging identifier state of " + topic, () -> {
+            int id = topicId(topic);
+            long total = 0;
+            while (true) {
+                int purged = EngineCore.transact(store, transaction -> store.purgeIdentifierState(transaction, id, updatedBefore, BATCH));
+                total += purged;
+                if (purged < BATCH) {
+                    return total;
+                }
+            }
+        });
+    }
+
     /** A page holds at least one task: a limit below that is a mistake, refused alike by every store. */
     private static void checkLimit(int limit) {
         if (limit < 1) {

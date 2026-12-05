@@ -253,6 +253,7 @@ class TaskEndpointCustomAuthorizerTest {
                 assertThat(overviewResp.getStatus()).isEqualTo(403);
 
                 MockHttpServletRequest topicReq = new MockHttpServletRequest("POST", "/admin/pgtasks/api/topics/secret-work/pause");
+                topicReq.setContentType("application/json");
                 topicReq.setUserPrincipal(() -> "frank");
                 MockHttpServletResponse topicResp = new MockHttpServletResponse();
                 api.handleRequest(topicReq, topicResp);
