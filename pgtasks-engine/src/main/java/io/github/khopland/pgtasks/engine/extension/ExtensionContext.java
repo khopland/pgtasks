@@ -56,6 +56,13 @@ public interface ExtensionContext {
      */
     TaskWriter tasks(StoreTransaction transaction);
 
+    /**
+     * Like {@link #tasks(StoreTransaction)}, attaching explicit workflow lineage ({@code parentId}
+     * and {@code rootId}) to every pushed task so {@link TaskAdmin#flow} connects follow-up tasks
+     * pushed from a {@link CompletionHook} (such as a fan-in join) back to the originating workflow.
+     */
+    TaskWriter tasks(StoreTransaction transaction, @Nullable Long parentId, @Nullable Long rootId);
+
     /** The operator's side, across the cluster: topics, tasks, dead letters and retention. */
     TaskAdmin admin();
 

@@ -99,7 +99,11 @@ public interface TaskObserver {
         /** Failed, counted, and backs off before its next attempt. */
         RETRYING,
         /** Failed and became a dead letter: out of attempts, or a failure dead-lettered at once. */
-        DEAD_LETTERED
+        DEAD_LETTERED,
+        /** Dead-lettered task discarded by an operator (finished as {@code FAILED}). */
+        DISCARDED,
+        /** Unfinished task cancelled by an operator (finished as {@code CANCELLED}). */
+        CANCELLED
     }
 
     /** Something made current on a thread until closed. */

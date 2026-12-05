@@ -236,7 +236,7 @@ public final class InMemoryTaskStore implements TaskStore {
         }
         int topicId = request.topicId();
         Insertion insertion = request.insertion();
-        boolean keepRedundant = request.keepRedundantHistory();
+        boolean keepRedundant = request.keepRedundantHistory() && keepsHistory(topicId, Outcome.REDUNDANT);
         if (!topics.containsKey(topicId)) {
             throw new SQLException("No topic with id " + topicId, "23503");
         }
@@ -851,19 +851,34 @@ public final class InMemoryTaskStore implements TaskStore {
         return revived.stream().map(Rows.Queued::taskId).toList();
     }
 
+    private boolean keepsHistory(int topicId, Outcome outcome) {
+        Rows.Topic topic = topics.get(topicId);
+        if (topic == null || topic.retention() == null) {
+            return true;
+        }
+        Retention policy = topic.retention().get(outcome);
+        return policy == null || !policy.isNone();
+    }
+
     @Override
-    public List<Long> discard(StoreTransaction transaction, int topicId, TaskQuery query, int limit) {
+    public List<TaskView> discardTasks(StoreTransaction transaction, int topicId, TaskQuery query, int limit) {
         MemoryTransaction memory = memory(transaction);
         List<Rows.Queued> discarded = unfinished(topicId, query.inStates(QueueState.DEAD_LETTER), EnumSet.of(QueueState.DEAD_LETTER), limit);
         Instant now = now();
+        boolean keep = keepsHistory(topicId, Outcome.FAILED);
+        List<TaskView> result = new ArrayList<>(discarded.size());
         for (Rows.Queued row : discarded) {
             memory.remove(queue, row.taskId());
-            memory.put(tasks, row.taskId(), Rows.Task.fromQueued(row, "failed", null, row.attempt(), now));
+            Rows.Task finished = Rows.Task.fromQueued(row, "failed", null, row.attempt(), now);
+            if (keep) {
+                memory.put(tasks, row.taskId(), finished);
+            }
+            result.add(finishedView(finished));
         }
         if (!discarded.isEmpty()) {
             memory.ready(topicId);
         }
-        return discarded.stream().map(Rows.Queued::taskId).toList();
+        return List.copyOf(result);
     }
 
     @Override
@@ -883,18 +898,24 @@ public final class InMemoryTaskStore implements TaskStore {
     }
 
     @Override
-    public List<Long> cancel(StoreTransaction transaction, int topicId, TaskQuery query, int limit) {
+    public List<TaskView> cancelTasks(StoreTransaction transaction, int topicId, TaskQuery query, int limit) {
         MemoryTransaction memory = memory(transaction);
         List<Rows.Queued> cancelled = unfinished(topicId, query, EnumSet.complementOf(EnumSet.of(QueueState.ACTIVE)), limit);
         Instant now = now();
+        boolean keep = keepsHistory(topicId, Outcome.CANCELLED);
+        List<TaskView> result = new ArrayList<>(cancelled.size());
         for (Rows.Queued row : cancelled) {
             memory.remove(queue, row.taskId());
-            memory.put(tasks, row.taskId(), Rows.Task.fromQueued(row, "cancelled", null, row.attempt(), now));
+            Rows.Task finished = Rows.Task.fromQueued(row, "cancelled", null, row.attempt(), now);
+            if (keep) {
+                memory.put(tasks, row.taskId(), finished);
+            }
+            result.add(finishedView(finished));
         }
         if (!cancelled.isEmpty()) {
             memory.ready(topicId);
         }
-        return cancelled.stream().map(Rows.Queued::taskId).toList();
+        return List.copyOf(result);
     }
 
     @Override

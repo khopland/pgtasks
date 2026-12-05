@@ -15,7 +15,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
 
 import io.github.khopland.pgtasks.BatchHandler;
+import io.github.khopland.pgtasks.Creation;
 import io.github.khopland.pgtasks.Decision;
+import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.TopicRef;
 import io.github.khopland.pgtasks.engine.extension.BatchListener;
 import io.github.khopland.pgtasks.engine.extension.ClaimGate;
@@ -983,5 +985,98 @@ class ExtensionHooksTest {
         };
         assertThat(paused.topics(Set.of("work", "other"))).as("each topic by default, leaving out those it says nothing about")
             .containsOnlyKeys("work");
+    }
+
+    @Test
+    @DisplayName("CompletionHook and BatchListener receive task metadata and admin discard/cancel outcomes")
+    void completion_hook_and_listener_receive_metadata_and_admin_terminal_outcomes() {
+        InMemoryTaskStore store = new InMemoryTaskStore();
+        TopicRef<String> rootTopic = TopicRef.of("root", String.class);
+        TopicRef<String> childTopic = TopicRef.of("child", String.class);
+        List<BatchListener.Completed> hookEvents = new CopyOnWriteArrayList<>();
+        List<BatchListener.Completed> listenerEvents = new CopyOnWriteArrayList<>();
+        AtomicBoolean vetoOnce = new AtomicBoolean(true);
+
+        Extension spy = Extension.of("spy", context -> {
+            context.completionHook(batch -> {
+                if (batch.tasks().stream().anyMatch(c -> c.result() == TaskObserver.Result.CANCELLED) && vetoOnce.compareAndSet(true, false)) {
+                    throw new IllegalStateException("veto cancel once");
+                }
+                hookEvents.addAll(batch.tasks());
+            });
+            context.batchListener((topic, tasks) -> listenerEvents.addAll(tasks));
+        });
+
+        try (TaskEngine engine = TaskEngine.builder()
+            .store(store)
+            .extension(spy)
+            .configure("mod", tasks -> tasks
+                .topic(rootTopic, batch -> batch.decide(task -> {
+                    task.push(childTopic, Insertion.APPEND, Creation.of("c1", "ok").withReference("ref-child").withHeader("k", "v"));
+                    return Decision.success("root-out");
+                }))
+                .topic(childTopic, batch -> batch.decide(task -> switch (task.payload()) {
+                    case "ok" -> Decision.success("child-out");
+                    default -> Decision.failed("boom");
+                }), options -> options.retry(Retry.none())))
+            .build()
+            .start()) {
+
+            TaskTester tester = TaskTester.of(engine);
+            long rootId = engine.tasks().independently().push(rootTopic, Insertion.APPEND,
+                List.of(Creation.of("r1", "start").withReference("ref-root").withHeader("trace", "t1"))).getFirst().id();
+            tester.awaitIdle();
+
+            // Check enriched metadata on root and child completions.
+            BatchListener.Completed rootDone = hookEvents.stream().filter(c -> c.taskId() == rootId).findFirst().orElseThrow();
+            assertThat(rootDone.reference()).isEqualTo("ref-root");
+            assertThat(rootDone.headers()).containsEntry("trace", "t1");
+            assertThat(rootDone.output()).isEqualTo("root-out");
+            assertThat(rootDone.parentId()).isNull();
+            assertThat(rootDone.rootId()).isNull();
+
+            BatchListener.Completed childDone = hookEvents.stream().filter(c -> c.identifier().equals("c1")).findFirst().orElseThrow();
+            assertThat(childDone.reference()).isEqualTo("ref-child");
+            assertThat(childDone.headers()).containsEntry("k", "v");
+            assertThat(childDone.output()).isEqualTo("child-out");
+            assertThat(childDone.parentId()).isEqualTo(rootId);
+            assertThat(childDone.rootId()).isEqualTo(rootId);
+
+            // Dead-lettered task discarded via TaskAdmin triggers CompletionHook + BatchListener with Result.DISCARDED.
+            long failId = engine.tasks().independently().push(childTopic, Insertion.APPEND,
+                List.of(Creation.of("c-fail", "fail").withReference("ref-fail").withHeader("h", "1"))).getFirst().id();
+            tester.awaitIdle();
+            hookEvents.clear();
+            listenerEvents.clear();
+
+            assertThat(engine.admin().discard(childTopic.name(), List.of(failId))).isOne();
+            assertThat(hookEvents).singleElement().satisfies(c -> {
+                assertThat(c.taskId()).isEqualTo(failId);
+                assertThat(c.result()).isEqualTo(TaskObserver.Result.DISCARDED);
+                assertThat(c.failure()).isEqualTo(BatchListener.Failure.NONE);
+                assertThat(c.reference()).isEqualTo("ref-fail");
+                assertThat(c.headers()).containsEntry("h", "1");
+            });
+            assertThat(listenerEvents).containsExactlyElementsOf(hookEvents);
+
+            // Suspended task cancelled via TaskAdmin: a throwing CompletionHook rolls back the cancel!
+            long cancelId = engine.tasks().independently().push(childTopic, Insertion.APPEND,
+                List.of(Creation.of("c-cancel", "ok").asSuspended().withHeader("h", "2"))).getFirst().id();
+            hookEvents.clear();
+            listenerEvents.clear();
+
+            assertThatThrownBy(() -> engine.admin().cancel(childTopic.name(), List.of(cancelId)))
+                .hasMessageContaining("veto cancel once");
+            assertThat(tester.find(cancelId)).isPresent().get().extracting(v -> v.state()).isEqualTo("suspended");
+            assertThat(listenerEvents).isEmpty();
+
+            assertThat(engine.admin().cancel(childTopic.name(), List.of(cancelId))).isOne();
+            assertThat(hookEvents).singleElement().satisfies(c -> {
+                assertThat(c.taskId()).isEqualTo(cancelId);
+                assertThat(c.result()).isEqualTo(TaskObserver.Result.CANCELLED);
+                assertThat(c.headers()).containsEntry("h", "2");
+            });
+            assertThat(listenerEvents).containsExactlyElementsOf(hookEvents);
+        }
     }
 }

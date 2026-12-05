@@ -776,8 +776,14 @@ final class BatchRun<T> {
             .map(completion -> {
                 ClaimedTask claim = claimOf(claims, completion.taskId());
                 Duration took = claim.claimedAt().isBefore(now) ? Duration.between(claim.claimedAt(), now) : Duration.ZERO;
+                @Nullable String output = completion.resolution() instanceof Resolution.Finished finished ? finished.output() : null;
                 return new BatchListener.Completed(completion.taskId(), claim.identifier(), completion.attempt(), result(completion))
-                    .withFailure(failure(completion), errors.apply(completion.taskId())).withDuration(took);
+                    .withFailure(failure(completion), errors.apply(completion.taskId()))
+                    .withDuration(took)
+                    .withHeaders(claim.headers())
+                    .withReference(claim.reference())
+                    .withLineage(claim.parentId(), claim.rootId())
+                    .withOutput(output);
             })
             .toList();
     }

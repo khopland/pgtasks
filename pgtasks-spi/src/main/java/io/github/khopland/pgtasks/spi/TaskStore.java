@@ -483,13 +483,19 @@ public interface TaskStore {
     List<Long> revive(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException;
 
     /**
-     * Gives up on the matching dead letters: they leave the queue and finish as failed, kept as
-     * long as the topic's retention for failed tasks says. Tasks they held back under an ordering
-     * run next. Only dead letters are taken, whatever states the query names.
+     * Gives up on the matching dead letters: they leave the queue and finish as failed (written
+     * to history unless the topic configures {@code Retention.none()} for {@link Outcome#FAILED}).
+     * Tasks they held back under an ordering run next. Only dead letters are taken, whatever states
+     * the query names.
      *
-     * @return the discarded ids
+     * @return the discarded tasks, lowest id first
      */
-    List<Long> discard(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException;
+    List<TaskView> discardTasks(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException;
+
+    /** Like {@link #discardTasks}, returning only the discarded task ids. */
+    default List<Long> discard(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException {
+        return discardTasks(transaction, topicId, query, limit).stream().map(TaskView::id).toList();
+    }
 
     /** A topic's unfinished tasks that match the query, in any state, lowest id first. */
     List<TaskView> tasks(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException;
@@ -513,16 +519,22 @@ public interface TaskStore {
 
     /**
      * Takes the matching unfinished tasks out of the queue, the lowest ids first: they finish as
-     * {@link Outcome#CANCELLED cancelled}, with the attempts they took, and never run. Ready,
-     * delayed, retrying, suspended and dead-lettered tasks are taken, in the states the query
-     * names if it names any; active ones never are, since a node runs them and its completion must
-     * still find them. Like {@link #revive}, it skips rows another transaction holds locked. Tasks
-     * they held back under an ordering run next: the store wakes the topic's workers once it
-     * commits.
+     * {@link Outcome#CANCELLED cancelled} (written to history unless the topic configures
+     * {@code Retention.none()} for {@link Outcome#CANCELLED}), with the attempts they took, and
+     * never run. Ready, delayed, retrying, suspended and dead-lettered tasks are taken, in the
+     * states the query names if it names any; active ones never are, since a node runs them and its
+     * completion must still find them. Like {@link #revive}, it skips rows another transaction
+     * holds locked. Tasks they held back under an ordering run next: the store wakes the topic's
+     * workers once it commits.
      *
-     * @return the cancelled ids
+     * @return the cancelled tasks, lowest id first
      */
-    List<Long> cancel(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException;
+    List<TaskView> cancelTasks(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException;
+
+    /** Like {@link #cancelTasks}, returning only the cancelled task ids. */
+    default List<Long> cancel(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException {
+        return cancelTasks(transaction, topicId, query, limit).stream().map(TaskView::id).toList();
+    }
 
     /**
      * Makes the matching delayed and retrying tasks ready at once, the lowest ids first, as if

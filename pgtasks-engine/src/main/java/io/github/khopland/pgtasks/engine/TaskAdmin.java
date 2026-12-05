@@ -18,6 +18,7 @@ import java.util.function.IntFunction;
 
 import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.TaskStorageException;
+import io.github.khopland.pgtasks.TopicRef;
 import io.github.khopland.pgtasks.admin.FinishedQuery;
 import io.github.khopland.pgtasks.admin.NodeView;
 import io.github.khopland.pgtasks.admin.QueueState;
@@ -25,6 +26,7 @@ import io.github.khopland.pgtasks.admin.TaskQuery;
 import io.github.khopland.pgtasks.admin.TaskView;
 import io.github.khopland.pgtasks.admin.TopicSnapshot;
 import io.github.khopland.pgtasks.admin.TopicStatus;
+import io.github.khopland.pgtasks.engine.extension.BatchListener;
 import io.github.khopland.pgtasks.spi.StoreTransaction;
 import io.github.khopland.pgtasks.spi.TaskStore;
 
@@ -212,8 +214,8 @@ public final class TaskAdmin {
 
     /** Discards the dead letters that match; {@link TaskQuery#ALL} for every one. */
     public int discard(String topic, TaskQuery query) {
-        return mutate(topic, query, EnumSet.of(QueueState.DEAD_LETTER), "Discarding dead letters of " + topic,
-            this::deadLetterPaging, (id, tx, batch, limit) -> store.discard(tx, id, batch, limit), null);
+        return terminate(topic, query, EnumSet.of(QueueState.DEAD_LETTER), "Discarding dead letters of " + topic,
+            this::deadLetterPaging, store::discardTasks, TaskObserver.Result.DISCARDED, null);
     }
 
     /**
@@ -294,8 +296,8 @@ public final class TaskAdmin {
      * @return how many were cancelled
      */
     public int cancel(String topic, TaskQuery query) {
-        return mutate(topic, query, EnumSet.complementOf(EnumSet.of(QueueState.ACTIVE)), "Cancelling tasks of " + topic,
-            this::taskPaging, (id, tx, batch, limit) -> store.cancel(tx, id, batch, limit), "Cancelled {} task(s) of {}");
+        return terminate(topic, query, EnumSet.complementOf(EnumSet.of(QueueState.ACTIVE)), "Cancelling tasks of " + topic,
+            this::taskPaging, store::cancelTasks, TaskObserver.Result.CANCELLED, "Cancelled {} task(s) of {}");
     }
 
     /**
@@ -329,7 +331,37 @@ public final class TaskAdmin {
 
     @FunctionalInterface
     private interface TopicBulk {
-        List<Long> apply(int topicId, StoreTransaction transaction, TaskQuery query, int limit) throws SQLException;
+        List<Long> apply(int topicId, StoreTransaction transaction, TaskQuery query, int limit) throws Exception;
+    }
+
+    @FunctionalInterface
+    private interface TerminalBulk {
+        List<TaskView> apply(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException;
+    }
+
+    private int terminate(String topic, TaskQuery query, Set<QueueState> allowed, String what,
+                          IntFunction<Matching> paging, TerminalBulk work, TaskObserver.Result result, @Nullable String logFormat) {
+        TopicRef<?> ref = engine.topicRef(topic);
+        List<BatchListener.Completed> committed = new ArrayList<>();
+        int count = mutate(topic, query, allowed, what, paging, (id, tx, batch, limit) -> {
+            List<TaskView> terminated = work.apply(tx, id, batch, limit);
+            if (!terminated.isEmpty()) {
+                List<BatchListener.Completed> completed = terminated.stream()
+                    .map(view -> new BatchListener.Completed(view.id(), view.identifier(), view.attempt(), result)
+                        .withHeaders(view.headers())
+                        .withReference(view.reference())
+                        .withLineage(view.parentId(), view.rootId()))
+                    .toList();
+                engine.runCompletionHooks(ref, completed, tx);
+                committed.addAll(completed);
+                tx.onRollback(() -> committed.subList(committed.size() - completed.size(), committed.size()).clear());
+            }
+            return terminated.stream().map(TaskView::id).toList();
+        }, logFormat);
+        if (!committed.isEmpty()) {
+            engine.notifyBatchListeners(ref, committed);
+        }
+        return count;
     }
 
     private int mutate(String topic, TaskQuery query, Set<QueueState> allowed, String what,

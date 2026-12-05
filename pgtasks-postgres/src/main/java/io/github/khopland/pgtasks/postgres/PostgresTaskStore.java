@@ -534,15 +534,27 @@ public final class PostgresTaskStore implements TaskStore {
                 DELETE FROM pgtasks.queue q
                 WHERE q.ctid = ANY (ARRAY(SELECT row FROM picked))
                 RETURNING q.*
+            ),
+            archived AS (
+                INSERT INTO pgtasks.task (
+                    id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id,
+                    headers, created_at, outcome, output, error, attempts, completed_at
+                )
+                SELECT g.task_id, g.topic_id, g.identifier, g.reference, g.payload, g.payload_type, g.parent_id, g.root_id,
+                       g.headers, g.created_at, 'failed'::pgtasks.task_outcome, NULL, g.error, g.attempt, now()
+                FROM gone g
+                JOIN pgtasks.topic tp ON tp.id = g.topic_id
+                WHERE coalesce(tp.retention->>'failed', '') <> 'PT0S'
             )
-            INSERT INTO pgtasks.task (
-                id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id,
-                headers, created_at, outcome, output, error, attempts, completed_at
-            )
-            SELECT task_id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id,
-                   headers, created_at, 'failed'::pgtasks.task_outcome, NULL, error, attempt, now()
-            FROM gone
-            RETURNING id
+            SELECT tp.name AS topic, g.task_id AS id, g.identifier, 'failed' AS state, true AS finished,
+                   g.attempt, NULL::timestamptz AS run_at, g.priority, NULL::integer AS node_id,
+                   0 AS failures, NULL::timestamptz AS first_failed_at,
+                   g.reference, g.parent_id, g.root_id, g.payload, g.payload_type, NULL::text AS output,
+                   g.error::text AS error, NULL::text AS previous_outcome, g.created_at, now() AS completed_at,
+                   g.headers::text AS headers
+            FROM gone g
+            JOIN pgtasks.topic tp ON tp.id = g.topic_id
+            ORDER BY g.task_id
             """);
 
         // Pure queue search/actions: every filter lives directly on pgtasks.queue (zero join to task).
@@ -603,15 +615,27 @@ public final class PostgresTaskStore implements TaskStore {
                 DELETE FROM pgtasks.queue q
                 WHERE q.ctid = ANY (ARRAY(SELECT row FROM picked))
                 RETURNING q.*
+            ),
+            archived AS (
+                INSERT INTO pgtasks.task (
+                    id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id,
+                    headers, created_at, outcome, output, error, attempts, completed_at
+                )
+                SELECT g.task_id, g.topic_id, g.identifier, g.reference, g.payload, g.payload_type, g.parent_id, g.root_id,
+                       g.headers, g.created_at, 'cancelled'::pgtasks.task_outcome, NULL, g.error, g.attempt, now()
+                FROM gone g
+                JOIN pgtasks.topic tp ON tp.id = g.topic_id
+                WHERE coalesce(tp.retention->>'cancelled', '') <> 'PT0S'
             )
-            INSERT INTO pgtasks.task (
-                id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id,
-                headers, created_at, outcome, output, error, attempts, completed_at
-            )
-            SELECT task_id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id,
-                   headers, created_at, 'cancelled'::pgtasks.task_outcome, NULL, error, attempt, now()
-            FROM gone
-            RETURNING id
+            SELECT tp.name AS topic, g.task_id AS id, g.identifier, 'cancelled' AS state, true AS finished,
+                   g.attempt, NULL::timestamptz AS run_at, g.priority, NULL::integer AS node_id,
+                   0 AS failures, NULL::timestamptz AS first_failed_at,
+                   g.reference, g.parent_id, g.root_id, g.payload, g.payload_type, NULL::text AS output,
+                   g.error::text AS error, NULL::text AS previous_outcome, g.created_at, now() AS completed_at,
+                   g.headers::text AS headers
+            FROM gone g
+            JOIN pgtasks.topic tp ON tp.id = g.topic_id
+            ORDER BY g.task_id
             """);
 
         deleteDeadNodes = sql("""
@@ -1032,11 +1056,13 @@ public final class PostgresTaskStore implements TaskStore {
                     id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id,
                     headers, created_at, outcome, attempts, completed_at
                 )
-                SELECT id, :topic::integer, identifier, reference, payload, payload_type, parent_id, root_id,
-                       headers::jsonb, statement_timestamp(), 'redundant'::pgtasks.task_outcome, 0, statement_timestamp()
-                FROM input
-                WHERE state IS NULL
-                ORDER BY ord
+                SELECT i.id, :topic::integer, i.identifier, i.reference, i.payload, i.payload_type, i.parent_id, i.root_id,
+                       i.headers::jsonb, statement_timestamp(), 'redundant'::pgtasks.task_outcome, 0, statement_timestamp()
+                FROM input i
+                JOIN pgtasks.topic tp ON tp.id = :topic::integer
+                WHERE i.state IS NULL
+                  AND coalesce(tp.retention->>'redundant', '') <> 'PT0S'
+                ORDER BY i.ord
             )""" : "";
 
         String supersededStateFilter = insertion == Insertion.SUPERSEDE
@@ -1050,9 +1076,11 @@ public final class PostgresTaskStore implements TaskStore {
                     id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id,
                     headers, created_at, outcome, error, attempts, completed_at
                 )
-                SELECT task_id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id,
-                       headers, created_at, 'redundant'::pgtasks.task_outcome, error, attempt, statement_timestamp()
-                FROM superseded
+                SELECT s.task_id, s.topic_id, s.identifier, s.reference, s.payload, s.payload_type, s.parent_id, s.root_id,
+                       s.headers, s.created_at, 'redundant'::pgtasks.task_outcome, s.error, s.attempt, statement_timestamp()
+                FROM superseded s
+                JOIN pgtasks.topic tp ON tp.id = s.topic_id
+                WHERE coalesce(tp.retention->>'redundant', '') <> 'PT0S'
             )""" : "";
 
         String replaceDone = insertion == Insertion.REPLACE ? """
@@ -2072,8 +2100,8 @@ public final class PostgresTaskStore implements TaskStore {
     }
 
     @Override
-    public List<Long> discard(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException {
-        List<Long> discarded = ids(discard, transaction, query(query, topicId, limit));
+    public List<TaskView> discardTasks(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException {
+        List<TaskView> discarded = readViewsList(transaction.connection(), discard, query(query, topicId, limit));
         if (!discarded.isEmpty()) {
             notifyReady(transaction, List.of(topicId));
         }
@@ -2244,12 +2272,23 @@ public final class PostgresTaskStore implements TaskStore {
     }
 
     @Override
-    public List<Long> cancel(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException {
-        List<Long> cancelled = ids(cancel, transaction, query(query, topicId, limit));
+    public List<TaskView> cancelTasks(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException {
+        List<TaskView> cancelled = readViewsList(transaction.connection(), cancel, query(query, topicId, limit));
         if (!cancelled.isEmpty()) {
             notifyReady(transaction, List.of(topicId));
         }
         return cancelled;
+    }
+
+    private List<TaskView> readViewsList(Connection connection, NamedSql query, NamedSql.Parameters params) throws SQLException {
+        List<TaskView> result = new ArrayList<>();
+        try (PreparedStatement statement = query.prepare(connection, params);
+             ResultSet resultSet = statement.executeQuery()) {
+            while (resultSet.next()) {
+                result.add(taskView(resultSet));
+            }
+        }
+        return result;
     }
 
     @Override

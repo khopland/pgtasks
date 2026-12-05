@@ -184,4 +184,35 @@ class EphemeralAndCoalesceEngineTest {
         tester.advance(Duration.ofHours(2));
         assertThat(tester.find(id)).as("past 2h retention").isEmpty();
     }
+
+    @Test
+    void retention_none_is_honored_for_discard_cancel_and_producer_only_supersede() {
+        InMemoryTaskStore store = new InMemoryTaskStore(ManualClock.startingNow());
+        TaskEngine worker = start(TaskEngine.builder()
+            .store(store)
+            .node("worker")
+            .configure("mod", tasks -> tasks.topic(SOURCE, batch -> batch.decide(task -> Decision.failed("boom")),
+                options -> options.ephemeral()
+                    .retain(Outcome.FAILED, Retention.none())
+                    .retain(Outcome.CANCELLED, Retention.none())
+                    .retry(Retry.none())))
+            .build());
+        // Producer-only node: registers no handlers for SOURCE, yet supersedes on it.
+        TaskEngine producer = start(TaskEngine.builder().store(store).node("producer").build());
+        TaskTester tester = TaskTester.of(worker);
+
+        long delayed = producer.tasks().independently()
+            .push(SOURCE, Insertion.APPEND, List.of(Creation.of("sup", "1").withDelay(Duration.ofHours(1)))).getFirst().id();
+        long superseding = producer.tasks().independently()
+            .push(SOURCE, Insertion.SUPERSEDE, List.of(Creation.of("sup", "2").asSuspended())).getFirst().id();
+        assertThat(tester.find(delayed)).as("producer-only supersede respects topic's Retention.none() for REDUNDANT").isEmpty();
+
+        assertThat(producer.admin().cancel(SOURCE.name(), List.of(superseding))).isOne();
+        assertThat(tester.find(superseding)).as("cancel respects Retention.none() for CANCELLED").isEmpty();
+
+        long failId = producer.tasks().independently().push(SOURCE, "dl", "fail").id();
+        tester.awaitIdle();
+        assertThat(producer.admin().discard(SOURCE.name(), List.of(failId))).isOne();
+        assertThat(tester.find(failId)).as("discard respects Retention.none() for FAILED").isEmpty();
+    }
 }
