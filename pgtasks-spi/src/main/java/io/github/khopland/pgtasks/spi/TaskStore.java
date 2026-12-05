@@ -22,6 +22,7 @@ import io.github.khopland.pgtasks.Ordering;
 import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.Pushed;
 import io.github.khopland.pgtasks.Retention;
+import io.github.khopland.pgtasks.admin.FinishedQuery;
 import io.github.khopland.pgtasks.admin.NodeView;
 import io.github.khopland.pgtasks.admin.QueueCounts;
 import io.github.khopland.pgtasks.admin.TaskQuery;
@@ -462,6 +463,13 @@ public interface TaskStore {
 
     /** A topic's unfinished tasks that match the query, in any state, lowest id first. */
     List<TaskView> tasks(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException;
+
+    /**
+     * A topic's finished tasks that match the query, ordered by {@link FinishedQuery#order()}
+     * (newest completed first by default). A finished task is in history when its topic keeps the
+     * outcome, and is not in the queue.
+     */
+    List<TaskView> finished(StoreTransaction transaction, int topicId, FinishedQuery query, int limit) throws SQLException;
 
     /**
      * Makes the matching suspended tasks ready, the lowest ids first, keeping their attempts and

@@ -179,6 +179,7 @@ GET    /actuator/tasks                                   topics by module, this 
 GET    /actuator/tasks/topics/{topic}                    status, counts, settings and where each came from
 GET    /actuator/tasks/topics/{topic}/dead-letters?after=&limit=
 GET    /actuator/tasks/topics/{topic}/tasks?after=&limit=&identifier=&reference=&state=scheduled,retrying&header=tenant=north&createdFrom=&createdUntil=
+GET    /actuator/tasks/topics/{topic}/finished?cursor=&order=newest&limit=&identifier=&reference=&outcome=succeeded,failed&header=tenant=north&error=&createdFrom=&createdUntil=&completedFrom=&completedUntil=
 POST   /actuator/tasks/topics/{topic}/revive | discard   {"ids": "1,2"}, or {"error": "...", "failedFrom": "...", "failedUntil": "..."}, or {"all": "true"}
 POST   /actuator/tasks/topics/{topic}/release            suspended tasks: {"ids": "1,2"}, or {"identifier": "order-7"}, or {"all": "true"}
 POST   /actuator/tasks/topics/{topic}/run-now            delayed and retrying tasks: {"ids": "1,2"}, or {"identifier": "order-7"}, or {"all": "true"}
@@ -287,6 +288,9 @@ Then open `http://<host>/pgtasks/`. It shows:
   one without an identifier or reference reads the topic's backlog. A task in the results that
   isn't running has a Cancel button, a suspended one a Release button too, a delayed or retrying
   one a Run now button, and a topic with suspended tasks has "Release all suspended…".
+- **Finished tasks** (on the topic page): search finished history by identifier, reference, outcome,
+  a header, error, and when tasks were pushed or completed. Shown newest completed first by default
+  (with a toggle for oldest first), paged by keyset cursor, with a "List recent" shortcut.
 - **Task**: look one up by id in the header, with its error. Run it now if it is delayed or
   retrying, and cancel it if it hasn't finished and isn't running.
 
@@ -586,6 +590,31 @@ admin.tasks("assessment", stuck, 50);            // a page, lowest id first; nex
   `queue (topic_id, task_id)` would avoid that, at a cost to every push and claim, so there is none.)
 - The search shows payloads, outputs, errors and header values under the same `show-values` rules
   as dead letters. Filtering by a header's value still works when values are hidden.
+
+## Finished tasks
+
+A topic's finished history — `succeeded`, `filtered`, `failed`, `redundant`, and `cancelled` — lives
+in append-only `pgtasks.task` (plus `pgtasks.task_archive` when partitioned history evacuates rows),
+so it has its own query (`FinishedQuery`) and endpoint (`GET .../topics/{topic}/finished`):
+
+```java
+FinishedQuery recent = FinishedQuery.ALL
+    .inOutcomes(Outcome.SUCCEEDED, Outcome.FAILED)
+    .completedBetween(Instant.now().minus(Duration.ofDays(1)), null);
+List<TaskView> page1 = admin.finished("assessment", recent, 50); // newest completed first by default
+List<TaskView> page2 = admin.finished("assessment", recent.after(page1.getLast()), 50);
+
+admin.finished("assessment", FinishedQuery.ALL.oldestFirst(), 50); // chronological scan
+```
+
+- Ordered newest completed first (`Order.NEWEST_FIRST`, `(completedAt DESC, id DESC)`) by default,
+  or oldest first (`Order.OLDEST_FIRST`). HTTP callers pass the opaque `next` token back as
+  `cursor=` (and optional `order=newest|oldest`).
+- Indexed by `(topic_id, completed_at DESC, id DESC)`, `(topic_id, outcome, completed_at DESC, id DESC)`,
+  `(topic_id, identifier, id)`, and `(topic_id, reference, id)`, with dynamic SQL predicates and
+  partition-pruning keyset bounds so browsing recent history touches only the needed pages/partitions.
+- Under `show-values` masking, payloads, outputs, errors, and header values stay redacted while
+  filtering by header value still works.
 
 ## Retention, ephemeral topics, and partitioned history
 

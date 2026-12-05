@@ -34,6 +34,9 @@ import org.springframework.boot.actuate.endpoint.web.annotation.WebEndpoint;
  * GET    /actuator/tasks/topics/{topic}/dead-letters?after=&amp;limit=
  * GET    /actuator/tasks/topics/{topic}/tasks?after=&amp;limit=&amp;identifier=&amp;reference=&amp;state=ready,retrying&amp;header=tenant=north
  *                                                        &amp;createdFrom=&amp;createdUntil=   unfinished tasks, lowest id first
+ * GET    /actuator/tasks/topics/{topic}/finished?cursor=&amp;order=newest&amp;limit=&amp;identifier=&amp;reference=&amp;outcome=succeeded,failed
+ *                                                        &amp;header=tenant=north&amp;createdFrom=&amp;createdUntil=
+ *                                                        &amp;completedFrom=&amp;completedUntil=&amp;error=   finished tasks, newest first by default
  * POST   /actuator/tasks/topics/{topic}/revive | discard   {"ids": "1,2"}; or {"error": "java.net.ConnectException",
  *                                                        "failedFrom": "...", "failedUntil": "..."}; or {"all": "true"}
  * POST   /actuator/tasks/topics/{topic}/release            suspended tasks: {"ids": "1,2"}; or {"identifier": "order-7"}; or {"all": "true"}
@@ -121,9 +124,11 @@ public class TaskEndpoint {
     }
 
     /**
-     * A topic's dead letters, its unfinished tasks, or a task's workflow flow
+     * A topic's dead letters, its unfinished or finished tasks, or a task's workflow flow
      * ({@code GET /actuator/tasks/tasks/{id}/flow}), matching the query parameters
-     * ({@code state} a comma-separated list, {@code header} one {@code name=value}).
+     * ({@code state} and {@code outcome} comma-separated lists, {@code header} one
+     * {@code name=value}, {@code order} {@code newest} or {@code oldest}, {@code cursor} opaque
+     * keyset token).
      */
     @ReadOperation
     public WebEndpointResponse<Object> readPart(@Selector String kind, @Selector String name, @Selector String part,
@@ -131,6 +136,8 @@ public class TaskEndpoint {
                                                 @Nullable String reference, @Nullable String state, @Nullable String header,
                                                 @Nullable String createdFrom, @Nullable String createdUntil,
                                                 @Nullable String error, @Nullable String failedFrom, @Nullable String failedUntil,
+                                                @Nullable String outcome, @Nullable String completedFrom, @Nullable String completedUntil,
+                                                @Nullable String order, @Nullable String cursor,
                                                 @Nullable SecurityContext security) {
         Map<String, String> query = new LinkedHashMap<>();
         putIfNotNull(query, "after", after == null ? null : after.toString());
@@ -144,6 +151,11 @@ public class TaskEndpoint {
         putIfNotNull(query, "error", error);
         putIfNotNull(query, "failedFrom", failedFrom);
         putIfNotNull(query, "failedUntil", failedUntil);
+        putIfNotNull(query, "outcome", outcome);
+        putIfNotNull(query, "completedFrom", completedFrom);
+        putIfNotNull(query, "completedUntil", completedUntil);
+        putIfNotNull(query, "order", order);
+        putIfNotNull(query, "cursor", cursor);
         return readPart(kind, name, part, query, security);
     }
 

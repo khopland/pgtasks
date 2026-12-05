@@ -24,4 +24,14 @@ public enum Outcome {
     public String label() {
         return name().toLowerCase(Locale.ROOT);
     }
+
+    /** The outcome with this label, whatever its case. */
+    public static Outcome of(String label) {
+        try {
+            return valueOf(label.strip().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException(
+                "Unknown outcome '" + label + "': succeeded, filtered, failed, redundant or cancelled", e);
+        }
+    }
 }

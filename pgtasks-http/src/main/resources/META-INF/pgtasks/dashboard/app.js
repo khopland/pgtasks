@@ -15,6 +15,7 @@ const ROUTES = {
   revive: ["POST", "/topics/{topic}/revive"],
   discard: ["POST", "/topics/{topic}/discard"],
   tasks: ["GET", "/topics/{topic}/tasks"],
+  finished: ["GET", "/topics/{topic}/finished"],
   release: ["POST", "/topics/{topic}/release"],
   runNow: ["POST", "/topics/{topic}/run-now"],
   cancel: ["POST", "/topics/{topic}/cancel"],
@@ -45,6 +46,8 @@ const state = {
   // per topic: { filter: null (no search yet) or the search's fields, cursors: [0], page, stale }. A search can
   // read a topic's whole backlog, so it runs when asked for, on a page change and after a change, not on every refresh.
   searches: {},
+  // per topic: { filter: null or search fields + order, cursors: [null], page, stale } for finished-task history.
+  finished: {},
   timer: null,
   seq: 0, // the latest render wins
 };
@@ -230,6 +233,9 @@ async function api(name, params, options) {
   const body = options && options.body;
   if (method !== "GET") {
     Object.values(state.searches).forEach(search => {
+      search.stale = true;
+    });
+    Object.values(state.finished).forEach(search => {
       search.stale = true;
     });
   }
@@ -737,11 +743,13 @@ async function topicView(name) {
   const paging = deadLetterState(name);
   const after = paging.cursors[paging.cursors.length - 1];
   const search = searchState(name);
+  const finished = finishedState(name);
   const [topic, dead, overview] = await Promise.all([
     api("topic", { topic: name }),
     api("deadLetters", { topic: name }, { query: Object.assign({ after: after || null, limit: 50 }, deadLetterFilterFields(paging.filter)) }),
     api("overview").catch(() => null),
     loadSearch(name, search),
+    loadFinished(name, finished),
   ]);
   if (overview) {
     state.canMutate = overview.canMutate !== false;
@@ -779,6 +787,7 @@ async function topicView(name) {
     queue && queue.countedAt ? h("p", { class: "muted" }, "Counts as of ", time(queue.countedAt), ".") : null,
     deadLettersPanel(name, dead, paging),
     tasksPanel(name, search, queue ? queue.suspended : null),
+    finishedPanel(name, finished),
     settingsPanel(topic.settings),
   ];
 }
@@ -1075,6 +1084,178 @@ function tasksPanel(topic, search, suspended) {
     meta: filterChips(search.filter),
     actions: [open, h("button", { type: "button", class: "small ghost", onclick: () => setSearch(topic, null) }, "Clear"), releaseAll],
   }, rows, pager);
+}
+
+// --- Finished tasks: keyset-paged history search (newest first by default)
+
+function finishedState(topic) {
+  if (!state.finished[topic]) {
+    state.finished[topic] = { filter: null, cursors: [null], page: null, stale: true };
+  }
+  return state.finished[topic];
+}
+
+/** The finished search's fields as the endpoint takes them, as query parameters. */
+function finishedFields(filter) {
+  const fields = {};
+  for (const key of ["identifier", "reference", "header", "error", "createdFrom", "createdUntil", "completedFrom", "completedUntil"]) {
+    if (filter[key]) fields[key] = filter[key];
+  }
+  if (filter.outcome && filter.outcome.length) fields.outcome = filter.outcome.join(",");
+  if (filter.order && filter.order !== "newest") fields.order = filter.order;
+  return fields;
+}
+
+async function loadFinished(topic, search) {
+  if (!search.filter || (!search.stale && search.page)) {
+    return;
+  }
+  const cursor = search.cursors[search.cursors.length - 1];
+  search.page = await api("finished", { topic }, {
+    query: Object.assign({ cursor: cursor || null, limit: 50 }, finishedFields(search.filter)),
+  });
+  search.stale = false;
+}
+
+function finishedChips(filter) {
+  const fields = finishedFields(filter);
+  const names = {
+    identifier: "identifier", reference: "reference", outcome: "outcome", header: "header", error: "error",
+    createdFrom: "created from", createdUntil: "created before", completedFrom: "completed from",
+    completedUntil: "completed before", order: "order",
+  };
+  const chips = Object.entries(fields).map(([key, val]) => chip(names[key] + ": " + val, "info"));
+  return h("span", { class: "chips" }, chips.length ? chips : chip("all finished tasks", "info"));
+}
+
+function outcomeKind(outcome) {
+  return outcome === "succeeded" ? "ok" : outcome === "failed" ? "bad" : outcome === "cancelled" ? "warn" : "info";
+}
+
+function finishedPanel(topic, search) {
+  const open = h("button", { type: "button", class: "small", onclick: () => searchFinished(topic) }, search.filter ? "Change search…" : "Search…");
+  if (!search.filter) {
+    return panel("Finished tasks", {
+      actions: [open, h("button", { type: "button", class: "small", onclick: () => setFinished(topic, {}) }, "List recent")],
+      note: "Find finished tasks by identifier, reference, outcome, a header, error, when they were pushed or when they completed. "
+        + "Shown newest completed first by default, paged by keyset cursor.",
+    }, h("div", { class: "empty" }, "No search yet."));
+  }
+  const tasks = (search.page && search.page.tasks) || [];
+  const rows = table([
+    { label: "Task", value: task => taskLink(task.id) },
+    { label: "Identifier", value: task => h("td", { class: "wrap mono" }, task.identifier) },
+    { label: "Outcome", value: task => chip(task.state, outcomeKind(task.state)) },
+    { label: "Attempts", num: true, value: task => count(task.attempt) },
+    { label: "Created", value: task => time(task.createdAt) },
+    { label: "Completed", value: task => time(task.completedAt) },
+    { label: "Reference", value: task => h("td", { class: "wrap mono" }, task.reference || "—") },
+  ], tasks, search.cursors.length > 1 ? "No more finished tasks." : "No finished task matches.");
+  const page = search.page || {};
+  const orderLabel = (page.order || search.filter.order || "newest") === "oldest" ? "oldest first" : "newest first";
+  const nextOrder = (search.filter.order || "newest") === "oldest" ? "newest" : "oldest";
+  const toggleOrder = h("button", {
+    type: "button",
+    class: "small ghost",
+    onclick: () => setFinished(topic, Object.assign({}, search.filter, { order: nextOrder })),
+  }, nextOrder === "oldest" ? "Oldest first" : "Newest first");
+  const go = cursors => {
+    search.cursors = cursors;
+    search.stale = true;
+    refresh();
+  };
+  const pager = h("div", { class: "pager" },
+    h("button", { type: "button", class: "small", disabled: search.cursors.length <= 1, onclick: () => go([null]) }, "First"),
+    h("button", { type: "button", class: "small", disabled: search.cursors.length <= 1, onclick: () => go(search.cursors.slice(0, -1)) }, "Previous"),
+    h("button", { type: "button", class: "small", disabled: page.next === null || page.next === undefined,
+      onclick: () => go(search.cursors.concat([page.next])) }, "Next"),
+    h("button", { type: "button", class: "small ghost", onclick: () => go(search.cursors) }, "Reload"),
+    h("span", { class: "muted" }, "Page " + search.cursors.length + ", " + orderLabel));
+  return panel("Finished tasks", {
+    meta: finishedChips(search.filter),
+    actions: [open, toggleOrder, h("button", { type: "button", class: "small ghost", onclick: () => setFinished(topic, null) }, "Clear")],
+  }, rows, pager);
+}
+
+function setFinished(topic, filter) {
+  const search = finishedState(topic);
+  search.filter = filter;
+  search.cursors = [null];
+  search.page = null;
+  search.stale = true;
+  refresh();
+}
+
+async function searchFinished(topic) {
+  const current = finishedState(topic).filter || {};
+  const filter = await dialog(({ fail }) => {
+    const identifier = h("input", { name: "identifier", autocomplete: "off", spellcheck: "false", value: current.identifier || "" });
+    const reference = h("input", { name: "reference", autocomplete: "off", spellcheck: "false", value: current.reference || "" });
+    const header = h("input", { name: "header", autocomplete: "off", spellcheck: "false", placeholder: "name=value", value: current.header || "" });
+    const error = h("input", { name: "error", autocomplete: "off", spellcheck: "false", placeholder: "exception type or message", value: current.error || "" });
+    const order = h("select", { name: "order" },
+      h("option", { value: "newest", selected: (current.order || "newest") === "newest" }, "Newest completed first"),
+      h("option", { value: "oldest", selected: current.order === "oldest" }, "Oldest completed first"));
+    const createdFrom = h("input", { name: "createdFrom", type: "datetime-local",
+      value: current.createdFrom ? localInput(new Date(current.createdFrom)) : "" });
+    const createdUntil = h("input", { name: "createdUntil", type: "datetime-local",
+      value: current.createdUntil ? localInput(new Date(current.createdUntil)) : "" });
+    const completedFrom = h("input", { name: "completedFrom", type: "datetime-local",
+      value: current.completedFrom ? localInput(new Date(current.completedFrom)) : "" });
+    const completedUntil = h("input", { name: "completedUntil", type: "datetime-local",
+      value: current.completedUntil ? localInput(new Date(current.completedUntil)) : "" });
+    const outcomes = OUTCOMES.map(name => h("input", { type: "checkbox", value: name,
+      checked: (current.outcome || []).includes(name), "aria-label": name }));
+    const submit = h("button", { type: "submit", class: "primary" }, "Search");
+    return {
+      body: [h("h2", null, "Search finished tasks"),
+        h("p", { class: "muted" }, "Every field you fill in must match; leave them all empty to list recent finished tasks."),
+        h("div", { class: "row" },
+          h("label", { class: "field" }, h("span", null, "Identifier"), identifier),
+          h("label", { class: "field" }, h("span", null, "Reference"), reference)),
+        h("fieldset", { class: "field" }, h("legend", null, "Outcome (any of)"),
+          h("div", { class: "chips" }, outcomes.map(box => h("label", { class: "toggle" }, box, box.value)))),
+        h("div", { class: "row" },
+          h("label", { class: "field" }, h("span", null, "Header"), header),
+          h("label", { class: "field" }, h("span", null, "Error"), error)),
+        h("label", { class: "field" }, h("span", null, "Order"), order),
+        h("div", { class: "row" },
+          h("label", { class: "field" }, h("span", null, "Created from (your time)"), createdFrom),
+          h("label", { class: "field" }, h("span", null, "Created before (your time)"), createdUntil)),
+        h("div", { class: "row" },
+          h("label", { class: "field" }, h("span", null, "Completed from (your time)"), completedFrom),
+          h("label", { class: "field" }, h("span", null, "Completed before (your time)"), completedUntil))],
+      submit,
+      valid: () => {
+        if (header.value.trim() && header.value.indexOf("=") < 1) {
+          fail("A header is name=value.");
+          return false;
+        }
+        for (const input of [createdFrom, createdUntil, completedFrom, completedUntil]) {
+          if (input.value && isNaN(new Date(input.value).getTime())) {
+            fail("Pick a time, or leave it empty.");
+            return false;
+          }
+        }
+        return true;
+      },
+      onsubmit: () => ({
+        identifier: identifier.value.trim() || null,
+        reference: reference.value.trim() || null,
+        header: header.value.trim() || null,
+        error: error.value.trim() || null,
+        order: order.value,
+        outcome: outcomes.filter(box => box.checked).map(box => box.value),
+        createdFrom: createdFrom.value ? new Date(createdFrom.value).toISOString() : null,
+        createdUntil: createdUntil.value ? new Date(createdUntil.value).toISOString() : null,
+        completedFrom: completedFrom.value ? new Date(completedFrom.value).toISOString() : null,
+        completedUntil: completedUntil.value ? new Date(completedUntil.value).toISOString() : null,
+      }),
+    };
+  });
+  if (filter) {
+    setFinished(topic, filter);
+  }
 }
 
 /** Revives one dead-lettered task. */

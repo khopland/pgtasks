@@ -38,6 +38,7 @@ import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.Pushed;
 import io.github.khopland.pgtasks.Retention;
 import io.github.khopland.pgtasks.SchemaMode;
+import io.github.khopland.pgtasks.admin.FinishedQuery;
 import io.github.khopland.pgtasks.admin.NodeView;
 import io.github.khopland.pgtasks.admin.QueueCounts;
 import io.github.khopland.pgtasks.admin.QueueState;
@@ -108,7 +109,7 @@ public final class PostgresTaskStore implements TaskStore {
     private final NamedSql flowQueued, flowHistory, flowArchive;
     private final NamedSql countQueue, activeClaims, settledClaims, purge, purgeAll, purgeAllArchive, snapshot, snapshots, claimPlanning;
     private final NamedSql lockWaiting, updateWaiting, updateWaitingByCaller;
-    private final NamedSql deadLetters, revive, discard, notifyReady, notifyChannel, lockTopic, topicHasTasks, deleteTopic;
+    private final NamedSql deadLetters, revive, discard, notifyReady, notifyChannel, lockTopic, topicHasTasks, topicHasArchiveTasks, deleteTopic;
     private final NamedSql searchTasks, makeReady, cancel;
     private final NamedSql deleteDeadNodes, deregisterNode, listNodes;
     private final NamedSql lead, resign, setRetention, retention;
@@ -689,6 +690,9 @@ public final class PostgresTaskStore implements TaskStore {
         topicHasTasks = sql("""
             SELECT EXISTS (SELECT 1 FROM pgtasks.queue WHERE topic_id = :topic::integer)
                 OR EXISTS (SELECT 1 FROM pgtasks.task WHERE topic_id = :topic::integer)
+            """);
+        topicHasArchiveTasks = sql("""
+            SELECT EXISTS (SELECT 1 FROM pgtasks.task_archive WHERE topic_id = :topic::integer)
             """);
         deleteTopic = sql("""
             WITH counts AS (DELETE FROM pgtasks.topic_count WHERE topic_id = :topic::integer)
@@ -1801,6 +1805,14 @@ public final class PostgresTaskStore implements TaskStore {
                 return false;
             }
         }
+        if (history.isPartitioned() && history.evacuateToArchive()) {
+            try (PreparedStatement check = topicHasArchiveTasks.prepare(connection, topic); ResultSet tasks = check.executeQuery()) {
+                tasks.next();
+                if (tasks.getBoolean(1)) {
+                    return false;
+                }
+            }
+        }
         try (PreparedStatement delete = deleteTopic.prepare(connection, topic)) {
             return delete.executeUpdate() == 1;
         }
@@ -2018,6 +2030,143 @@ public final class PostgresTaskStore implements TaskStore {
             }
         }
         return result;
+    }
+
+    @Override
+    public List<TaskView> finished(StoreTransaction transaction, int topicId, FinishedQuery query, int limit) throws SQLException {
+        if (limit < 1) {
+            return List.of();
+        }
+        List<Long> taskIds = query.taskIds();
+        if (taskIds != null && taskIds.isEmpty()) {
+            return List.of();
+        }
+        int effectiveLimit = taskIds == null ? limit : Math.min(limit, taskIds.size());
+        NamedSql.Parameters params = finishedParameters(query, topicId, effectiveLimit);
+        Connection connection = transaction.connection();
+        Map<Long, TaskView> byId = new LinkedHashMap<>();
+        readViews(connection, finishedSql("task", query), params, byId);
+        if (history.isPartitioned() && history.evacuateToArchive()) {
+            readViews(connection, finishedSql("task_archive", query), params, byId);
+            return byId.values().stream()
+                .sorted(query.comparator())
+                .limit(effectiveLimit)
+                .toList();
+        }
+        return List.copyOf(byId.values());
+    }
+
+    private NamedSql finishedSql(String table, FinishedQuery query) {
+        StringBuilder builder = new StringBuilder("""
+            SELECT tp.name AS topic, t.id, t.identifier, t.outcome::text AS state, true AS finished,
+                   t.attempts AS attempt, NULL::timestamptz AS run_at, 0 AS priority, NULL::integer AS node_id,
+                   0 AS failures, NULL::timestamptz AS first_failed_at,
+                   t.reference, t.parent_id, t.root_id, t.payload, t.payload_type, t.output,
+                   t.error::text AS error, t.previous_outcome::text AS previous_outcome, t.created_at, t.completed_at,
+                   t.headers::text AS headers
+            FROM pgtasks.""").append(table).append("""
+             t
+            JOIN pgtasks.topic tp ON tp.id = t.topic_id
+            WHERE t.topic_id = :topic::integer
+            """);
+        if (query.taskIds() != null) {
+            builder.append("  AND t.id = ANY (:ids::bigint[])\n");
+        }
+        if (query.cursor() != null) {
+            if (query.order() == FinishedQuery.Order.NEWEST_FIRST) {
+                builder.append("  AND t.completed_at <= :cursor_at::timestamptz\n");
+                builder.append("  AND (t.completed_at, t.id) < (:cursor_at::timestamptz, :cursor_id::bigint)\n");
+            } else {
+                builder.append("  AND t.completed_at >= :cursor_at::timestamptz\n");
+                builder.append("  AND (t.completed_at, t.id) > (:cursor_at::timestamptz, :cursor_id::bigint)\n");
+            }
+        }
+        if (query.identifier() != null) {
+            builder.append("  AND t.identifier = :identifier::text\n");
+        }
+        if (query.reference() != null) {
+            builder.append("  AND t.reference = :reference::text\n");
+        }
+        if (!query.outcomes().isEmpty()) {
+            if (query.outcomes().size() == 1) {
+                builder.append("  AND t.outcome = :outcome::pgtasks.task_outcome\n");
+            } else {
+                builder.append("  AND t.outcome = ANY (CAST(:outcomes::text[] AS pgtasks.task_outcome[]))\n");
+            }
+        }
+        if (query.headerName() != null) {
+            builder.append("  AND t.headers @> jsonb_build_object(:header::text, :header_value::text)\n");
+        }
+        if (query.createdFrom() != null) {
+            builder.append("  AND t.created_at >= :created_from::timestamptz\n");
+        }
+        if (query.createdUntil() != null) {
+            builder.append("  AND t.created_at < :created_until::timestamptz\n");
+        }
+        if (query.completedFrom() != null) {
+            builder.append("  AND t.completed_at >= :completed_from::timestamptz\n");
+        }
+        if (query.completedUntil() != null) {
+            builder.append("  AND t.completed_at < :completed_until::timestamptz\n");
+        }
+        if (query.error() != null) {
+            builder.append("  AND coalesce(t.error->>'type', t.error->>'message', 'unknown') = :error::text\n");
+        }
+        if (query.order() == FinishedQuery.Order.NEWEST_FIRST) {
+            builder.append("ORDER BY t.completed_at DESC, t.id DESC\n");
+        } else {
+            builder.append("ORDER BY t.completed_at ASC, t.id ASC\n");
+        }
+        builder.append("LIMIT :limit::integer\n");
+        return sql(builder.toString());
+    }
+
+    private static NamedSql.Parameters finishedParameters(FinishedQuery query, int topicId, int limit) {
+        NamedSql.Parameters params = NamedSql.parameters()
+            .set("topic", topicId)
+            .set("limit", limit);
+        List<Long> taskIds = query.taskIds();
+        if (taskIds != null) {
+            params.array("ids", "bigint", taskIds.toArray());
+        }
+        FinishedQuery.Cursor cursor = query.cursor();
+        if (cursor != null) {
+            params.set("cursor_at", OffsetDateTime.ofInstant(cursor.completedAt(), ZoneOffset.UTC));
+            params.set("cursor_id", cursor.id());
+        }
+        if (query.identifier() != null) {
+            params.set("identifier", query.identifier());
+        }
+        if (query.reference() != null) {
+            params.set("reference", query.reference());
+        }
+        if (!query.outcomes().isEmpty()) {
+            if (query.outcomes().size() == 1) {
+                params.set("outcome", query.outcomes().iterator().next().label());
+            } else {
+                params.array("outcomes", "text", query.outcomes().stream().map(Outcome::label).toArray());
+            }
+        }
+        if (query.headerName() != null) {
+            params.set("header", query.headerName());
+            params.set("header_value", query.headerValue());
+        }
+        if (query.createdFrom() != null) {
+            params.set("created_from", OffsetDateTime.ofInstant(query.createdFrom(), ZoneOffset.UTC));
+        }
+        if (query.createdUntil() != null) {
+            params.set("created_until", OffsetDateTime.ofInstant(query.createdUntil(), ZoneOffset.UTC));
+        }
+        if (query.completedFrom() != null) {
+            params.set("completed_from", OffsetDateTime.ofInstant(query.completedFrom(), ZoneOffset.UTC));
+        }
+        if (query.completedUntil() != null) {
+            params.set("completed_until", OffsetDateTime.ofInstant(query.completedUntil(), ZoneOffset.UTC));
+        }
+        if (query.error() != null) {
+            params.set("error", query.error());
+        }
+        return params;
     }
 
     @Override

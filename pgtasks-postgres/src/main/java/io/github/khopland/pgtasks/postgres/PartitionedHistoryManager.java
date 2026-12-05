@@ -89,7 +89,9 @@ final class PartitionedHistoryManager {
             completed_at      timestamptz NOT NULL
         );
         CREATE INDEX IF NOT EXISTS task_archive_identifier_idx ON ${pgtasks_schema}.task_archive (topic_id, identifier, id);
-        CREATE INDEX IF NOT EXISTS task_archive_completed_idx ON ${pgtasks_schema}.task_archive (topic_id, outcome, completed_at);
+        CREATE INDEX IF NOT EXISTS task_archive_reference_idx ON ${pgtasks_schema}.task_archive (topic_id, reference, id) WHERE reference IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS task_archive_topic_completed_idx ON ${pgtasks_schema}.task_archive (topic_id, completed_at DESC, id DESC);
+        CREATE INDEX IF NOT EXISTS task_archive_completed_idx ON ${pgtasks_schema}.task_archive (topic_id, outcome, completed_at DESC, id DESC);
         CREATE INDEX IF NOT EXISTS task_archive_root_idx ON ${pgtasks_schema}.task_archive (root_id, id) WHERE root_id IS NOT NULL;
         """;
 
