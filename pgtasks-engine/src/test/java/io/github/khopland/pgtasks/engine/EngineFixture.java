@@ -25,7 +25,7 @@ import com.zaxxer.hikari.HikariDataSource;
 public final class EngineFixture implements AutoCloseable {
 
     public static PostgresExtension extension() {
-        return PostgresExtension.migrated(database -> TaskSchema.migrate(database.dataSource()));
+        return PostgresExtension.migrated("migrated-default", database -> TaskSchema.migrate(database.dataSource()));
     }
 
     public final PostgresDatabase database;

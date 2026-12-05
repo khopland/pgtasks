@@ -26,7 +26,8 @@ class PartitionedStoreTckTest {
         .withPartitionsAhead(2);
 
     private static PostgresExtension extension() {
-        return PostgresExtension.migrated(database -> TaskSchema.migrate(database.dataSource(), TaskSchema.DEFAULT_SCHEMA, HISTORY));
+        return PostgresExtension.migrated("migrated-partitioned-1h",
+            database -> TaskSchema.migrate(database.dataSource(), TaskSchema.DEFAULT_SCHEMA, HISTORY));
     }
 
     private static PostgresStoreFixture partitionedFixture(PostgresDatabase database) {

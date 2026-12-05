@@ -2,6 +2,7 @@ package io.github.khopland.pgtasks.test;
 
 import java.util.Objects;
 
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.extension.AfterEachCallback;
 import org.junit.jupiter.api.extension.BeforeEachCallback;
 import org.junit.jupiter.api.extension.ExtensionContext;
@@ -30,24 +31,42 @@ public final class PostgresExtension implements BeforeEachCallback, AfterEachCal
         void prepare(PostgresDatabase database) throws Exception;
     }
 
+    private final @Nullable String template;
     private final Preparation preparation;
 
-    private PostgresExtension(Preparation preparation) {
+    private PostgresExtension(@Nullable String template, Preparation preparation) {
+        this.template = template;
         this.preparation = Objects.requireNonNull(preparation);
     }
 
     /** A fresh, empty database per test. */
     public static PostgresExtension empty() {
-        return new PostgresExtension(database -> { });
+        return new PostgresExtension(null, database -> { });
     }
 
     /** A fresh database per test, prepared before the test runs, such as with the pgtasks schema. */
     public static PostgresExtension migrated(Preparation preparation) {
-        return new PostgresExtension(preparation);
+        return new PostgresExtension(null, preparation);
+    }
+
+    /**
+     * A fresh database per test, copied from a template prepared once per JVM. Faster than running
+     * the preparation before every test when the setup is identical across tests.
+     *
+     * @param template    names the template; the first test prepares it once per JVM
+     * @param preparation fills the template before it is copied
+     */
+    public static PostgresExtension migrated(String template, Preparation preparation) {
+        return new PostgresExtension(Objects.requireNonNull(template), preparation);
     }
 
     @Override
     public void beforeEach(ExtensionContext context) throws Exception {
+        if (template != null) {
+            PostgresDatabase database = TestPostgres.createDatabase(template, preparation);
+            context.getStore(NAMESPACE).put(PostgresDatabase.class, database);
+            return;
+        }
         PostgresDatabase database = TestPostgres.createDatabase();
         context.getStore(NAMESPACE).put(PostgresDatabase.class, database);
         try {
