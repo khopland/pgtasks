@@ -37,6 +37,7 @@ import io.github.khopland.pgtasks.Ordering;
 import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.Pushed;
 import io.github.khopland.pgtasks.Retention;
+import io.github.khopland.pgtasks.admin.FinishedQuery;
 import io.github.khopland.pgtasks.admin.NodeView;
 import io.github.khopland.pgtasks.admin.QueueCounts;
 import io.github.khopland.pgtasks.admin.QueueState;
@@ -872,6 +873,31 @@ public final class InMemoryTaskStore implements TaskStore {
             .sorted(Comparator.comparingLong(Rows.Queued::taskId))
             .limit(limit)
             .toList();
+    }
+
+    @Override
+    public List<TaskView> finished(StoreTransaction transaction, int topicId, FinishedQuery query, int limit) {
+        memory(transaction);
+        if (limit < 1) {
+            return List.of();
+        }
+        return tasks.values().stream()
+            .filter(row -> row.topicId() == topicId)
+            .filter(row -> query.matches(row.id(), row.identifier(), row.reference(), outcome(row.outcome()),
+                row.headers(), row.createdAt(), errorKey(row.error()), row.completedAt()))
+            .sorted(Comparator.comparingLong(Rows.Task::id))
+            .limit(limit)
+            .map(this::finishedView)
+            .toList();
+    }
+
+    private static Outcome outcome(String label) {
+        for (Outcome outcome : Outcome.values()) {
+            if (outcome.label().equals(label)) {
+                return outcome;
+            }
+        }
+        throw new IllegalStateException("Unknown outcome in history: " + label);
     }
 
     @Override

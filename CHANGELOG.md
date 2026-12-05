@@ -8,6 +8,12 @@ break the API; the schema only ever moves forward, with migrations the store app
 
 ### Added
 
+- Finished-task search across a topic's history: `FinishedQuery` and
+  `TaskAdmin.finished(topic, query, limit)` in code, `GET /actuator/tasks/topics/{topic}/finished`
+  (`identifier`, `reference`, `outcome`, `header`, `createdFrom`/`createdUntil`,
+  `completedFrom`/`completedUntil`, paged with `after`/`limit`), and a **Finished tasks** panel in
+  the dashboard. It lists every outcome the topic keeps (`succeeded`, `filtered`, `failed`,
+  `redundant`, `cancelled`), including rows in `pgtasks.task_archive` under partitioned history.
 - Unified `Retention` value type (`Retention.none()`, `Retention.of(Duration)`, `Retention.ofDays(long)`,
   `Retention.forever()`, `Retention.parse(String)`) supporting sub-day retention durations (e.g.
   `1h`, `30m`, `PT2H`) and zero-history retention (`Retention.none()`).

@@ -38,6 +38,7 @@ import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.Pushed;
 import io.github.khopland.pgtasks.Retention;
 import io.github.khopland.pgtasks.SchemaMode;
+import io.github.khopland.pgtasks.admin.FinishedQuery;
 import io.github.khopland.pgtasks.admin.NodeView;
 import io.github.khopland.pgtasks.admin.QueueCounts;
 import io.github.khopland.pgtasks.admin.QueueState;
@@ -109,7 +110,7 @@ public final class PostgresTaskStore implements TaskStore {
     private final NamedSql countQueue, activeClaims, settledClaims, purge, purgeAll, purgeAllArchive, snapshot, snapshots, claimPlanning;
     private final NamedSql lockWaiting, updateWaiting, updateWaitingByCaller;
     private final NamedSql deadLetters, revive, discard, notifyReady, notifyChannel, lockTopic, topicHasTasks, deleteTopic;
-    private final NamedSql searchTasks, makeReady, cancel;
+    private final NamedSql searchTasks, searchFinished, searchFinishedArchive, makeReady, cancel;
     private final NamedSql deleteDeadNodes, deregisterNode, listNodes;
     private final NamedSql lead, resign, setRetention, retention;
     private final NamedSql extensionEntry, extensionEntries;
@@ -572,6 +573,54 @@ public final class PostgresTaskStore implements TaskStore {
             WHERE
             """ + candidates + """
             ORDER BY o.task_id + 0
+            LIMIT :limit::integer
+            """);
+        searchFinished = sql("""
+            SELECT tp.name AS topic, t.id, t.identifier, t.outcome::text AS state, true AS finished,
+                   t.attempts AS attempt, NULL::timestamptz AS run_at, 0 AS priority, NULL::integer AS node_id,
+                   0 AS failures, NULL::timestamptz AS first_failed_at,
+                   t.reference, t.parent_id, t.root_id, t.payload, t.payload_type, t.output,
+                   t.error::text AS error, t.previous_outcome::text AS previous_outcome, t.created_at, t.completed_at,
+                   t.headers::text AS headers
+            FROM pgtasks.task t
+            JOIN pgtasks.topic tp ON tp.id = t.topic_id
+            WHERE t.topic_id = :topic::integer
+              AND t.id > :after::bigint
+              AND (:all::boolean OR t.id = ANY (:ids::bigint[]))
+              AND (:identifier::text IS NULL OR t.identifier = :identifier::text)
+              AND (:reference::text IS NULL OR t.reference = :reference::text)
+              AND (:any_outcome::boolean OR t.outcome::text = ANY (:outcomes::text[]))
+              AND (:header::text IS NULL OR t.headers @> jsonb_build_object(:header::text, :header_value::text))
+              AND (:created_from::timestamptz IS NULL OR t.created_at >= :created_from::timestamptz)
+              AND (:created_until::timestamptz IS NULL OR t.created_at < :created_until::timestamptz)
+              AND (:completed_from::timestamptz IS NULL OR t.completed_at >= :completed_from::timestamptz)
+              AND (:completed_until::timestamptz IS NULL OR t.completed_at < :completed_until::timestamptz)
+              AND (:error::text IS NULL OR coalesce(t.error->>'type', t.error->>'message', 'unknown') = :error::text)
+            ORDER BY t.id
+            LIMIT :limit::integer
+            """);
+        searchFinishedArchive = sql("""
+            SELECT tp.name AS topic, t.id, t.identifier, t.outcome::text AS state, true AS finished,
+                   t.attempts AS attempt, NULL::timestamptz AS run_at, 0 AS priority, NULL::integer AS node_id,
+                   0 AS failures, NULL::timestamptz AS first_failed_at,
+                   t.reference, t.parent_id, t.root_id, t.payload, t.payload_type, t.output,
+                   t.error::text AS error, t.previous_outcome::text AS previous_outcome, t.created_at, t.completed_at,
+                   t.headers::text AS headers
+            FROM pgtasks.task_archive t
+            JOIN pgtasks.topic tp ON tp.id = t.topic_id
+            WHERE t.topic_id = :topic::integer
+              AND t.id > :after::bigint
+              AND (:all::boolean OR t.id = ANY (:ids::bigint[]))
+              AND (:identifier::text IS NULL OR t.identifier = :identifier::text)
+              AND (:reference::text IS NULL OR t.reference = :reference::text)
+              AND (:any_outcome::boolean OR t.outcome::text = ANY (:outcomes::text[]))
+              AND (:header::text IS NULL OR t.headers @> jsonb_build_object(:header::text, :header_value::text))
+              AND (:created_from::timestamptz IS NULL OR t.created_at >= :created_from::timestamptz)
+              AND (:created_until::timestamptz IS NULL OR t.created_at < :created_until::timestamptz)
+              AND (:completed_from::timestamptz IS NULL OR t.completed_at >= :completed_from::timestamptz)
+              AND (:completed_until::timestamptz IS NULL OR t.completed_at < :completed_until::timestamptz)
+              AND (:error::text IS NULL OR coalesce(t.error->>'type', t.error->>'message', 'unknown') = :error::text)
+            ORDER BY t.id
             LIMIT :limit::integer
             """);
         makeReady = sql("""
@@ -2021,6 +2070,20 @@ public final class PostgresTaskStore implements TaskStore {
     }
 
     @Override
+    public List<TaskView> finished(StoreTransaction transaction, int topicId, FinishedQuery query, int limit) throws SQLException {
+        if (limit < 1) {
+            return List.of();
+        }
+        Map<Long, TaskView> byId = new TreeMap<>();
+        NamedSql.Parameters params = query(query, topicId, limit);
+        readViews(transaction.connection(), searchFinished, params, byId);
+        if (history.isPartitioned() && history.evacuateToArchive()) {
+            readViews(transaction.connection(), searchFinishedArchive, params, byId);
+        }
+        return byId.values().stream().limit(limit).toList();
+    }
+
+    @Override
     public List<Long> releaseSuspended(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException {
         return ids(makeReady, transaction, query(query.inStates(QueueState.SUSPENDED), topicId, limit));
     }
@@ -2085,6 +2148,26 @@ public final class PostgresTaskStore implements TaskStore {
             .set("error", query.error())
             .set("failed_from", query.failedFrom() == null ? null : OffsetDateTime.ofInstant(query.failedFrom(), ZoneOffset.UTC))
             .set("failed_until", query.failedUntil() == null ? null : OffsetDateTime.ofInstant(query.failedUntil(), ZoneOffset.UTC))
+            .set("limit", query.taskIds() == null ? limit : Math.min(limit, query.taskIds().size()));
+    }
+
+    private static NamedSql.Parameters query(FinishedQuery query, int topicId, int limit) {
+        return NamedSql.parameters()
+            .set("topic", topicId)
+            .set("after", query.afterId())
+            .set("all", query.taskIds() == null)
+            .array("ids", "bigint", query.taskIds() == null ? new Object[0] : query.taskIds().toArray())
+            .set("identifier", query.identifier())
+            .set("reference", query.reference())
+            .set("any_outcome", query.outcomes().isEmpty())
+            .array("outcomes", "text", query.outcomes().stream().map(Outcome::label).toArray())
+            .set("header", query.headerName())
+            .set("header_value", query.headerValue())
+            .set("created_from", query.createdFrom() == null ? null : OffsetDateTime.ofInstant(query.createdFrom(), ZoneOffset.UTC))
+            .set("created_until", query.createdUntil() == null ? null : OffsetDateTime.ofInstant(query.createdUntil(), ZoneOffset.UTC))
+            .set("completed_from", query.completedFrom() == null ? null : OffsetDateTime.ofInstant(query.completedFrom(), ZoneOffset.UTC))
+            .set("completed_until", query.completedUntil() == null ? null : OffsetDateTime.ofInstant(query.completedUntil(), ZoneOffset.UTC))
+            .set("error", query.error())
             .set("limit", query.taskIds() == null ? limit : Math.min(limit, query.taskIds().size()));
     }
 

@@ -8,6 +8,9 @@ import java.util.Map;
 
 import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.Ordering;
+import io.github.khopland.pgtasks.Outcome;
+import io.github.khopland.pgtasks.Pushed;
+import io.github.khopland.pgtasks.admin.FinishedQuery;
 import io.github.khopland.pgtasks.admin.QueueState;
 import io.github.khopland.pgtasks.admin.TaskQuery;
 import io.github.khopland.pgtasks.admin.TaskView;
@@ -56,6 +59,10 @@ public abstract class OperatorTck extends StoreTck {
 
     private List<Long> search(StoreFixture fixture, TaskQuery query, int limit) throws SQLException {
         return fixture.inTransaction(transaction -> fixture.store().tasks(transaction, topic, query, limit)).stream().map(TaskView::id).toList();
+    }
+
+    private List<Long> finished(StoreFixture fixture, int topic, FinishedQuery query, int limit) throws SQLException {
+        return fixture.inTransaction(transaction -> fixture.store().finished(transaction, topic, query, limit)).stream().map(TaskView::id).toList();
     }
 
     @Test
@@ -281,6 +288,74 @@ public abstract class OperatorTck extends StoreTck {
         assertThat(cancel(fixture, TaskQuery.ids(List.of(held)), 10)).containsExactly(held);
 
         assertThat(fixture.claim(topic, node, Ordering.SINGULAR_BY_IDENTIFIER, 10)).extracting(ClaimedTask::id).containsExactly(next);
+    }
+
+    @Test
+    void finished_tasks_in_every_outcome_are_listed_and_narrowed_one_page_at_a_time() throws SQLException {
+        StoreFixture fixture = setUp();
+        int finishedTopic = fixture.topic("finished-topic");
+        int other = fixture.topic("other");
+
+        long succeeded = StoreFixture.id(fixture.push(finishedTopic, Insertion.APPEND, NewTask.builder("succeeded")
+            .reference("case-42").headers(Map.of("tenant", "north")).build()).getFirst());
+        fixture.complete(finishedTopic, node, byId(fixture.claim(finishedTopic, node), succeeded), StoreFixture.succeeded());
+
+        long filtered = fixture.push(finishedTopic, "filtered");
+        fixture.complete(finishedTopic, node, byId(fixture.claim(finishedTopic, node), filtered), StoreFixture.filtered("not needed"));
+
+        long cancelled = fixture.push(finishedTopic, "cancelled");
+        List<Long> cancelledIds = fixture.inTransaction(transaction ->
+            fixture.store().cancel(transaction, finishedTopic, TaskQuery.ids(List.of(cancelled)), 10));
+        assertThat(cancelledIds).containsExactly(cancelled);
+
+        long failed = fixture.push(finishedTopic, "failed");
+        fixture.complete(finishedTopic, node, byId(fixture.claim(finishedTopic, node), failed), StoreFixture.deadLetter());
+        List<Long> discarded = fixture.inTransaction(transaction ->
+            fixture.store().discard(transaction, finishedTopic, TaskQuery.ids(List.of(failed)), 10));
+        assertThat(discarded).containsExactly(failed);
+
+        List<Pushed> superseded = fixture.push(finishedTopic, Insertion.SUPERSEDE, StoreFixture.task("same"), StoreFixture.task("same"));
+        long redundant = StoreFixture.id(superseded.get(0));
+        long survivor = StoreFixture.id(superseded.get(1));
+
+        long elsewhere = fixture.push(other, "elsewhere");
+        fixture.complete(other, node, byId(fixture.claim(other, node), elsewhere), StoreFixture.succeeded());
+
+        List<Long> all = List.of(succeeded, filtered, cancelled, failed, redundant);
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ALL, 100)).as("other topics are left out")
+            .containsExactlyElementsOf(all).doesNotContain(elsewhere, survivor);
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ALL, 2)).containsExactly(succeeded, filtered);
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ALL.after(filtered), 2)).containsExactly(cancelled, failed);
+
+        TaskView view = fixture.inTransaction(transaction ->
+            fixture.store().finished(transaction, finishedTopic, FinishedQuery.ids(List.of(succeeded)), 10)).getFirst();
+        assertThat(view.topic()).isEqualTo("finished-topic");
+        assertThat(view.state()).isEqualTo("succeeded");
+        assertThat(view.finished()).isTrue();
+        assertThat(view.completedAt()).isNotNull();
+        assertThat(view.reference()).isEqualTo("case-42");
+        assertThat(view.headers()).containsEntry("tenant", "north");
+
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ALL.inOutcomes(Outcome.SUCCEEDED), 10)).containsExactly(succeeded);
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ALL.inOutcomes(Outcome.FILTERED, Outcome.CANCELLED), 10))
+            .containsExactly(filtered, cancelled);
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ALL.inOutcomes(Outcome.REDUNDANT), 10)).containsExactly(redundant);
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ALL.withIdentifier("succeeded"), 10)).containsExactly(succeeded);
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ALL.withReference("case-42"), 10)).containsExactly(succeeded);
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ALL.withHeader("tenant", "north"), 10)).containsExactly(succeeded);
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ALL.withHeader("tenant", "south"), 10)).isEmpty();
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ids(List.of(filtered, 999_999L)), 10)).containsExactly(filtered);
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ALL.withError("gave up"), 10)).containsExactly(failed);
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ALL.withIdentifier("succeeded").inOutcomes(Outcome.FAILED), 10))
+            .as("every condition holds").isEmpty();
+
+        Instant now = fixture.store().clock().instant();
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ALL.createdBetween(now.minus(Duration.ofHours(1)), now.plus(Duration.ofHours(1))), 10))
+            .containsExactlyElementsOf(all);
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ALL.createdBetween(now.plus(Duration.ofHours(1)), null), 10)).isEmpty();
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ALL.completedBetween(now.minus(Duration.ofHours(1)), now.plus(Duration.ofHours(1))), 10))
+            .containsExactlyElementsOf(all);
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ALL.completedBetween(null, now.minus(Duration.ofHours(1))), 10)).isEmpty();
     }
 
     @Test

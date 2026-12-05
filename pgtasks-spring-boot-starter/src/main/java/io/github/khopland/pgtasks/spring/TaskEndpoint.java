@@ -18,6 +18,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 import io.github.khopland.pgtasks.Outcome;
+import io.github.khopland.pgtasks.admin.FinishedQuery;
 import io.github.khopland.pgtasks.admin.NodeView;
 import io.github.khopland.pgtasks.admin.QueueCounts;
 import io.github.khopland.pgtasks.admin.QueueState;
@@ -51,6 +52,9 @@ import org.springframework.boot.actuate.endpoint.web.annotation.WebEndpoint;
  * GET    /actuator/tasks/topics/{topic}/dead-letters?after=&amp;limit=
  * GET    /actuator/tasks/topics/{topic}/tasks?after=&amp;limit=&amp;identifier=&amp;reference=&amp;state=ready,retrying&amp;header=tenant=north
  *                                                        &amp;createdFrom=&amp;createdUntil=   unfinished tasks, lowest id first
+ * GET    /actuator/tasks/topics/{topic}/finished?after=&amp;limit=&amp;identifier=&amp;reference=&amp;outcome=succeeded,filtered
+ *                                                        &amp;header=tenant=north&amp;createdFrom=&amp;createdUntil=
+ *                                                        &amp;completedFrom=&amp;completedUntil=   finished tasks, lowest id first
  * POST   /actuator/tasks/topics/{topic}/revive | discard   {"ids": "1,2"}; or {"error": "java.net.ConnectException",
  *                                                        "failedFrom": "...", "failedUntil": "..."}; or {"all": "true"}
  * POST   /actuator/tasks/topics/{topic}/release            suspended tasks: {"ids": "1,2"}; or {"identifier": "order-7"}; or {"all": "true"}
@@ -219,8 +223,8 @@ public class TaskEndpoint {
     }
 
     /**
-     * A topic's dead letters, its unfinished tasks, or a task's workflow flow, matching the given
-     * query parameters.
+     * A topic's dead letters, its unfinished or finished tasks, or a task's workflow flow, matching
+     * the given query parameters.
      */
     public WebEndpointResponse<Object> readPart(String kind, String name, String part,
                                                 @Nullable Long after, @Nullable Integer limit, @Nullable String identifier,
@@ -228,13 +232,28 @@ public class TaskEndpoint {
                                                 @Nullable String createdFrom, @Nullable String createdUntil,
                                                 @Nullable SecurityContext security) throws Exception {
         return readPart(kind, name, part, after, limit, identifier, reference, state, header, createdFrom, createdUntil,
-            null, null, null, security);
+            null, null, null, null, null, null, security);
     }
 
     /**
-     * A topic's dead letters, its unfinished tasks, or a task's workflow flow
+     * A topic's dead letters, its unfinished or finished tasks, or a task's workflow flow, with the
+     * dead letters' last error.
+     */
+    public WebEndpointResponse<Object> readPart(String kind, String name, String part,
+                                                @Nullable Long after, @Nullable Integer limit, @Nullable String identifier,
+                                                @Nullable String reference, @Nullable String state, @Nullable String header,
+                                                @Nullable String createdFrom, @Nullable String createdUntil,
+                                                @Nullable String error, @Nullable String failedFrom, @Nullable String failedUntil,
+                                                @Nullable SecurityContext security) throws Exception {
+        return readPart(kind, name, part, after, limit, identifier, reference, state, header, createdFrom, createdUntil,
+            error, failedFrom, failedUntil, null, null, null, security);
+    }
+
+    /**
+     * A topic's dead letters, its unfinished or finished tasks, or a task's workflow flow
      * ({@code GET /actuator/tasks/tasks/{id}/flow}), matching the query parameters
-     * ({@code state} a comma-separated list, {@code header} one {@code name=value}).
+     * ({@code state} and {@code outcome} comma-separated lists, {@code header} one
+     * {@code name=value}).
      */
     @ReadOperation
     public WebEndpointResponse<Object> readPart(@Selector String kind, @Selector String name, @Selector String part,
@@ -242,6 +261,7 @@ public class TaskEndpoint {
                                                 @Nullable String reference, @Nullable String state, @Nullable String header,
                                                 @Nullable String createdFrom, @Nullable String createdUntil,
                                                 @Nullable String error, @Nullable String failedFrom, @Nullable String failedUntil,
+                                                @Nullable String outcome, @Nullable String completedFrom, @Nullable String completedUntil,
                                                 @Nullable SecurityContext security) throws Exception {
         SecurityContext effective = effectiveSecurity(security);
         if (kind.equals("tasks") && part.equals("flow")) {
@@ -278,7 +298,7 @@ public class TaskEndpoint {
             body.put("truncated", truncated);
             return new WebEndpointResponse<>(body);
         }
-        if (!kind.equals("topics") || !Set.of("dead-letters", "tasks").contains(part)) {
+        if (!kind.equals("topics") || !Set.of("dead-letters", "tasks", "finished").contains(part)) {
             return notFound();
         }
         if (!authorizeRead(TaskOperationRequest.readTopic(name), effective, part, Map.of())) {
@@ -288,6 +308,21 @@ public class TaskEndpoint {
             return notFound();
         }
         boolean shown = authorizer.isAllowed(TaskOperationRequest.readValues(name), effective);
+        if (part.equals("finished")) {
+            FinishedQuery query;
+            try {
+                query = finishedFilter(identifier, reference, outcome, header, createdFrom, createdUntil,
+                    completedFrom, completedUntil, error).after(after == null ? 0 : after);
+            } catch (IllegalArgumentException | DateTimeParseException e) {
+                return badRequest(e.getMessage());
+            }
+            int size = limit == null ? TASK_PAGE : Math.clamp(limit, 1, 1_000);
+            List<TaskView> page = engine.admin().finished(name, query, size);
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("tasks", page.stream().map(view -> task(view, shown)).toList());
+            body.put("next", page.size() == size ? page.getLast().id() : null);
+            return new WebEndpointResponse<>(body);
+        }
         if (part.equals("tasks")) {
             TaskQuery query;
             try {
@@ -811,6 +846,39 @@ public class TaskEndpoint {
             narrowed = narrowed.withHeader(pair.substring(0, equals).strip(), pair.substring(equals + 1));
         }
         return narrowed;
+    }
+
+    /** The finished-task query narrowed by the request's parameters; blank ones are left out. */
+    private static FinishedQuery finishedFilter(@Nullable String identifier, @Nullable String reference, @Nullable String outcome,
+                                                @Nullable String header, @Nullable String createdFrom, @Nullable String createdUntil,
+                                                @Nullable String completedFrom, @Nullable String completedUntil, @Nullable String error) {
+        String from = blankToNull(createdFrom), until = blankToNull(createdUntil);
+        String cFrom = blankToNull(completedFrom), cUntil = blankToNull(completedUntil);
+        String outcomes = blankToNull(outcome), pair = blankToNull(header);
+        FinishedQuery narrowed = FinishedQuery.ALL.withIdentifier(blankToNull(identifier)).withReference(blankToNull(reference))
+            .withError(blankToNull(error))
+            .createdBetween(from == null ? null : Instant.parse(from.strip()), until == null ? null : Instant.parse(until.strip()))
+            .completedBetween(cFrom == null ? null : Instant.parse(cFrom.strip()), cUntil == null ? null : Instant.parse(cUntil.strip()));
+        if (outcomes != null) {
+            narrowed = narrowed.inOutcomes(Arrays.stream(outcomes.split(",")).map(String::strip).filter(each -> !each.isEmpty())
+                .map(TaskEndpoint::outcome).toList());
+        }
+        if (pair != null) {
+            int equals = pair.indexOf('=');
+            if (equals < 1) {
+                throw new IllegalArgumentException("header is name=value, such as \"tenant=north\"");
+            }
+            narrowed = narrowed.withHeader(pair.substring(0, equals).strip(), pair.substring(equals + 1));
+        }
+        return narrowed;
+    }
+
+    private static Outcome outcome(String value) {
+        try {
+            return Outcome.valueOf(value.toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Unknown outcome '" + value + "'");
+        }
     }
 
     private static @Nullable String blankToNull(@Nullable String text) {

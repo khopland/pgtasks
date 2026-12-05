@@ -179,6 +179,7 @@ GET    /actuator/tasks                                   topics by module, this 
 GET    /actuator/tasks/topics/{topic}                    status, counts, settings and where each came from
 GET    /actuator/tasks/topics/{topic}/dead-letters?after=&limit=
 GET    /actuator/tasks/topics/{topic}/tasks?after=&limit=&identifier=&reference=&state=scheduled,retrying&header=tenant=north&createdFrom=&createdUntil=
+GET    /actuator/tasks/topics/{topic}/finished?after=&limit=&identifier=&reference=&outcome=succeeded,filtered&header=tenant=north&createdFrom=&createdUntil=&completedFrom=&completedUntil=
 POST   /actuator/tasks/topics/{topic}/revive | discard   {"ids": "1,2"}, or {"error": "...", "failedFrom": "...", "failedUntil": "..."}, or {"all": "true"}
 POST   /actuator/tasks/topics/{topic}/release            suspended tasks: {"ids": "1,2"}, or {"identifier": "order-7"}, or {"all": "true"}
 POST   /actuator/tasks/topics/{topic}/run-now            delayed and retrying tasks: {"ids": "1,2"}, or {"identifier": "order-7"}, or {"all": "true"}
@@ -285,6 +286,11 @@ Then open `http://<host>/pgtasks/`. It shows:
   one without an identifier or reference reads the topic's backlog. A task in the results that
   isn't running has a Cancel button, a suspended one a Release button too, a delayed or retrying
   one a Run now button, and a topic with suspended tasks has "Release all suspended…".
+- **Finished tasks** (on the topic page): search by identifier, reference, outcome, a header, and
+  when tasks were pushed or completed. List all finished tasks, or narrow by any of those; results
+  are paged lowest id first. A finished task opens its usual task view. A search runs when you ask
+  and on a page change, not on every refresh, since one without an identifier or reference reads
+  the topic's whole finished history.
 - **Task**: look one up by id in the header, with its error. Run it now if it is delayed or
   retrying, and cancel it if it hasn't finished and isn't running.
 
@@ -584,6 +590,30 @@ admin.tasks("assessment", stuck, 50);            // a page, lowest id first; nex
   `queue (topic_id, task_id)` would avoid that, at a cost to every push and claim, so there is none.)
 - The search shows payloads, outputs, errors and header values under the same `show-values` rules
   as dead letters. Filtering by a header's value still works when values are hidden.
+
+## Finished tasks
+
+The complement: a topic's history, every outcome it keeps, finished or redundant. It is not
+unfinished work, so it's a separate query and endpoint.
+
+```java
+FinishedQuery recent = FinishedQuery.ALL.inOutcomes(Outcome.SUCCEEDED, Outcome.FAILED)
+    .completedBetween(Instant.now().minus(Duration.ofDays(1)), null);
+admin.finished("assessment", recent, 50);       // a page, lowest id first; next page: recent.after(lastId)
+
+admin.finished("assessment", FinishedQuery.ids(List.of(taskId)), 1);   // one task, if it finished
+```
+
+- Outcomes are `succeeded`, `filtered`, `failed`, `redundant` and `cancelled`; leave the set empty
+  for any. Every condition that is set must hold, and `completedBetween` is from inclusive, until
+  exclusive.
+- History is append-only in `pgtasks.task` (and `pgtasks.task_archive` when partitioned history
+  evacuates it), so a search reads it when you ask: don't poll it. A task's own entry says whether
+  it is still kept by the topic's retention.
+- An `insertion` that supersedes a task finishes it as `redundant`; a dead letter that is discarded
+  finishes as `failed`. Both are here.
+- Like the unfinished search, the endpoint hides payloads, outputs, errors and header values under
+  `show-values`, but filtering by a header's value still works.
 
 ## Retention, ephemeral topics, and partitioned history
 

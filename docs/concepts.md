@@ -259,6 +259,14 @@ retrying task can be run now, with the attempts it took ([operations](operations
 A task that should never run can be cancelled: it finishes as `cancelled`, unless a node is running it
 ([operations](operations.md#cancelling-tasks)).
 
+## Searching finished tasks
+
+A topic's finished history — `succeeded`, `filtered`, `failed`, `redundant` and `cancelled` — is
+searched separately from the queue, by identifier, reference, outcome, one header's value and when
+tasks were pushed or completed, a page at a time, lowest id first (`engine.admin().finished(...)`,
+the endpoint and the dashboard; see [operations](operations.md#finished-tasks)). Retention decides
+how long each outcome stays searchable.
+
 ## Where settings come from
 
 Each layer overrides the one before it:

@@ -3,12 +3,15 @@ package io.github.khopland.pgtasks.postgres;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 
 import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.Retention;
 import io.github.khopland.pgtasks.SchemaMode;
+import io.github.khopland.pgtasks.admin.FinishedQuery;
 import io.github.khopland.pgtasks.admin.TaskQuery;
+import io.github.khopland.pgtasks.admin.TaskView;
 import io.github.khopland.pgtasks.spi.TaskStore;
 import io.github.khopland.pgtasks.test.PostgresDatabase;
 import io.github.khopland.pgtasks.test.PostgresExtension;
@@ -132,6 +135,15 @@ class PartitionedHistoryTest {
         // Unfinished dead letter stayed in queue and did NOT prevent dropping the old history partition.
         assertThat(fixture.view(stuckDeadLetter)).isPresent();
         assertThat(fixture.view(stuckDeadLetter).orElseThrow().state()).isEqualTo("dead_letter");
+
+        // The finished search reads the regular table and the archive together, by topic.
+        List<TaskView> regularHistory = fixture.inTransaction(tx -> fixture.store().finished(tx, regular, FinishedQuery.ALL, 10));
+        assertThat(regularHistory).extracting(TaskView::id).containsExactly(regFail);
+        List<TaskView> regularSucceeded = fixture.inTransaction(tx ->
+            fixture.store().finished(tx, regular, FinishedQuery.ALL.inOutcomes(Outcome.SUCCEEDED), 10));
+        assertThat(regularSucceeded).as("the expired success is gone from both").isEmpty();
+        List<TaskView> auditHistory = fixture.inTransaction(tx -> fixture.store().finished(tx, audit, FinishedQuery.ALL, 10));
+        assertThat(auditHistory).extracting(TaskView::id).containsExactly(auditOk);
 
         // Deleting a topic whose history lives in task_archive purges archived rows cleanly too.
         int purged = fixture.inTransaction(tx -> fixture.store().purgeAll(tx, audit, 100));

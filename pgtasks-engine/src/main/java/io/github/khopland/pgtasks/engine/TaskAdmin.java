@@ -18,6 +18,7 @@ import java.util.function.IntFunction;
 
 import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.TaskStorageException;
+import io.github.khopland.pgtasks.admin.FinishedQuery;
 import io.github.khopland.pgtasks.admin.NodeView;
 import io.github.khopland.pgtasks.admin.QueueState;
 import io.github.khopland.pgtasks.admin.TaskQuery;
@@ -226,6 +227,20 @@ public final class TaskAdmin {
         return Unchecked.call("Searching the tasks of " + topic, () -> {
             int id = topicId(topic);
             return EngineCore.transact(store, transaction -> store.tasks(transaction, id, query, limit));
+        });
+    }
+
+    /**
+     * A page of a topic's finished tasks that match, lowest id first: by identifier, reference,
+     * outcome, a header, when they were pushed and when they completed. Page with
+     * {@link FinishedQuery#after}. Without an identifier, a reference or ids, a search reads the
+     * topic's whole finished history, so it runs when asked for, not on every refresh.
+     */
+    public List<TaskView> finished(String topic, FinishedQuery query, int limit) {
+        checkLimit(limit);
+        return Unchecked.call("Searching the finished tasks of " + topic, () -> {
+            int id = topicId(topic);
+            return EngineCore.transact(store, transaction -> store.finished(transaction, id, query, limit));
         });
     }
 

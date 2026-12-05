@@ -22,6 +22,7 @@ import java.util.TreeMap;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import io.github.khopland.pgtasks.Outcome;
+import io.github.khopland.pgtasks.admin.FinishedQuery;
 import io.github.khopland.pgtasks.admin.NodeView;
 import io.github.khopland.pgtasks.admin.QueueCounts;
 import io.github.khopland.pgtasks.admin.QueueState;
@@ -291,7 +292,7 @@ public final class TaskHttpHandler implements HttpHandler {
             body.put("truncated", truncated);
             return Response.ok(body);
         }
-        if (!kind.equals("topics") || !Set.of("dead-letters", "tasks").contains(part)) {
+        if (!kind.equals("topics") || !Set.of("dead-letters", "tasks", "finished").contains(part)) {
             return Response.status(404);
         }
         if (engine.admin().topic(name).isEmpty()) {
@@ -300,6 +301,22 @@ public final class TaskHttpHandler implements HttpHandler {
         Long after = longValue(query.get("after"), "after");
         Integer rawLimit = intValue(query.get("limit"), "limit");
         int size = rawLimit == null ? DEFAULT_PAGE : Math.clamp(rawLimit, 1, 1_000);
+        if (part.equals("finished")) {
+            FinishedQuery filter;
+            try {
+                filter = finishedFilter(query.get("identifier"), query.get("reference"), query.get("outcome"),
+                    query.get("header"), query.get("createdFrom"), query.get("createdUntil"),
+                    query.get("completedFrom"), query.get("completedUntil"), query.get("error"))
+                    .after(after == null ? 0 : after);
+            } catch (IllegalArgumentException | DateTimeParseException e) {
+                throw new BadRequest(e.getMessage());
+            }
+            Map<String, Object> body = new LinkedHashMap<>();
+            List<TaskView> page = engine.admin().finished(name, filter, size);
+            body.put("tasks", page.stream().map(this::task).toList());
+            body.put("next", page.size() == size ? page.getLast().id() : null);
+            return Response.ok(body);
+        }
         TaskQuery filter;
         try {
             filter = filter(TaskQuery.ALL, query.get("identifier"), query.get("reference"),
@@ -703,6 +720,38 @@ public final class TaskHttpHandler implements HttpHandler {
             narrowed = narrowed.withHeader(pair.substring(0, eq).strip(), pair.substring(eq + 1));
         }
         return narrowed;
+    }
+
+    private static FinishedQuery finishedFilter(@Nullable String identifier, @Nullable String reference, @Nullable String outcome,
+                                                @Nullable String header, @Nullable String createdFrom, @Nullable String createdUntil,
+                                                @Nullable String completedFrom, @Nullable String completedUntil, @Nullable String error) {
+        String from = blankToNull(createdFrom), until = blankToNull(createdUntil);
+        String cFrom = blankToNull(completedFrom), cUntil = blankToNull(completedUntil);
+        String outcomes = blankToNull(outcome), pair = blankToNull(header);
+        FinishedQuery narrowed = FinishedQuery.ALL.withIdentifier(blankToNull(identifier)).withReference(blankToNull(reference))
+            .withError(blankToNull(error))
+            .createdBetween(from == null ? null : Instant.parse(from.strip()), until == null ? null : Instant.parse(until.strip()))
+            .completedBetween(cFrom == null ? null : Instant.parse(cFrom.strip()), cUntil == null ? null : Instant.parse(cUntil.strip()));
+        if (outcomes != null) {
+            narrowed = narrowed.inOutcomes(Arrays.stream(outcomes.split(",")).map(String::strip).filter(s -> !s.isEmpty())
+                .map(TaskHttpHandler::outcome).toList());
+        }
+        if (pair != null) {
+            int eq = pair.indexOf('=');
+            if (eq < 1) {
+                throw new IllegalArgumentException("header is name=value");
+            }
+            narrowed = narrowed.withHeader(pair.substring(0, eq).strip(), pair.substring(eq + 1));
+        }
+        return narrowed;
+    }
+
+    private static Outcome outcome(String value) {
+        try {
+            return Outcome.valueOf(value.toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Unknown outcome '" + value + "'");
+        }
     }
 
     @SuppressWarnings("unchecked")

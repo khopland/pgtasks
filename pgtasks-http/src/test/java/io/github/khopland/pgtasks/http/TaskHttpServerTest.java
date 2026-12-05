@@ -94,6 +94,16 @@ class TaskHttpServerTest {
             assertThat(send("POST", base + "/api/topics/work/resume", "{}").status()).isEqualTo(200);
             JsonNode cancelled = json.readTree(send("POST", base + "/api/topics/work/cancel", "{\"ids\": \"" + taskId + "\"}").body());
             assertThat(cancelled.path("cancelled").asInt()).isEqualTo(1);
+
+            // Finished tasks: the cancelled one is in history, and a search narrows it by outcome
+            JsonNode finished = json.readTree(send("GET", base + "/api/topics/work/finished?outcome=cancelled&identifier=id-1", null).body());
+            assertThat(finished.path("tasks").size()).isOne();
+            assertThat(finished.path("tasks").get(0).path("state").asString()).isEqualTo("cancelled");
+            assertThat(finished.path("tasks").get(0).path("finished").asBoolean()).isTrue();
+            assertThat(finished.path("tasks").get(0).path("payload").asString()).isEqualTo(TaskHttpHandler.HIDDEN);
+            assertThat(json.readTree(send("GET", base + "/api/topics/work/finished?outcome=succeeded", null).body())
+                .path("tasks").size()).isZero();
+            assertThat(send("GET", base + "/api/topics/work/finished?outcome=nonsense", null).status()).isEqualTo(400);
         }
     }
 
