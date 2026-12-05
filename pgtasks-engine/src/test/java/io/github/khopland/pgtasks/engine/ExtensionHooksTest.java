@@ -768,6 +768,37 @@ class ExtensionHooksTest {
     }
 
     @Test
+    @DisplayName("Extension data entries with TTL expire cleanly and are swept by housekeeping")
+    void extension_data_ttl_expires_and_is_swept_by_housekeeping() throws Exception {
+        ManualClock clock = ManualClock.startingNow();
+        InMemoryTaskStore store = new InMemoryTaskStore(clock);
+        Kept kept = new Kept("ephemeral");
+        try (TaskEngine engine = builder(store).extension(kept).build().start()) {
+            TaskTester tester = TaskTester.of(engine);
+            ExtensionData data = kept.context.data();
+
+            ExtensionEntry temp = kept.context.transact("Write TTL", tx -> data.put(tx, "k1", "v1", Duration.ofMinutes(5)));
+            ExtensionEntry updated = kept.context.transact("Update TTL", tx -> data.update(tx, "k1", Duration.ofMinutes(10),
+                cur -> cur + "+")).orElseThrow();
+            assertThat(temp.expiresAt()).isNotNull();
+            assertThat(updated.value()).isEqualTo("v1+");
+            assertThat(updated.expiresAt()).isAfter(temp.expiresAt());
+
+            kept.context.transact("Permanent", tx -> data.put(tx, "keep", "forever"));
+            Optional<ExtensionEntry> locked = kept.context.transact("Lock", tx -> data.getForUpdate(tx, "k1"));
+            assertThat(locked).contains(updated);
+
+            tester.advance(Duration.ofMinutes(11));
+            Optional<ExtensionEntry> expired = kept.context.transact("Expired read", tx -> data.get(tx, "k1"));
+            assertThat(expired).isEmpty();
+            Optional<ExtensionEntry> keptAlive = kept.context.transact("Keep alive", tx -> data.get(tx, "keep"));
+            assertThat(keptAlive.map(ExtensionEntry::value)).contains("forever");
+            int remainingExpired = kept.context.transact("Purged check", tx -> store.purgeExpiredExtensionData(tx, 100));
+            assertThat(remainingExpired).isZero();
+        }
+    }
+
+    @Test
     @DisplayName("A write to an extension's data reaches its reloads on every node, once it commits")
     void a_data_change_reaches_every_nodes_reloads() throws Exception {
         InMemoryTaskStore store = new InMemoryTaskStore();

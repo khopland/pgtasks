@@ -171,6 +171,11 @@ public final class ClusterRateLimit implements Extension {
     interface Counters {
         /** Applies {@code action} to the topic's counter in {@code mode} at the shared time {@code now} (epoch milliseconds), and keeps what it changed. */
         <R> R update(String topic, Mode mode, Update<R> action);
+
+        /** Same as {@link #update(String, Mode, Update)}, attaching an optional expiry TTL when writing the counter. */
+        default <R> R update(String topic, Mode mode, @Nullable Duration ttl, Update<R> action) {
+            return update(topic, mode, action);
+        }
     }
 
     /** A change to one topic's counter. */
@@ -350,7 +355,7 @@ public final class ClusterRateLimit implements Extension {
             if (effective.perWindow() <= 0) {
                 if (stale != null) {
                     try {
-                        counter.update(topic.name(), stale.mode(), (state, now) -> {
+                        counter.update(topic.name(), stale.mode(), counterTtl(stale.windowMillis()), (state, now) -> {
                             state.settle(stale, 0, now);
                             return true;
                         });
@@ -363,7 +368,7 @@ public final class ClusterRateLimit implements Extension {
             long windowMillis = effective.window().toMillis();
             WindowCounter.Admission admitted;
             try {
-                admitted = counter.update(topic.name(), effective.mode(), (state, now) -> {
+                admitted = counter.update(topic.name(), effective.mode(), counterTtl(windowMillis), (state, now) -> {
                     if (stale != null) {
                         state.settle(stale, 0, now);
                     }
@@ -388,11 +393,17 @@ public final class ClusterRateLimit implements Extension {
             int tasks = taskIds.size();
             if (admitted != null && tasks < admitted.reserved()) {
                 // Only a claim that got fewer than it reserved has anything to give back.
-                counter.update(topic.name(), admitted.mode(), (state, now) -> {
+                counter.update(topic.name(), admitted.mode(), counterTtl(admitted.windowMillis()), (state, now) -> {
                     state.settle(admitted, tasks, now);
                     return true;
                 });
             }
+        }
+
+        private static Duration counterTtl(long windowMillis) {
+            Duration window = Duration.ofMillis(Math.max(1L, windowMillis));
+            Duration twoWindows = window.compareTo(Duration.ofDays(180)) >= 0 ? Duration.ofDays(365) : window.multipliedBy(2);
+            return twoWindows.compareTo(Duration.ofMinutes(1)) < 0 ? Duration.ofMinutes(1) : twoWindows;
         }
 
         Optional<LimitOverride> override(String topic) {

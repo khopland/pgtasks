@@ -1,6 +1,7 @@
 package io.github.khopland.pgtasks.fanin;
 
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -74,9 +75,10 @@ public final class FanIn implements Extension {
 
     private final Map<String, Rule<?>> rulesByName;
     private final Map<String, List<Rule<?>>> rulesByChildTopic;
+    private final @Nullable Duration barrierTtl;
     private final List<Installed> installed = new CopyOnWriteArrayList<>();
 
-    private FanIn(List<Rule<?>> rules) {
+    private FanIn(List<Rule<?>> rules, @Nullable Duration barrierTtl) {
         Map<String, Rule<?>> byName = new LinkedHashMap<>();
         Map<String, List<Rule<?>>> byTopic = new LinkedHashMap<>();
         for (Rule<?> rule : rules) {
@@ -89,6 +91,7 @@ public final class FanIn implements Extension {
         Map<String, List<Rule<?>>> immutableByTopic = new LinkedHashMap<>();
         byTopic.forEach((k, v) -> immutableByTopic.put(k, List.copyOf(v)));
         this.rulesByChildTopic = Map.copyOf(immutableByTopic);
+        this.barrierTtl = barrierTtl;
     }
 
     /** Starts building a {@link FanIn} extension. */
@@ -215,8 +218,22 @@ public final class FanIn implements Extension {
     public static final class Builder {
 
         private final List<Rule<?>> rules = new ArrayList<>();
+        private @Nullable Duration barrierTtl;
 
         private Builder() {
+        }
+
+        /**
+         * Sets an optional TTL for open barriers in {@code extension_data}, refreshed as child
+         * tasks complete. Abandoned barriers expire automatically and are swept by housekeeping.
+         * Omit (or pass null) to keep open barriers until completed or explicitly discarded.
+         */
+        public Builder barrierTtl(@Nullable Duration barrierTtl) {
+            if (barrierTtl != null && !barrierTtl.isPositive()) {
+                throw new IllegalArgumentException("barrierTtl must be positive, not " + barrierTtl);
+            }
+            this.barrierTtl = barrierTtl;
+            return this;
         }
 
         /**
@@ -246,7 +263,7 @@ public final class FanIn implements Extension {
             if (rules.isEmpty()) {
                 throw new IllegalStateException("FanIn requires at least one join rule");
             }
-            return new FanIn(rules);
+            return new FanIn(rules, barrierTtl);
         }
     }
 
@@ -320,7 +337,12 @@ public final class FanIn implements Extension {
         void openBarrier(StoreTransaction tx, Rule<?> rule, String barrierKey, int expected) throws SQLException {
             String key = storageKey(rule.name(), barrierKey);
             Instant now = context.clock().instant();
-            data.putIf(tx, key, 0L, new StoredBarrier(expected, 0, now).encode());
+            String encoded = new StoredBarrier(expected, 0, now).encode();
+            if (barrierTtl != null) {
+                data.putIf(tx, key, 0L, encoded, barrierTtl);
+            } else {
+                data.putIf(tx, key, 0L, encoded);
+            }
         }
 
         void onCompletion(CompletionHook.Completing batch) throws SQLException {
@@ -329,7 +351,8 @@ public final class FanIn implements Extension {
                 return;
             }
             for (Rule<?> rule : rules) {
-                Map<String, Integer> counts = new LinkedHashMap<>();
+                // Sorted by barrier key so multi-barrier completion batches lock rows in a deterministic order.
+                Map<String, Integer> counts = new TreeMap<>();
                 for (BatchListener.Completed task : batch.tasks()) {
                     if (!task.succeeded()) {
                         continue;
@@ -348,7 +371,7 @@ public final class FanIn implements Extension {
         private void advance(StoreTransaction tx, Rule<?> rule, String barrierKey, int delta) throws SQLException {
             String key = storageKey(rule.name(), barrierKey);
             AtomicBoolean fireJoin = new AtomicBoolean(false);
-            data.update(tx, key, current -> {
+            java.util.function.UnaryOperator<@Nullable String> updater = current -> {
                 fireJoin.set(false);
                 if (current == null) {
                     return null;
@@ -360,7 +383,12 @@ public final class FanIn implements Extension {
                     return null; // delete the completed barrier atomically
                 }
                 return new StoredBarrier(barrier.expected(), nextCompleted, barrier.createdAt()).encode();
-            });
+            };
+            if (barrierTtl != null) {
+                data.update(tx, key, barrierTtl, updater);
+            } else {
+                data.update(tx, key, updater);
+            }
             if (fireJoin.get()) {
                 rule.pushJoin(context, tx, barrierKey);
                 LOGGER.debug("FanIn barrier {}/{} completed; pushed join task to {}", rule.name(), barrierKey, rule.joinTopic().name());

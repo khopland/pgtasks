@@ -175,4 +175,57 @@ class FanInTest {
             assertThat(fanIn.barriers()).isEmpty();
         }
     }
+
+    @EveryStore
+    void high_concurrency_children_complete_barrier_cleanly(TaskStore store) {
+        List<String> merged = new CopyOnWriteArrayList<>();
+        FanIn fanIn = FanIn.builder()
+            .join("parallel", PARTS, MERGE, FanIn.prefixBefore(":"), key -> "done:" + key)
+            .barrierTtl(java.time.Duration.ofHours(1))
+            .build();
+        try (TaskEngine engine = TaskEngine.builder()
+            .store(store)
+            .extension(fanIn)
+            .configure("parallel", tasks -> tasks
+                .eachTask(PARTS, task -> { }, topic -> topic.batchSize(1).concurrency(8))
+                .eachTask(MERGE, task -> merged.add(task.identifier() + "=" + task.payload())))
+            .build()
+            .start()) {
+
+            TaskTester tester = TaskTester.of(engine);
+            List<String> items = java.util.stream.IntStream.range(0, 24).mapToObj(i -> "item-" + i).toList();
+            engine.tasks().independently().push(PARTS, Insertion.APPEND,
+                FanIn.batch("batch-99", items, (item, i) -> Creation.of("batch-99:" + i, item)));
+
+            tester.awaitIdle();
+            assertThat(merged).containsExactly("batch-99=done:batch-99");
+            assertThat(fanIn.barriers()).isEmpty();
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void abandoned_barrier_expires_when_barrier_ttl_is_configured() {
+        io.github.khopland.pgtasks.spi.ManualClock clock = io.github.khopland.pgtasks.spi.ManualClock.startingNow();
+        io.github.khopland.pgtasks.memory.InMemoryTaskStore store = new io.github.khopland.pgtasks.memory.InMemoryTaskStore(clock);
+        FanIn fanIn = FanIn.builder()
+            .join("ttl-rule", PARTS, MERGE, FanIn.prefixBefore(":"), key -> key)
+            .barrierTtl(java.time.Duration.ofMinutes(10))
+            .build();
+        try (TaskEngine engine = TaskEngine.builder()
+            .store(store)
+            .extension(fanIn)
+            .configure("ttl", tasks -> tasks
+                .topic(PARTS, batch -> batch.decide(task -> Decision.suspended()))
+                .eachTask(MERGE, task -> { }))
+            .build()
+            .start()) {
+
+            TaskTester tester = TaskTester.of(engine);
+            fanIn.open("ttl-rule", "abandoned-1", 5);
+            assertThat(fanIn.barriers()).hasSize(1);
+
+            tester.advance(java.time.Duration.ofMinutes(11));
+            assertThat(fanIn.barriers()).isEmpty();
+        }
+    }
 }

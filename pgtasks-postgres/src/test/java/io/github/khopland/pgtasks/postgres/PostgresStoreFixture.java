@@ -129,6 +129,7 @@ class PostgresStoreFixture extends StoreFixture {
         execute("UPDATE pgtasks.queue SET run_at = run_at - " + interval + " WHERE run_at IS NOT NULL");
         execute("UPDATE pgtasks.node SET heartbeat_at = heartbeat_at - " + interval);
         execute("UPDATE pgtasks.lease SET acquired_at = acquired_at - " + interval + ", expires_at = expires_at - " + interval);
+        execute("UPDATE pgtasks.extension_data SET updated_at = updated_at - " + interval + ", expires_at = expires_at - " + interval);
         if (store.history().isPartitioned()) {
             try (var connection = database.connect()) {
                 PartitionedHistoryManager.ensurePartitions(connection, schema, store.history(), store.clock().instant().minus(duration));

@@ -278,36 +278,66 @@ public interface TaskStore {
     void resign(StoreTransaction transaction, String name, int nodeId) throws SQLException;
 
     /**
-     * The extension's entry of this key, if it has one. Extensions keep their state in these,
-     * through the engine's {@code ExtensionData}, so they need no table or store-specific code of
-     * their own. Entries are by extension name, shared by every node and application on the store.
+     * The extension's entry of this key, if it has one that has not expired. Extensions keep their
+     * state in these, through the engine's {@code ExtensionData}, so they need no table or
+     * store-specific code of their own. Entries are by extension name, shared by every node and
+     * application on the store.
      */
     Optional<ExtensionEntry> extensionEntry(StoreTransaction transaction, String extension, String key) throws SQLException;
 
     /**
-     * The extension's entries whose keys start with the prefix (taken literally, wildcards and
-     * all), in key order by code point, after the key {@code after} if given, at most {@code limit}.
+     * Locks and returns the extension's entry of this key for the duration of {@code transaction},
+     * so concurrent transactions updating the same hot key serialize cleanly instead of racing in
+     * compare-and-set loops. Returns empty if absent or already expired (still locking an expired
+     * row if present so concurrent recreations serialize).
+     */
+    Optional<ExtensionEntry> extensionEntryForUpdate(StoreTransaction transaction, String extension, String key) throws SQLException;
+
+    /**
+     * The extension's non-expired entries whose keys start with the prefix (taken literally,
+     * wildcards and all), in key order by code point, after the key {@code after} if given, at
+     * most {@code limit}.
      */
     List<ExtensionEntry> extensionEntries(StoreTransaction transaction, String extension, String prefix, @Nullable String after, int limit)
         throws SQLException;
 
     /**
-     * Writes the extension's entry of this key: whatever is there, with a {@code version} of null;
-     * otherwise only if the entry is at that version, 0 meaning it doesn't exist yet. A write raises
-     * the version by one, or starts it at 1.
-     *
-     * @return the entry as written, or empty if it wasn't at the version
+     * Writes a permanent (no expiry) entry for this key; equivalent to
+     * {@link #putExtensionEntry(StoreTransaction, String, String, String, Long, Duration)} with
+     * {@code ttl = null}.
      */
-    Optional<ExtensionEntry> putExtensionEntry(StoreTransaction transaction, String extension, String key, String value, @Nullable Long version)
-        throws SQLException;
+    default Optional<ExtensionEntry> putExtensionEntry(StoreTransaction transaction, String extension, String key, String value,
+                                                       @Nullable Long version) throws SQLException {
+        return putExtensionEntry(transaction, extension, key, value, version, null);
+    }
 
     /**
-     * Deletes the extension's entry of this key: whatever its version, with a {@code version} of
-     * null, otherwise only at that version.
+     * Writes the extension's entry of this key: whatever is there, with a {@code version} of null;
+     * otherwise only if the entry is at that version, 0 meaning it doesn't exist yet (or its
+     * previous value has already expired). A write raises the version by one, or starts it at 1.
+     *
+     * @param ttl how long the entry lives from the store's clock at write time, or null for no
+     *            expiry; when non-null, must be positive
+     * @return the entry as written, or empty if it wasn't at the version
+     */
+    Optional<ExtensionEntry> putExtensionEntry(StoreTransaction transaction, String extension, String key, String value,
+                                               @Nullable Long version, @Nullable Duration ttl) throws SQLException;
+
+    /**
+     * Deletes the extension's non-expired entry of this key: whatever its version, with a
+     * {@code version} of null, otherwise only at that version.
      *
      * @return whether it deleted one
      */
     boolean deleteExtensionEntry(StoreTransaction transaction, String extension, String key, @Nullable Long version) throws SQLException;
+
+    /**
+     * Deletes up to {@code limit} expired extension-data entries using non-blocking row locks,
+     * oldest expiry first. Called by housekeeping to reclaim storage for TTL entries.
+     *
+     * @return how many entries were deleted
+     */
+    int purgeExpiredExtensionData(StoreTransaction transaction, int limit) throws SQLException;
 
     /**
      * Runs one bounded retention and history maintenance pass on the housekeeping leader, managing

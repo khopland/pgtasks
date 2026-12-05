@@ -290,21 +290,24 @@ context.transact("Counting a push", transaction -> data.update(transaction, "ten
 
 Each call takes a transaction the extension holds, so its writes commit or roll back with
 everything else in it: an extension's own `transact`, or the transaction a push or completion
-hook is given. `get`, `put` and `delete` read and write one entry; `list(transaction, prefix)` reads
-those whose keys start with the prefix, in key order. Every entry has a version, 1 when it is first
-written and one more on each write: `putIf(transaction, key, version, value)` writes only if nobody
-wrote in between, and `update` reads, changes and writes until it does. Keys are up to 200
-characters, values up to 64 KiB of text in whatever encoding the extension likes, for a modest
-number of entries: thousands, not millions.
+hook is given. `get`, `getForUpdate`, `put` and `delete` read, lock, write and remove one entry;
+`list(transaction, prefix)` reads those whose keys start with the prefix, in key order. Every entry
+has a version, 1 when it is first written and one more on each write: `putIf(transaction, key, version, value)`
+writes only if nobody wrote in between, and `update` locks the row with `getForUpdate`, changes it,
+and writes it back in one round trip (avoiding compare-and-set retry storms on hot keys). `put`,
+`putIf` and `update` also accept an optional positive `Duration ttl`; expired entries become
+invisible immediately and are swept automatically by housekeeping. Keys are up to 200 characters,
+values up to 64 KiB of text in whatever encoding the extension likes, for a modest number of
+entries: thousands, not millions.
 
 `context.onDataChange(keys -> ...)` reloads on every node when an entry changes, told the keys
 written since its last run, or nothing in particular when anything may have changed, like a
 channel's reload. Writes announce themselves at commit only when the extension has such a
 reload, so one that doesn't need them pays nothing for the notification.
 
-On Postgres the entries are rows of `extension_data`; a store of your own implements four methods
-and passes `ExtensionDataTck`. An extension that keeps its state there needs no table, migration,
-capability or second module.
+On Postgres the entries are rows of `extension_data`; a store of your own implements the extension
+data methods on `TaskStore` and passes `ExtensionDataTck`. An extension that keeps its state there
+needs no table, migration, capability or second module.
 
 ## Store capabilities
 
@@ -648,8 +651,10 @@ for (LineItem item : items) {
 ```
 
 - **Transactional, zero-polling join:** `FanIn` tracks each barrier in `extension_data` via
-  `PushHook` and `CompletionHook`, deduplicating child task ids across retries, and pushes the join
-  task with `context.tasks(batch.transaction())` inside the final child's completion transaction.
+  `PushHook` and `CompletionHook` (serializing concurrent child completions with row locks and
+  supporting optional `.barrierTtl(Duration)` so abandoned barriers expire automatically), and
+  pushes the join task with `context.tasks(batch.transaction())` inside the final child's
+  completion transaction.
 - **Operator visibility:** Its `fan-in` operator view shows open barriers, their progress
   (`completed / expected`), and offers `trigger-now` and `discard` actions in the endpoint and
   dashboard.

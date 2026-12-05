@@ -211,15 +211,18 @@ CREATE TABLE ${pgtasks_schema}.lease (
 
 -- One row per extension and key. The key's "C" collation orders keys by code point and lets a
 -- prefix LIKE use the primary key's index. version starts at 1 and grows by one on each write,
--- for compare-and-set writes.
+-- for compare-and-set writes. expires_at is optional; housekeeping sweeps expired rows via the
+-- partial index below.
 CREATE TABLE ${pgtasks_schema}.extension_data (
     extension   text COLLATE "C" NOT NULL CHECK (length(extension) BETWEEN 1 AND 200),
     key         text COLLATE "C" NOT NULL CHECK (length(key) BETWEEN 1 AND 200),
     value       text NOT NULL,
     version     bigint NOT NULL CHECK (version > 0),
     updated_at  timestamptz NOT NULL,
+    expires_at  timestamptz,
     PRIMARY KEY (extension, key)
 );
+CREATE INDEX extension_data_expires_idx ON ${pgtasks_schema}.extension_data (expires_at) WHERE expires_at IS NOT NULL;
 
 INSERT INTO ${pgtasks_schema}.meta (singleton, version, compatible_from) VALUES (true, 1, 1)
 ON CONFLICT (singleton) DO UPDATE SET version = excluded.version, compatible_from = excluded.compatible_from, updated_at = now();
