@@ -127,6 +127,7 @@ class PostgresStoreFixture extends StoreFixture {
     public void advance(Duration duration) {
         String interval = "interval '" + duration.toMillis() + " milliseconds'";
         execute("UPDATE pgtasks.queue SET run_at = run_at - " + interval + " WHERE run_at IS NOT NULL");
+        execute("UPDATE pgtasks.queue SET expires_at = expires_at - " + interval + " WHERE expires_at IS NOT NULL");
         execute("UPDATE pgtasks.node SET heartbeat_at = heartbeat_at - " + interval);
         execute("UPDATE pgtasks.lease SET acquired_at = acquired_at - " + interval + ", expires_at = expires_at - " + interval);
         execute("UPDATE pgtasks.extension_data SET updated_at = updated_at - " + interval + ", expires_at = expires_at - " + interval);

@@ -7,6 +7,35 @@ applies itself.
 
 ## [Unreleased]
 
+> **Upgrading from 0.3.x:** schema version 2 (`V002__task_ttl.sql`) records `compatible_from = 2`,
+> so 0.3.x nodes refuse to start against it, and ones already running would claim tasks past their
+> deadline and fail to read `OutcomeRollup`'s rollups. Stop every 0.3.x node before the first node
+> of this release applies the migration; this upgrade can't be rolled.
+
+### Added
+
+- Task deadlines: `Creation.withTtl(Duration)` (counted from the push) and
+  `Creation.withExpiresAt(Instant)` (by the store's clock). A task no node has claimed by its
+  deadline never runs: the housekeeping leader sweeps it out of the queue as the new
+  `Outcome.EXPIRED`, reported to completion hooks and batch listeners as
+  `TaskObserver.Result.EXPIRED`. A claim clears the deadline, so retried and dead-lettered tasks
+  never expire. Expired tasks are skipped by claims and promotion and stop holding back later
+  tasks under an ordering until the sweep reaches them. The handler sees the deadline on
+  `Task.expiresAt()` / `Work.findExpiresAt()`, operators on `TaskView.expiresAt()`, the task
+  endpoint's `expiresAt` and the dashboard. Expired tasks are kept for 7 days by default
+  (`retain.expired`), and `ephemeral()` keeps none.
+- Schema version 2: `pgtasks.queue.expires_at`, the partial index `queue_expires_idx`, the
+  `expired` value of `pgtasks.task_outcome`, and `expires_at` at the end of `pgtasks.task_view`.
+- `OutcomeRollup` counts expired tasks (`Counts.expired()`); it still reads rollups stored by 0.3.x.
+
+### Changed
+
+- `Outcome` and `TaskObserver.Result` have a new `EXPIRED` constant: a `switch` that covers every
+  constant needs a case for it.
+- `TaskStore.expireTasks(StoreTransaction, int)` is a new abstract SPI method that a custom store
+  must implement, like `cancelTasks`; `NewTask` and `ClaimedTask` carry the deadline
+  (`ttl()`, `expiresAt()`).
+
 ## [0.3.0] - 2026-12-05
 
 > **Pre-1.0 schema & API reset:** `0.3.0` consolidates and redesigns the database schema into a

@@ -27,6 +27,7 @@ public final class Task<T> {
     private final Instant claimedAt;
     private final Map<String, String> headers;
     private final @Nullable String previousOutput;
+    private final @Nullable Instant expiresAt;
 
     private Task(Builder<T> builder) {
         this.topic = Objects.requireNonNull(builder.topic, "topic");
@@ -41,6 +42,7 @@ public final class Task<T> {
         this.claimedAt = Objects.requireNonNull(builder.claimedAt, "claimedAt");
         this.headers = Headers.copy(builder.headers);
         this.previousOutput = builder.previousOutput;
+        this.expiresAt = builder.expiresAt;
     }
 
     /** Starts building a claimed task with its required identity and timestamps. */
@@ -123,6 +125,11 @@ public final class Task<T> {
         return previousOutput;
     }
 
+    /** When this task was set to expire if not started in time, or {@code null} if it has no deadline. */
+    public @Nullable Instant expiresAt() {
+        return expiresAt;
+    }
+
     /**
      * A key that stays the same across automatic retries of this task, for deduplicating
      * external effects. Pushing the work again makes a new task, and so a new key.
@@ -139,6 +146,11 @@ public final class Task<T> {
     /** The latest non-null output from a previous succeeded task for the same identifier, if kept. */
     public Optional<String> findPreviousOutput() {
         return Optional.ofNullable(previousOutput);
+    }
+
+    /** When this task was set to expire if not started in time, if it has a deadline. */
+    public Optional<Instant> findExpiresAt() {
+        return Optional.ofNullable(expiresAt);
     }
 
     /** The value of a header the task was pushed with. */
@@ -170,19 +182,20 @@ public final class Task<T> {
             && createdAt.equals(that.createdAt)
             && claimedAt.equals(that.claimedAt)
             && headers.equals(that.headers)
-            && Objects.equals(previousOutput, that.previousOutput);
+            && Objects.equals(previousOutput, that.previousOutput)
+            && Objects.equals(expiresAt, that.expiresAt);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(topic, id, identifier, payload, attempt, reference, parentId, rootId, createdAt, claimedAt, headers, previousOutput);
+        return Objects.hash(topic, id, identifier, payload, attempt, reference, parentId, rootId, createdAt, claimedAt, headers, previousOutput, expiresAt);
     }
 
     @Override
     public String toString() {
         return "Task[topic=" + topic + ", id=" + id + ", identifier=" + identifier + ", payload=" + payload + ", attempt=" + attempt
             + ", reference=" + reference + ", parentId=" + parentId + ", rootId=" + rootId + ", createdAt=" + createdAt
-            + ", claimedAt=" + claimedAt + ", headers=" + headers + ", previousOutput=" + previousOutput + "]";
+            + ", claimedAt=" + claimedAt + ", headers=" + headers + ", previousOutput=" + previousOutput + ", expiresAt=" + expiresAt + "]";
     }
 
     /** Builds a {@link Task}. */
@@ -200,6 +213,7 @@ public final class Task<T> {
         private @Nullable Long rootId;
         private Map<String, String> headers = Map.of();
         private @Nullable String previousOutput;
+        private @Nullable Instant expiresAt;
 
         private Builder(TopicRef<T> topic, long id, String identifier, int attempt, Instant createdAt, Instant claimedAt) {
             this.topic = Objects.requireNonNull(topic, "topic");
@@ -243,6 +257,12 @@ public final class Task<T> {
         /** Sets the latest non-null output carried over from a previous succeeded task for this identifier. */
         public Builder<T> previousOutput(@Nullable String previousOutput) {
             this.previousOutput = previousOutput;
+            return this;
+        }
+
+        /** Sets the task's expiration deadline, if any. */
+        public Builder<T> expiresAt(@Nullable Instant expiresAt) {
+            this.expiresAt = expiresAt;
             return this;
         }
 

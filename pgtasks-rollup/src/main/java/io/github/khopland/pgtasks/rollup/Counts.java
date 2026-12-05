@@ -10,7 +10,7 @@ import org.jspecify.annotations.Nullable;
 public final class Counts {
 
     /** Zero across every outcome. */
-    public static final Counts ZERO = new Counts(0, 0, 0, 0, 0, 0, 0, 0);
+    public static final Counts ZERO = new Counts(0, 0, 0, 0, 0, 0, 0, 0, 0);
 
     private final long succeeded;
     private final long filtered;
@@ -20,13 +20,14 @@ public final class Counts {
     private final long suspended;
     private final long discarded;
     private final long cancelled;
+    private final long expired;
 
     private Counts(long succeeded, long filtered, long deadLetters, long failedAttempts, long delayed, long suspended,
-                   long discarded, long cancelled) {
+                   long discarded, long cancelled, long expired) {
         if (succeeded < 0 || filtered < 0 || deadLetters < 0 || failedAttempts < 0 || delayed < 0 || suspended < 0
-            || discarded < 0 || cancelled < 0) {
+            || discarded < 0 || cancelled < 0 || expired < 0) {
             throw new IllegalArgumentException("Counts cannot be negative: " + succeeded + "," + filtered + "," + deadLetters
-                + "," + failedAttempts + "," + delayed + "," + suspended + "," + discarded + "," + cancelled);
+                + "," + failedAttempts + "," + delayed + "," + suspended + "," + discarded + "," + cancelled + "," + expired);
         }
         this.succeeded = succeeded;
         this.filtered = filtered;
@@ -36,21 +37,28 @@ public final class Counts {
         this.suspended = suspended;
         this.discarded = discarded;
         this.cancelled = cancelled;
+        this.expired = expired;
     }
 
-    /** Creates outcome counts from the six handler-driven counters (with discarded and cancelled set to 0). */
+    /** Creates outcome counts from the six handler-driven counters (with discarded, cancelled and expired set to 0). */
     public static Counts of(long succeeded, long filtered, long deadLetters, long failedAttempts, long delayed, long suspended) {
-        return of(succeeded, filtered, deadLetters, failedAttempts, delayed, suspended, 0, 0);
+        return of(succeeded, filtered, deadLetters, failedAttempts, delayed, suspended, 0, 0, 0);
     }
 
-    /** Creates outcome counts from all eight counters (including operator-discarded and cancelled tasks). */
+    /** Creates outcome counts from eight counters (with expired set to 0). */
     public static Counts of(long succeeded, long filtered, long deadLetters, long failedAttempts, long delayed, long suspended,
                             long discarded, long cancelled) {
+        return of(succeeded, filtered, deadLetters, failedAttempts, delayed, suspended, discarded, cancelled, 0);
+    }
+
+    /** Creates outcome counts from all nine counters (including discarded, cancelled and expired tasks). */
+    public static Counts of(long succeeded, long filtered, long deadLetters, long failedAttempts, long delayed, long suspended,
+                            long discarded, long cancelled, long expired) {
         if (succeeded == 0 && filtered == 0 && deadLetters == 0 && failedAttempts == 0 && delayed == 0 && suspended == 0
-            && discarded == 0 && cancelled == 0) {
+            && discarded == 0 && cancelled == 0 && expired == 0) {
             return ZERO;
         }
-        return new Counts(succeeded, filtered, deadLetters, failedAttempts, delayed, suspended, discarded, cancelled);
+        return new Counts(succeeded, filtered, deadLetters, failedAttempts, delayed, suspended, discarded, cancelled, expired);
     }
 
     /** Tasks decided {@code success}. */
@@ -93,6 +101,11 @@ public final class Counts {
         return cancelled;
     }
 
+    /** Unfinished tasks expired past their deadline before starting. */
+    public long expired() {
+        return expired;
+    }
+
     /** The element-wise sum of these counts and {@code other}. */
     public Counts plus(Counts other) {
         Objects.requireNonNull(other, "other");
@@ -110,23 +123,24 @@ public final class Counts {
             delayed + other.delayed,
             suspended + other.suspended,
             discarded + other.discarded,
-            cancelled + other.cancelled);
+            cancelled + other.cancelled,
+            expired + other.expired);
     }
 
-    /** Tasks that reached a terminal outcome: succeeded, filtered, dead-lettered, or cancelled. */
+    /** Tasks that reached a terminal outcome: succeeded, filtered, dead-lettered, cancelled, or expired. */
     public long finished() {
-        return succeeded + filtered + deadLetters + cancelled;
+        return succeeded + filtered + deadLetters + cancelled + expired;
     }
 
     /** Every recorded task result across all outcomes. */
     public long total() {
-        return succeeded + filtered + deadLetters + failedAttempts + delayed + suspended + discarded + cancelled;
+        return succeeded + filtered + deadLetters + failedAttempts + delayed + suspended + discarded + cancelled + expired;
     }
 
     /** Whether every count is zero. */
     public boolean isEmpty() {
         return succeeded == 0 && filtered == 0 && deadLetters == 0 && failedAttempts == 0 && delayed == 0 && suspended == 0
-            && discarded == 0 && cancelled == 0;
+            && discarded == 0 && cancelled == 0 && expired == 0;
     }
 
     @Override
@@ -139,18 +153,19 @@ public final class Counts {
             && delayed == that.delayed
             && suspended == that.suspended
             && discarded == that.discarded
-            && cancelled == that.cancelled;
+            && cancelled == that.cancelled
+            && expired == that.expired;
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(succeeded, filtered, deadLetters, failedAttempts, delayed, suspended, discarded, cancelled);
+        return Objects.hash(succeeded, filtered, deadLetters, failedAttempts, delayed, suspended, discarded, cancelled, expired);
     }
 
     @Override
     public String toString() {
         return "Counts[succeeded=" + succeeded + ", filtered=" + filtered + ", deadLetters=" + deadLetters
             + ", failedAttempts=" + failedAttempts + ", delayed=" + delayed + ", suspended=" + suspended
-            + ", discarded=" + discarded + ", cancelled=" + cancelled + "]";
+            + ", discarded=" + discarded + ", cancelled=" + cancelled + ", expired=" + expired + "]";
     }
 }
