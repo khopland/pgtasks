@@ -188,6 +188,12 @@ public final class TaskEngine implements AutoCloseable {
         return topicsByName.containsKey(topic);
     }
 
+    /** The codec this node's handler decodes the topic's payloads with, if this node processes the topic. */
+    Optional<PayloadCodec<?>> payloadCodec(String topic) {
+        Topic<?> registered = topicsByName.get(topic);
+        return registered == null ? Optional.empty() : Optional.of(registered.codec());
+    }
+
     /**
      * This node's id in the store, a new one at each start.
      *

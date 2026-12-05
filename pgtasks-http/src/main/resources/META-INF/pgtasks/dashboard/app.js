@@ -23,8 +23,11 @@ const ROUTES = {
   deleteTopic: ["DELETE", "/topics/{topic}"],
   pause: ["POST", "/topics/{topic}/pause"],
   resume: ["POST", "/topics/{topic}/resume"],
+  search: ["GET", "/tasks"],
   task: ["GET", "/tasks/{id}"],
   flow: ["GET", "/tasks/{id}/flow"],
+  reviveWithPayload: ["POST", "/tasks/{id}/revive-with-payload"],
+  replay: ["POST", "/tasks/{id}/replay"],
   extension: ["GET", "/extensions/{view}"],
   extensionAction: ["POST", "/extensions/{view}/{action}"],
 };
@@ -48,6 +51,8 @@ const state = {
   searches: {},
   // per topic: { filter: null or search fields + order, cursors: [null], page, stale } for finished-task history.
   finished: {},
+  // The overview's search of every topic: what is typed, and the search run (null before one) with its pages.
+  everywhere: { by: "reference", text: "", query: null, cursors: [null] },
   timer: null,
   seq: 0, // the latest render wins
 };
@@ -348,9 +353,10 @@ function dialog(build) {
       }
     });
     el.replaceChildren(form);
+    el.classList.toggle("wide", Boolean(content.wide));
     el.onclose = () => close(null);
     el.showModal();
-    const first = form.querySelector("input, select");
+    const first = form.querySelector("input, select, textarea");
     (first || content.submit).focus();
   });
 }
@@ -466,8 +472,10 @@ async function overviewView() {
   // Each table's rows come with their own request, so a view that fails leaves the rest of the page as it is.
   const tables = await Promise.all((data.extensions || []).filter(view => view.error || (view.columns && view.columns.length))
     .map(view => view.error ? view : api("extension", { view: view.name }).catch(e => ({ name: view.name, title: view.title, error: e.message }))));
+  const found = await searchEverywhere();
   return [
     stats,
+    everywherePanel(found),
     stale ? h("div", { class: "notice warn" }, "The counts are ", since(counted),
       " old: is any node running housekeeping? (", h("code", null, "pgtasks.queue.snapshot.age"), ")") : null,
     nodeNotices(data.node),
@@ -477,6 +485,81 @@ async function overviewView() {
     nodesPanel(data.node, data.nodes || []),
     counted ? h("p", { class: "muted" }, "Counts as of ", time(counted), ", from the housekeeping leader's snapshot.") : null,
   ];
+}
+
+// --- Search of every topic, by reference or identifier
+
+const SEARCH_PAGE = 25;
+
+/** The page of the search the overview shows, or null before a search; a failed search shows its error in the panel. */
+async function searchEverywhere() {
+  const search = state.everywhere;
+  if (!search.query) {
+    return null;
+  }
+  const before = search.cursors[search.cursors.length - 1];
+  return api("search", {}, { query: { [search.query.by]: search.query.text, before, limit: SEARCH_PAGE } })
+    .catch(e => ({ error: e.message }));
+}
+
+function everywherePanel(found) {
+  const search = state.everywhere;
+  const by = h("select", { name: "by", "aria-label": "Search by", onchange: event => {
+    search.by = event.target.value;
+  } },
+  h("option", { value: "reference", selected: search.by === "reference" }, "Reference"),
+  h("option", { value: "identifier", selected: search.by === "identifier" }, "Identifier"));
+  const text = h("input", { type: "search", name: "text", value: search.text, autocomplete: "off", spellcheck: "false",
+    placeholder: search.by === "identifier" ? "order-7" : "a correlation id", "aria-label": "Reference or identifier",
+    oninput: event => {
+      search.text = event.target.value;
+    } });
+  const form = h("form", { class: "find-all", role: "search", onsubmit: event => {
+    event.preventDefault();
+    const value = text.value.trim();
+    if (!value) {
+      toast("Type a reference or an identifier.", true);
+      return;
+    }
+    search.query = { by: by.value, text: value };
+    search.cursors = [null];
+    refresh();
+  } }, by, text, h("button", { type: "submit", class: "primary" }, "Search"),
+  search.query ? h("button", { type: "button", class: "ghost", onclick: () => {
+    search.query = null;
+    search.text = "";
+    refresh();
+  } }, "Clear") : null);
+  if (!found) {
+    return panel("Find tasks in every topic", {
+      note: "Queued, finished and archived tasks of every topic with this reference or identifier, newest first.",
+    }, h("div", { class: "panel-body" }, form));
+  }
+  if (found.error) {
+    return panel("Find tasks in every topic", null, h("div", { class: "panel-body" }, form), failure(found.error));
+  }
+  const go = cursors => {
+    search.cursors = cursors;
+    refresh();
+  };
+  const rows = table([
+    { label: "Task", value: task => taskLink(task.id) },
+    { label: "Topic", value: task => h("td", { class: "wrap" }, topicLink(task.topic)) },
+    { label: "Identifier", value: task => h("td", { class: "wrap mono" }, task.identifier) },
+    { label: "State", value: task => chip(task.state, BAD.has(task.state) ? "bad" : task.finished ? "ok" : task.state === "retrying" ? "warn" : "info") },
+    { label: "Reference", value: task => h("td", { class: "wrap mono" }, task.reference || "—") },
+    { label: "Created", value: task => time(task.createdAt) },
+    { label: "Completed", value: task => time(task.completedAt) },
+  ], found.tasks || [], search.cursors.length > 1 ? "No more tasks." : "No task in any topic has this " + search.query.by + ".");
+  const pager = h("div", { class: "pager" },
+    h("button", { type: "button", class: "small", disabled: search.cursors.length <= 1, onclick: () => go([null]) }, "Newest"),
+    h("button", { type: "button", class: "small", disabled: search.cursors.length <= 1, onclick: () => go(search.cursors.slice(0, -1)) }, "Newer"),
+    h("button", { type: "button", class: "small", disabled: found.next === null || found.next === undefined,
+      onclick: () => go(search.cursors.concat([found.next])) }, "Older"),
+    h("span", { class: "muted" }, "Page " + search.cursors.length + ", newest first"));
+  return panel("Find tasks in every topic", {
+    meta: chip(search.query.by + ": " + search.query.text, "info"),
+  }, h("div", { class: "panel-body" }, form), rows, pager);
 }
 
 /** Topics this node's claim gates hold back, and jobs whose last run failed: neither changes the health, but both are worth seeing. */
@@ -1592,15 +1675,22 @@ async function taskView(idText) {
     { label: "Created", value: each => time(each.createdAt) },
     { label: "Completed", value: each => time(each.completedAt) },
   ], flowTasks, "No related tasks.")) : null;
+  const dead = !task.finished && task.state === "dead_letter";
+  // Editing a payload needs it shown: hidden values (show-values) hide the action too.
+  const actions = editable() ? [
+    dead ? h("button", { type: "button", class: "small", onclick: () => reviveOne(task.topic, task.id) }, "Revive") : null,
+    dead && task.payload !== HIDDEN ? h("button", { type: "button", class: "small", onclick: () => editAndRevive(task) }, "Edit & revive…") : null,
+    dead ? h("button", { type: "button", class: "small danger", onclick: () => discardOne(task.topic, task.id) }, "Discard…") : null,
+    task.state === "suspended" ? h("button", { type: "button", class: "small", onclick: () => releaseOne(task.topic, task.id) }, "Release") : null,
+    WAITING.has(task.state) ? h("button", { type: "button", class: "small", onclick: () => runNowOne(task.topic, task.id) }, "Run now") : null,
+    task.finished || dead ? h("button", { type: "button", class: "small", onclick: () => replayOne(task) }, "Replay…") : null,
+    !task.finished && task.state !== "active"
+      ? h("button", { type: "button", class: "small danger", onclick: () => cancelOne(task.topic, task.id) }, "Cancel…") : null,
+  ].filter(Boolean) : [];
   return [
     h("div", { class: "crumbs" }, link("#/", "Overview"), " / ", topicLink(task.topic)),
     h("div", { class: "page-head" }, h("h1", null, "Task #" + task.id),
-      editable() && !task.finished && task.state !== "active" ? h("div", { class: "actions" },
-        task.state === "dead_letter" ? h("button", { type: "button", class: "small", onclick: () => reviveOne(task.topic, task.id) }, "Revive") : null,
-        task.state === "dead_letter" ? h("button", { type: "button", class: "small danger", onclick: () => discardOne(task.topic, task.id) }, "Discard…") : null,
-        task.state === "suspended" ? h("button", { type: "button", class: "small", onclick: () => releaseOne(task.topic, task.id) }, "Release") : null,
-        WAITING.has(task.state) ? h("button", { type: "button", class: "small", onclick: () => runNowOne(task.topic, task.id) }, "Run now") : null,
-        h("button", { type: "button", class: "small danger", onclick: () => cancelOne(task.topic, task.id) }, "Cancel…")) : null),
+      actions.length ? h("div", { class: "actions" }, actions) : null),
     hidden ? h("div", { class: "notice" }, "Payloads, outputs and error messages are hidden by ",
       h("code", null, "management.endpoint.tasks.show-values"), ". Error types are still shown.") : null,
     h("div", { class: "grid" },
@@ -1616,6 +1706,82 @@ async function taskView(idText) {
         ], headers, "No headers.")))),
     flowSection,
   ];
+}
+
+/** Whether the text parses as JSON: such a payload is checked as JSON before it is sent. */
+function isJson(text) {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+/**
+ * Edits a dead letter's payload and revives it, after the task id is typed. The text is sent as
+ * it is typed, never re-serialized (that would round large numbers); the server decodes it with
+ * the topic's codec before anything changes, and its refusal shows in the dialog.
+ */
+async function editAndRevive(task) {
+  const original = task.payload === null || task.payload === undefined ? "" : task.payload;
+  const json = original !== "" && isJson(original);
+  const confirmation = String(task.id);
+  const result = await dialog(({ fail }) => {
+    const editor = h("textarea", { class: "editor", rows: 14, spellcheck: "false", autocomplete: "off", "aria-label": "Payload", value: original });
+    const submit = h("button", { type: "submit", class: "danger solid", disabled: true }, "Save and revive");
+    const typed = h("input", { autocomplete: "off", spellcheck: "false", inputmode: "numeric", "aria-label": "Type " + confirmation + " to confirm" });
+    typed.addEventListener("input", () => {
+      submit.disabled = typed.value !== confirmation;
+    });
+    return {
+      wide: true,
+      body: [h("h2", null, "Edit and revive task #" + task.id),
+        h("p", null, "Replace the payload of dead letter #" + task.id + " of ", h("strong", null, task.topic),
+          " and give it a fresh round of attempts. The old payload isn't kept; this can't be undone."),
+        h("label", { class: "field" }, h("span", null, "Payload, as stored" + (task.payloadType ? " (type " + task.payloadType + ")" : "")), editor),
+        h("p", { class: "muted" }, json
+          ? "It must stay JSON. The topic's codec on the server decodes it before anything is saved."
+          : "The topic's codec on the server decodes it before anything is saved."),
+        h("label", { class: "field" }, h("span", null, "Type ", h("code", null, confirmation), " to confirm"), typed)],
+      submit,
+      valid: () => {
+        if (json && !isJson(editor.value)) {
+          fail("This isn't JSON any more: fix it, or cancel.");
+          return false;
+        }
+        return true;
+      },
+      onsubmit: async () => {
+        try {
+          return await api("reviveWithPayload", { id: task.id }, { body: { payload: editor.value } });
+        } catch (e) {
+          fail(e.message);
+          return undefined;
+        }
+      },
+    };
+  });
+  if (result) {
+    toast("Revived task #" + task.id + " with the edited payload.");
+    searchState(task.topic).stale = true;
+    refresh();
+  }
+}
+
+/** Pushes a finished or dead-lettered task again, as a new task that is its child in the flow. */
+async function replayOne(task) {
+  const result = await ask({
+    title: "Replay task #" + task.id,
+    message: ["Push a new task to ", h("strong", null, task.topic), " with the identifier, payload, headers and reference of #" + task.id
+      + ". It runs again as #" + task.id + "'s child in its flow" + (task.finished ? "" : ", beside the dead letter, which stays") + "."],
+    action: "Replay",
+    run: () => api("replay", { id: task.id }, { body: {} }),
+  });
+  if (result) {
+    toast("Replayed task #" + task.id + " as #" + result.replayed + ".");
+    location.hash = "#/tasks/" + result.replayed;
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1649,7 +1815,9 @@ function applyTheme(theme) {
 function live(on) {
   clearInterval(state.timer);
   state.timer = on ? setInterval(() => {
-    if (!document.hidden && !document.getElementById("dialog").open) {
+    // Not while a dialog is open, or while typing in the page's own search box.
+    const typing = document.activeElement && main().contains(document.activeElement) && document.activeElement.matches("input, select, textarea");
+    if (!document.hidden && !document.getElementById("dialog").open && !typing) {
       refresh();
     }
   }, REFRESH_MS) : null;

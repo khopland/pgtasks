@@ -13,6 +13,7 @@ import io.github.khopland.pgtasks.Pushed;
 import io.github.khopland.pgtasks.admin.FinishedQuery;
 import io.github.khopland.pgtasks.admin.QueueState;
 import io.github.khopland.pgtasks.admin.TaskQuery;
+import io.github.khopland.pgtasks.admin.TaskSearch;
 import io.github.khopland.pgtasks.admin.TaskView;
 import io.github.khopland.pgtasks.spi.TaskStore.ClaimedTask;
 import io.github.khopland.pgtasks.spi.TaskStore.NewTask;
@@ -419,6 +420,40 @@ public abstract class OperatorTck extends StoreTck {
         assertThat(limited).extracting(TaskView::id).containsExactly(root, childA);
         List<TaskView> missing = fixture.inTransaction(tx -> fixture.store().flow(tx, 999_999L, 10));
         assertThat(missing).isEmpty();
+    }
+
+    @Test
+    void a_search_finds_tasks_of_every_topic_by_reference_or_identifier_finished_or_not_highest_id_first() throws SQLException {
+        StoreFixture fixture = setUp();
+        int downstream = fixture.topic("downstream");
+        long first = StoreFixture.id(fixture.push(topic, Insertion.APPEND, NewTask.builder("order-7").reference("req-1").build()).getFirst());
+        fixture.complete(topic, node, byId(fixture.claim(topic, node), first), StoreFixture.succeeded());
+        long unrelated = StoreFixture.id(fixture.push(topic, Insertion.APPEND, NewTask.builder("order-8").reference("req-2").build()).getFirst());
+        long second = StoreFixture.id(fixture.push(downstream, Insertion.APPEND, NewTask.builder("invoice-3").reference("req-1").build()).getFirst());
+        long third = StoreFixture.id(fixture.push(downstream, Insertion.APPEND, NewTask.builder("order-7").build()).getFirst());
+        long dead = StoreFixture.id(fixture.push(topic, Insertion.APPEND, NewTask.builder("order-7").reference("req-1").build()).getFirst());
+        List<ClaimedTask> claimed = fixture.claim(topic, node);
+        fixture.complete(topic, node, byId(claimed, dead), StoreFixture.deadLetter());
+        fixture.complete(topic, node, byId(claimed, unrelated), StoreFixture.succeeded());
+
+        List<TaskView> byReference = search(fixture, TaskSearch.byReference("req-1"), 10);
+        assertThat(byReference).extracting(TaskView::id).containsExactly(dead, second, first);
+        assertThat(byReference).extracting(TaskView::topic).containsExactly("topic", "downstream", "topic");
+        assertThat(byReference).extracting(TaskView::state).containsExactly("dead_letter", "ready", "succeeded");
+        assertThat(byReference).extracting(TaskView::finished).containsExactly(false, false, true);
+        assertThat(search(fixture, TaskSearch.byIdentifier("order-7"), 10)).extracting(TaskView::id).containsExactly(dead, third, first);
+        assertThat(search(fixture, TaskSearch.byIdentifier("order-7").withReference("req-1"), 10)).extracting(TaskView::id)
+            .containsExactly(dead, first);
+        assertThat(search(fixture, TaskSearch.byReference("nothing"), 10)).isEmpty();
+
+        List<TaskView> page = search(fixture, TaskSearch.byReference("req-1"), 2);
+        assertThat(page).extracting(TaskView::id).containsExactly(dead, second);
+        assertThat(search(fixture, TaskSearch.byReference("req-1").before(page.getLast().id()), 2)).extracting(TaskView::id)
+            .containsExactly(first);
+    }
+
+    private List<TaskView> search(StoreFixture fixture, TaskSearch search, int limit) throws SQLException {
+        return fixture.inTransaction(transaction -> fixture.store().search(transaction, search, limit));
     }
 
     @Test

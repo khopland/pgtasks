@@ -666,16 +666,27 @@ final class DefaultTasks implements Tasks {
             return null;
         }
         String encoded = codec.encode(payload);
-        if (encoded != null && encoded.indexOf('\0') >= 0) {
+        if (encoded != null) {
+            checkStorable(topic.toString(), encoded);
+        }
+        return encoded;
+    }
+
+    /**
+     * Fails if the store can't hold this payload text as a topic's payload: a NUL character, or
+     * longer than {@link GlobalOptions#maxPayloadLength}. Every push checks it, and so does an
+     * operator's edited payload.
+     */
+    void checkStorable(String topic, String encoded) {
+        if (encoded.indexOf('\0') >= 0) {
             throw new IllegalArgumentException("A payload for " + topic + " encodes to text with the NUL character (\\u0000), which the store "
                 + "can't hold; encode it another way, such as with PayloadCodec.binary");
         }
-        if (encoded != null && maxPayloadLength > 0 && encoded.length() > maxPayloadLength) {
+        if (maxPayloadLength > 0 && encoded.length() > maxPayloadLength) {
             throw new IllegalArgumentException("Encoded payload for " + topic + " is " + encoded.length()
                 + " characters, exceeding the limit of " + maxPayloadLength
                 + "; store large documents elsewhere and pass a reference, or wrap the codec with PayloadCodec.gzip");
         }
-        return encoded;
     }
 
     /** {@link #encode} with the topic's codec. */

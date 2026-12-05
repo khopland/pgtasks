@@ -222,7 +222,9 @@ class TaskEndpointAuthAndAuditTest {
             new String[] {"POST", "/tasks/topics/work/resume", "{}", "MUTATE_TOPIC", "resume"},
             new String[] {"POST", "/tasks/topics/work/purge", "{\"outcome\": \"succeeded\", \"before\": \"2000-01-01T00:00:00Z\"}", "MUTATE_TOPIC", "purge"},
             new String[] {"DELETE", "/tasks/topics/deletable", null, "MUTATE_TOPIC", "delete"},
-            new String[] {"POST", "/tasks/extensions/parking/park", "{\"topic\": \"parked\"}", "MUTATE_EXTENSION", "park"}
+            new String[] {"POST", "/tasks/extensions/parking/park", "{\"topic\": \"parked\"}", "MUTATE_EXTENSION", "park"},
+            new String[] {"POST", "/tasks/tasks/" + deadId + "/revive-with-payload", "{\"payload\": \"ok\"}", "MUTATE_TASKS", "revive-with-payload"},
+            new String[] {"POST", "/tasks/tasks/" + deadId + "/replay", "{}", "MUTATE_TASKS", "replay"}
         );
         for (String[] each : deniedMutations) {
             app.events.clear();
@@ -246,6 +248,41 @@ class TaskEndpointAuthAndAuditTest {
         assertThat(app.events).hasSize(1);
         assertThat(app.events.getFirst().actor()).isNull();
         assertThat(app.events.getFirst().allowed()).isFalse();
+    }
+
+    @Test
+    @DisplayName("An operator who may write and see values edits a dead letter's payload, replays a task and searches every topic")
+    void edit_and_revive_replay_and_search_over_actuator() throws Exception {
+        long deadId = tasks.independently().push(WORK, Insertion.APPEND,
+            Creation.of("recover-1", "fail-bad-field").withReference("req-recover")).id();
+        EngineFixture.await("dead-lettered", Duration.ofSeconds(5),
+            () -> engine.admin().deadLetters("work", 0, 100).stream().anyMatch(each -> each.id() == deadId));
+
+        Response blind = send("POST", "/tasks/tasks/" + deadId + "/revive-with-payload", "{\"payload\": \"fixed\"}", "bob", "OPS_WRITE");
+        assertThat(blind.status()).as("may write, but not see payloads").isEqualTo(403);
+        Response edited = send("POST", "/tasks/tasks/" + deadId + "/revive-with-payload", "{\"payload\": \"fixed\"}", "carol",
+            "OPS_WRITE,OPS_VALUES");
+        assertThat(edited.status()).isEqualTo(200);
+        assertThat(edited.body().path("revived").asBoolean()).isTrue();
+        EngineFixture.await("succeeded with the edited payload", Duration.ofSeconds(5),
+            () -> engine.admin().find(deadId).orElseThrow().state().equals("succeeded"));
+        assertThat(engine.admin().find(deadId).orElseThrow().payload()).isEqualTo("fixed");
+
+        Response replayed = send("POST", "/tasks/tasks/" + deadId + "/replay", "{}", "bob", "OPS_WRITE");
+        assertThat(replayed.status()).isEqualTo(200);
+        long copy = replayed.body().path("replayed").asLong();
+        assertThat(engine.admin().find(copy).orElseThrow().parentId()).isEqualTo(deadId);
+
+        Response found = send("GET", "/tasks/tasks?reference=req-recover", null, "alice", "OPS_READ");
+        assertThat(found.status()).isEqualTo(200);
+        assertThat(found.body().path("tasks").findValuesAsString("id")).containsExactly(String.valueOf(copy), String.valueOf(deadId));
+        assertThat(found.body().path("tasks").get(0).path("payload").asString()).isEqualTo("******");
+        assertThat(send("GET", "/tasks/tasks", null, "alice", "OPS_READ").status()).isEqualTo(400);
+
+        assertThat(app.events).extracting(TaskAuditEvent::action).containsExactly("revive-with-payload", "revive-with-payload", "replay");
+        assertThat(app.events).extracting(TaskAuditEvent::allowed).containsExactly(false, true, true);
+        assertThat(app.events.get(1).parameters()).containsEntry("payloadEdited", true).containsKey("payloadSha256");
+        assertThat(app.events.toString()).doesNotContain("fail-bad-field").doesNotContain("fixed");
     }
 
     @Test

@@ -185,6 +185,14 @@ dialog {
   width: min(480px, calc(100vw - 32px)); box-shadow: 0 12px 40px rgb(0 0 0 / 25%);
 }
 dialog::backdrop { background: rgb(10 14 20 / 45%); }
+dialog.wide { width: min(760px, calc(100vw - 32px)); }
+textarea.editor {
+  font-family: var(--mono); font-size: 12.5px; color: var(--text); background: var(--surface);
+  border: 1px solid var(--border); border-radius: 6px; padding: 8px; width: 100%; box-sizing: border-box; resize: vertical; min-height: 160px;
+}
+textarea.editor:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.find-all { display: flex; flex-wrap: wrap; gap: 8px; }
+.find-all input { flex: 1 1 240px; }
 dialog form { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
 dialog h2 { font-size: 17px; }
 dialog .field { display: flex; flex-direction: column; gap: 4px; }

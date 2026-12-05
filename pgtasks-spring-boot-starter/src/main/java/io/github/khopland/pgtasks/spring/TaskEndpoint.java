@@ -45,8 +45,12 @@ import org.springframework.boot.actuate.endpoint.web.annotation.WebEndpoint;
  * POST   /actuator/tasks/topics/{topic}/pause              no node claims from it until it is resumed: {}
  * POST   /actuator/tasks/topics/{topic}/resume             every node claims from it again: {}
  * POST   /actuator/tasks/topics/{topic}/purge              {"outcome": "succeeded", "before": "2026-01-01T00:00:00Z"}
+ * GET    /actuator/tasks/tasks?reference=&amp;identifier=&amp;before=&amp;limit=
+ *                                                        tasks of every topic, finished or not, newest first
  * GET    /actuator/tasks/tasks/{id}                        a task
  * GET    /actuator/tasks/tasks/{id}/flow                   a task's workflow flow
+ * POST   /actuator/tasks/tasks/{id}/revive-with-payload    a dead letter with an edited payload: {"payload": "...", "payloadType": "v2"}
+ * POST   /actuator/tasks/tasks/{id}/replay                 the task pushed again as its child: {}
  * DELETE /actuator/tasks/topics/{topic}                    a topic no longer used, with its history
  * GET    /actuator/tasks/extensions/{view}                 an extension's view with its rows, and the actions it offers
  * POST   /actuator/tasks/extensions/{view}/{action}        an extension's action: {"key": "..."} on a row, or {"topic": "orders"}
@@ -115,6 +119,21 @@ public class TaskEndpoint {
     }
 
     /**
+     * {@code GET /actuator/tasks/tasks?reference=&identifier=}: the tasks of every topic with a
+     * reference, an identifier or both, finished or not, highest id first; page with {@code before}.
+     */
+    @ReadOperation
+    public WebEndpointResponse<Object> search(@Selector String kind, @Nullable String reference, @Nullable String identifier,
+                                              @Nullable Long before, @Nullable Integer limit, @Nullable SecurityContext security) {
+        Map<String, String> query = new LinkedHashMap<>();
+        putIfNotNull(query, "reference", reference);
+        putIfNotNull(query, "identifier", identifier);
+        putIfNotNull(query, "before", before == null ? null : before.toString());
+        putIfNotNull(query, "limit", limit == null ? null : limit.toString());
+        return toWebResponse(api.search(kind, query, caller(security)));
+    }
+
+    /**
      * Programmatic form of {@link #readPart}: reads a topic's dead letters, unfinished tasks, or a
      * task's workflow flow using a query parameter map.
      */
@@ -168,9 +187,10 @@ public class TaskEndpoint {
     }
 
     /**
-     * Topic actions: revive, discard, release, run-now, cancel, pause, resume, purge; and an
-     * extension's actions, on one of its view's rows ({@code key}) or on a topic ({@code topic}),
-     * with optional {@code params} for parameterized extension actions.
+     * Topic actions: revive, discard, release, run-now, cancel, pause, resume, purge; one task's:
+     * revive-with-payload ({@code payload}, and {@code payloadType} to change it) and replay; and
+     * an extension's actions, on one of its view's rows ({@code key}) or on a topic
+     * ({@code topic}), with optional {@code params} for parameterized extension actions.
      */
     @WriteOperation
     public WebEndpointResponse<Object> act(@Selector String kind, @Selector String name, @Selector String action,
@@ -178,6 +198,7 @@ public class TaskEndpoint {
                                            @Nullable String error, @Nullable String failedFrom, @Nullable String failedUntil,
                                            @Nullable String all, @Nullable String identifier, @Nullable String key,
                                            @Nullable String topic, @Nullable Map<String, String> params,
+                                           @Nullable String payload, @Nullable String payloadType,
                                            @Nullable SecurityContext security) {
         Map<String, Object> body = new LinkedHashMap<>();
         putIfNotNull(body, "ids", ids);
@@ -193,6 +214,8 @@ public class TaskEndpoint {
         if (params != null) {
             body.put("params", params);
         }
+        putIfNotNull(body, "payload", payload);
+        putIfNotNull(body, "payloadType", payloadType);
         return act(kind, name, action, body, security);
     }
 

@@ -147,6 +147,11 @@ final class Rows {
                 0, null, 0, reference, payload, payloadType, parentId, rootId, headers, error, createdAt);
         }
 
+        Queued withPayload(@Nullable String payload, @Nullable String payloadType) {
+            return new Queued(taskId, topicId, identifier, state, priority, runAt, attempt, nodeId, claimedAt, dedupKey,
+                failures, firstFailedAt, expiries, reference, payload, payloadType, parentId, rootId, headers, error, createdAt);
+        }
+
         Queued coalesced(QueueState state, @Nullable Instant runAt, int priority, @Nullable String payload,
                          @Nullable String payloadType, @Nullable String reference, Map<String, String> headers) {
             return new Queued(taskId, topicId, identifier, state, priority, runAt, attempt, null, null, dedupKey,

@@ -42,6 +42,7 @@ import io.github.khopland.pgtasks.admin.NodeView;
 import io.github.khopland.pgtasks.admin.QueueCounts;
 import io.github.khopland.pgtasks.admin.QueueState;
 import io.github.khopland.pgtasks.admin.TaskQuery;
+import io.github.khopland.pgtasks.admin.TaskSearch;
 import io.github.khopland.pgtasks.admin.TaskView;
 import io.github.khopland.pgtasks.admin.TopicSnapshot;
 import io.github.khopland.pgtasks.spi.ExtensionEntry;
@@ -900,6 +901,18 @@ public final class InMemoryTaskStore implements TaskStore {
         return revived.stream().map(Rows.Queued::taskId).toList();
     }
 
+    @Override
+    public boolean reviveWithPayload(StoreTransaction transaction, int topicId, long taskId, String payload, @Nullable String payloadType) {
+        MemoryTransaction memory = memory(transaction);
+        Objects.requireNonNull(payload, "payload");
+        Rows.Queued row = queue.get(taskId);
+        if (row == null || row.topicId() != topicId || row.state() != QueueState.DEAD_LETTER) {
+            return false;
+        }
+        putQueued(memory, row.with(QueueState.READY, null, 0, null, null).withoutFailures().withPayload(payload, payloadType));
+        return true;
+    }
+
     private boolean keepsHistory(int topicId, Outcome outcome) {
         Rows.Topic topic = topics.get(topicId);
         if (topic == null || topic.retention() == null) {
@@ -1028,6 +1041,26 @@ public final class InMemoryTaskStore implements TaskStore {
         }
         for (Rows.Task task : tasks.values()) {
             if (task.id() == rootId || Objects.equals(task.rootId(), rootId)) {
+                byId.putIfAbsent(task.id(), finishedView(task));
+            }
+        }
+        return byId.values().stream().limit(limit).toList();
+    }
+
+    @Override
+    public List<TaskView> search(StoreTransaction transaction, TaskSearch search, int limit) {
+        memory(transaction);
+        if (limit < 1) {
+            return List.of();
+        }
+        Map<Long, TaskView> byId = new TreeMap<>(Comparator.reverseOrder());
+        for (Rows.Queued row : queue.values()) {
+            if (search.matches(row.taskId(), row.identifier(), row.reference())) {
+                byId.put(row.taskId(), queuedView(row));
+            }
+        }
+        for (Rows.Task task : tasks.values()) {
+            if (search.matches(task.id(), task.identifier(), task.reference())) {
                 byId.putIfAbsent(task.id(), finishedView(task));
             }
         }

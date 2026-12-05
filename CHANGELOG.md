@@ -7,6 +7,33 @@ applies itself.
 
 ## [Unreleased]
 
+### Added
+
+- Edit & revive a dead letter: `TaskAdmin.reviveWithPayload(topic, id, payload[, payloadType])`
+  revives one dead letter of the topic with a new payload in one update. The payload must decode
+  with the topic's `PayloadCodec` (as the stored or new payload type) and fit `maxPayloadLength`,
+  so it runs on a node that processes the topic. Suspended tasks aren't taken. Operator action
+  `POST .../tasks/{id}/revive-with-payload` (`payload`, optional `payloadType`), needing both the
+  mutate and the read-values permission, and an "Edit & revive…" dialog on the dashboard. The
+  audit event records `payloadEdited=true` and the SHA-256 and length of the old and new payload,
+  never the payloads.
+- Replay: `TaskAdmin.replay(id)` pushes a finished task or a dead letter again with its topic,
+  identifier, payload, payload type, headers, reference and priority, appended with no dedup key,
+  as a child of the original that keeps its root. Operator action `POST .../tasks/{id}/replay` and
+  a "Replay…" button on the dashboard.
+- Search every topic by reference or identifier: `TaskSearch`, `TaskAdmin.search(search, limit)`,
+  `TaskStore.search(...)` over the queue, history and archive (partitioned history included),
+  highest id first and paged by `before`. `GET .../tasks?reference=&identifier=&before=&limit=`, and
+  a "Find tasks in every topic" box on the dashboard's overview. It uses the existing per-topic
+  reference and identifier indexes; no migration.
+
+### Changed
+
+- SPI: `TaskStore` gains `reviveWithPayload(...)` and `search(...)`, which store implementations
+  must add.
+- Spring: `TaskEndpoint.act(...)` takes `payload` and `payloadType` parameters (binary break for
+  code that calls it directly).
+
 ## [0.3.0] - 2026-12-05
 
 > **Pre-1.0 schema & API reset:** `0.3.0` consolidates and redesigns the database schema into a

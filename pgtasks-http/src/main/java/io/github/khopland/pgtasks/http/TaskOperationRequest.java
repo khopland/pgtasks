@@ -46,7 +46,10 @@ public final class TaskOperationRequest {
         return new TaskOperationRequest(TaskOperation.READ_VALUES, topic, null, null);
     }
 
-    /** Request to mutate tasks on a topic ({@code revive}, {@code discard}, {@code release}, {@code run-now}, {@code cancel}). */
+    /**
+     * Request to mutate tasks on a topic ({@code revive}, {@code discard}, {@code release}, {@code run-now}, {@code cancel}),
+     * or one task of it ({@code revive-with-payload}, {@code replay}).
+     */
     public static TaskOperationRequest mutateTasks(String topic, String action) {
         return new TaskOperationRequest(TaskOperation.MUTATE_TASKS, Objects.requireNonNull(topic, "topic"),
             Objects.requireNonNull(action, "action"), null);

@@ -188,8 +188,11 @@ POST   /actuator/tasks/topics/{topic}/cancel             unfinished tasks but ac
 POST   /actuator/tasks/topics/{topic}/pause | resume     no node claims from it until it is resumed: {}
 POST   /actuator/tasks/topics/{topic}/purge              {"outcome": "succeeded", "before": "2026-01-01T00:00:00Z"}
 DELETE /actuator/tasks/topics/{topic}                    a topic no longer used, with its history
+GET    /actuator/tasks/tasks?reference=&identifier=&before=&limit=   tasks of every topic, finished or not, newest first
 GET    /actuator/tasks/tasks/{id}                        a task
 GET    /actuator/tasks/tasks/{id}/flow                   all queued, finished, and archived tasks in the task's flow
+POST   /actuator/tasks/tasks/{id}/revive-with-payload    a dead letter with an edited payload: {"payload": "{...}"}, and "payloadType" to change it
+POST   /actuator/tasks/tasks/{id}/replay                 the task pushed again as its child: {}
 GET    /actuator/tasks/extensions/{view}                 an extension's view with its rows, and the actions it offers
 POST   /actuator/tasks/extensions/{view}/{action}        an extension's action: {"key": "..."} on a row, or {"topic": "orders"}
 ```
@@ -217,8 +220,8 @@ can still tell failures apart and revive them by type. Everything here is also l
 ### Operator authorization and audit
 
 To let support staff inspect queues without changing tasks, restrict mutating actions (`revive`,
-`discard`, `release`, `run-now`, `cancel`, `pause`, `resume`, `purge`, `delete` and extension
-actions) to specific roles:
+`revive-with-payload`, `replay`, `discard`, `release`, `run-now`, `cancel`, `pause`, `resume`,
+`purge`, `delete` and extension actions) to specific roles:
 
 ```yaml
 management:
@@ -293,11 +296,17 @@ Then open `http://<host>/pgtasks/`. It shows:
 - **Finished tasks** (on the topic page): search finished history by identifier, reference, outcome,
   a header, error, and when tasks were pushed or completed. Shown newest completed first by default
   (with a toggle for oldest first), paged by keyset cursor, with a "List recent" shortcut.
+- **Find tasks in every topic** (on the overview): by reference or identifier, finished or not,
+  newest first, paged. Runs when you ask, not on every refresh.
 - **Task**: look one up by id in the header, with its error. Run it now if it is delayed or
-  retrying, and cancel it if it hasn't finished and isn't running.
+  retrying, and cancel it if it hasn't finished and isn't running. A dead letter has
+  "Edit & revive…", which opens its payload in an editor and shows the server's error there if the
+  topic's codec refuses it; it is hidden when payloads are hidden from you. A finished task or a
+  dead letter has "Replay…".
 
-Cancels, discards, purges and deletes ask for confirmation, and the ones that can't be undone at scale
-(discarding every dead letter, purging, deleting a topic) ask you to type the topic's name.
+Cancels, discards, replays, purges and deletes ask for confirmation, and the ones that can't be undone at scale
+(discarding every dead letter, purging, deleting a topic) ask you to type the topic's name; an edited
+payload asks you to type the task's id.
 "Live" refreshes the page every 10 seconds.
 
 **Security.** The page holds no data and has no server logic of its own: it reads and changes
@@ -506,6 +515,47 @@ their values only where `show-values` allows.
 2. Fix the cause and deploy the fix.
 3. Revive by error type and time range, or by ids. Discard what should never run. Nothing
    revives or discards every dead letter of a topic without `"all": "true"`.
+
+### Fixing a dead letter's payload
+
+When the payload is what's wrong (a bad value, a field the new version needs), revive the dead
+letter with an edited one: `admin().reviveWithPayload(topic, id, payload)` (or with a
+`payloadType` to change the stored one), the endpoint's `revive-with-payload` action, or
+"Edit & revive…" on the task's page.
+
+- The new payload must decode with the topic's `PayloadCodec`, as the payload type it will be
+  stored with, and fit `maxPayloadLength`; otherwise nothing changes and the API answers 400 with
+  the codec's message. So it runs on a node that processes the topic; another node refuses (409).
+- Only a dead letter of that topic is taken, not a suspended task: release that one, and push it
+  again with `Insertion.REPLACE` if its payload must change. Anything else answers 409.
+- The payload and the revive are one update: the task becomes ready with its attempts and failures
+  reset, as a revive does, and workers wake at commit.
+- It needs the right to mutate tasks and to see values (`show-values`), since the editor shows the
+  payload. The audit event says `payloadEdited=true` with the SHA-256 and length of the payload
+  before and after, never the payloads themselves.
+
+### Replaying a task
+
+To run a task again — a finished one whose effect was lost, or a dead letter you want to retry
+beside the original — replay it: `admin().replay(id)`, the endpoint's `replay` action, or
+"Replay…" on the task's page. It returns the new task's id.
+
+- The new task has the original's topic, identifier, payload and payload type, headers, reference
+  and priority. Its parent is the original, and it keeps the original's root, so it shows in the
+  original's flow.
+- It is appended (`Insertion.APPEND`) with no dedup key, so it runs even when the original's
+  identifier is still queued or deduplicated. Push hooks and observers don't run: it is the stored
+  task again, not a new push from code.
+- Only a finished task or a dead letter can be replayed; one that will still run is refused (409).
+  The original stays as it was.
+
+### Finding a task in every topic
+
+When you only have a reference (a request id, an order number) or an identifier, search every
+topic for it: `admin().search(TaskSearch.byReference("req-7"), 50)`, `GET .../tasks?reference=`,
+or the overview's search box. It reads unfinished tasks, history and the archive, newest (highest
+id) first; page with `before` (`next` in the response). Each topic's reference and identifier
+indexes serve it, so it needs no new index.
 
 ## Suspended tasks
 
