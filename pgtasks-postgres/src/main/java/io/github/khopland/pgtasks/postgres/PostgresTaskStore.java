@@ -1905,22 +1905,23 @@ public final class PostgresTaskStore implements TaskStore {
              ResultSet resultSet = statement.executeQuery()) {
             while (resultSet.next()) {
                 String label = resultSet.getString(2);
-                Optional<Outcome> outcome = Arrays.stream(Outcome.values())
-                    .filter(candidate -> candidate.label().equals(label))
-                    .findFirst();
-                if (outcome.isPresent()) {
-                    Retention parsed;
-                    try {
-                        parsed = Retention.parse(resultSet.getString(3));
-                    } catch (IllegalArgumentException e) {
-                        LOGGER.warn("Topic {} keeps its {} tasks forever: its retention '{}' is invalid", resultSet.getInt(1), label,
-                            resultSet.getString(3));
-                        continue;
-                    }
-                    if (!parsed.isForever()) {
-                        result.computeIfAbsent(resultSet.getInt(1), ignored -> new EnumMap<>(Outcome.class))
-                            .put(outcome.get(), parsed);
-                    }
+                Outcome outcome;
+                try {
+                    outcome = Outcome.of(label);
+                } catch (IllegalArgumentException ignored) {
+                    continue;
+                }
+                Retention parsed;
+                try {
+                    parsed = Retention.parse(resultSet.getString(3));
+                } catch (IllegalArgumentException e) {
+                    LOGGER.warn("Topic {} keeps its {} tasks forever: its retention '{}' is invalid", resultSet.getInt(1), label,
+                        resultSet.getString(3));
+                    continue;
+                }
+                if (!parsed.isForever()) {
+                    result.computeIfAbsent(resultSet.getInt(1), ignored -> new EnumMap<>(Outcome.class))
+                        .put(outcome, parsed);
                 }
             }
         }
@@ -2321,6 +2322,7 @@ public final class PostgresTaskStore implements TaskStore {
 
     private static TaskView taskView(ResultSet resultSet) throws SQLException {
         long id = resultSet.getLong("id");
+        String previousOutcome = resultSet.getString("previous_outcome");
         return TaskView.builder(resultSet.getString("topic"), id, resultSet.getString("identifier"),
                 resultSet.getString("state"), requiredInstant(resultSet, "created_at"))
             .finished(resultSet.getBoolean("finished"))
@@ -2335,7 +2337,7 @@ public final class PostgresTaskStore implements TaskStore {
             .payloadType(resultSet.getString("payload_type"))
             .output(resultSet.getString("output"))
             .error(resultSet.getString("error"))
-            .previousOutcome(resultSet.getString("previous_outcome"))
+            .previousOutcome(previousOutcome == null ? null : Outcome.of(previousOutcome))
             .completedAt(instant(resultSet, "completed_at"))
             .failures(resultSet.getInt("failures"))
             .firstFailedAt(instant(resultSet, "first_failed_at"))

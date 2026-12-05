@@ -407,7 +407,7 @@ final class DefaultTasks implements Tasks {
                 Map<String, String> headers = new LinkedHashMap<>();
                 boolean hasPayload = false;
                 if (existing != null && merger != null) {
-                    payload = existing.payload() == null ? null : codec.decode(existing.payload());
+                    payload = existing.payload() == null ? null : codec.decode(existing.payload(), existing.payloadType());
                     reference = existing.reference();
                     headers.putAll(existing.headers());
                     hasPayload = true;

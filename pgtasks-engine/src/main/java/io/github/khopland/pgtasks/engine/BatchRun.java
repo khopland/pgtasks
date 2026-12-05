@@ -129,7 +129,7 @@ final class BatchRun<T> {
         for (ClaimedTask claim : claimed) {
             @Nullable T payload;
             try {
-                payload = claim.payload() == null ? null : topic.codec().decode(claim.payload());
+                payload = claim.payload() == null ? null : topic.codec().decode(claim.payload(), claim.payloadType());
             } catch (RuntimeException | LinkageError e) {
                 Task<T> undecoded = task(claim, null);
                 all.add(undecoded);

@@ -4,6 +4,8 @@ import java.time.Instant;
 import java.util.Map;
 import java.util.Objects;
 
+import io.github.khopland.pgtasks.Outcome;
+
 import org.jspecify.annotations.Nullable;
 
 /** A task, unfinished or not. */
@@ -25,7 +27,7 @@ public final class TaskView {
     private final @Nullable String payloadType;
     private final @Nullable String output;
     private final @Nullable String error;
-    private final @Nullable String previousOutcome;
+    private final @Nullable Outcome previousOutcome;
     private final Instant createdAt;
     private final @Nullable Instant completedAt;
     private final int failures;
@@ -90,6 +92,16 @@ public final class TaskView {
         return finished;
     }
 
+    /** The queue state if unfinished, or null if the task has finished. */
+    public @Nullable QueueState queueState() {
+        return finished ? null : QueueState.of(state);
+    }
+
+    /** The terminal outcome if finished, or null if the task is still in the queue. */
+    public @Nullable Outcome outcome() {
+        return finished ? Outcome.of(state) : null;
+    }
+
     /** The current attempt if unfinished, otherwise the attempts it took. */
     public int attempt() {
         return attempt;
@@ -146,7 +158,7 @@ public final class TaskView {
     }
 
     /** For a finished task a {@code REPLACE} push marked redundant, the outcome it had, or null. */
-    public @Nullable String previousOutcome() {
+    public @Nullable Outcome previousOutcome() {
         return previousOutcome;
     }
 
@@ -237,7 +249,7 @@ public final class TaskView {
         private @Nullable String payloadType;
         private @Nullable String output;
         private @Nullable String error;
-        private @Nullable String previousOutcome;
+        private @Nullable Outcome previousOutcome;
         private @Nullable Instant completedAt;
         private int failures;
         private @Nullable Instant firstFailedAt;
@@ -324,7 +336,7 @@ public final class TaskView {
         }
 
         /** Sets the previous outcome before a {@code REPLACE} push marked the task redundant. */
-        public Builder previousOutcome(@Nullable String previousOutcome) {
+        public Builder previousOutcome(@Nullable Outcome previousOutcome) {
             this.previousOutcome = previousOutcome;
             return this;
         }

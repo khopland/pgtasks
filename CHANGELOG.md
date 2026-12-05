@@ -8,6 +8,15 @@ break the API; the schema only ever moves forward, with migrations the store app
 
 ### Added
 
+- Versioned payload decoding (`PayloadCodec.decode(String data, @Nullable String payloadType)`):
+  added a default 2-arg `decode` method on `PayloadCodec`, threaded `payload_type` through
+  `BatchRun`, `DefaultTasks` coalescing/merging, and `PayloadCodec.gzip(...)` so codecs can
+  dispatch across schema versions.
+- Pre-1.0 value-type & enum polish: added typed `TaskView.queueState()` (`@Nullable QueueState`)
+  and `TaskView.outcome()` (`@Nullable Outcome`), changed `TaskView.previousOutcome()` to return
+  `@Nullable Outcome`, and converted remaining extensible `public record` types (`Pushed`,
+  `TopicSnapshot`, `EngineHealth.StuckClaim`, `OperatorView.TopicState`, `OperatorView.Column`,
+  `OperatorView.Row`) to `final class`es.
 - Finished-task search across a topic's history: `FinishedQuery` (with `Order.NEWEST_FIRST`
   default, `Order.OLDEST_FIRST`, and keyset `FinishedQuery.Cursor` on `(completedAt, id)`),
   `Outcome.of(String)`, `TaskStore.finished(tx, topicId, query, limit)`, `TaskAdmin.finished(topic, query, limit)`,

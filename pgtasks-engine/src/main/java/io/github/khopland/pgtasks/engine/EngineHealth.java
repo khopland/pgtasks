@@ -52,12 +52,73 @@ public final class EngineHealth {
         DISCONNECTED
     }
 
-    /**
-     * A claim whose handler ignored cancellation after the batch deadline and still runs.
-     *
-     * @param running how long since it was claimed
-     */
-    public record StuckClaim(String topic, long taskId, int attempt, Instant claimedAt, Duration running) {
+    /** A claim whose handler ignored cancellation after the batch deadline and still runs. */
+    public static final class StuckClaim {
+
+        private final String topic;
+        private final long taskId;
+        private final int attempt;
+        private final Instant claimedAt;
+        private final Duration running;
+
+        /**
+         * Creates a stuck claim entry.
+         *
+         * @param running how long since it was claimed
+         */
+        public StuckClaim(String topic, long taskId, int attempt, Instant claimedAt, Duration running) {
+            this.topic = Objects.requireNonNull(topic, "topic");
+            this.taskId = taskId;
+            this.attempt = attempt;
+            this.claimedAt = Objects.requireNonNull(claimedAt, "claimedAt");
+            this.running = Objects.requireNonNull(running, "running");
+        }
+
+        /** The topic's name. */
+        public String topic() {
+            return topic;
+        }
+
+        /** The task's id. */
+        public long taskId() {
+            return taskId;
+        }
+
+        /** The active attempt number. */
+        public int attempt() {
+            return attempt;
+        }
+
+        /** When the claim started. */
+        public Instant claimedAt() {
+            return claimedAt;
+        }
+
+        /** How long since it was claimed. */
+        public Duration running() {
+            return running;
+        }
+
+        @Override
+        public boolean equals(@Nullable Object other) {
+            return other instanceof StuckClaim that
+                && taskId == that.taskId
+                && attempt == that.attempt
+                && topic.equals(that.topic)
+                && claimedAt.equals(that.claimedAt)
+                && running.equals(that.running);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(topic, taskId, attempt, claimedAt, running);
+        }
+
+        @Override
+        public String toString() {
+            return "StuckClaim[topic=" + topic + ", taskId=" + taskId + ", attempt=" + attempt
+                + ", claimedAt=" + claimedAt + ", running=" + running + "]";
+        }
     }
 
     /** Whether the engine is started and not stopped. */
