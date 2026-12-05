@@ -69,32 +69,6 @@ final class PartitionedHistoryManager {
         CREATE INDEX task_id_idx ON ${pgtasks_schema}.task (id);
         """;
 
-    private static final String ARCHIVE_TABLE_DDL = """
-        CREATE TABLE IF NOT EXISTS ${pgtasks_schema}.task_archive (
-            id                bigint PRIMARY KEY,
-            topic_id          integer NOT NULL REFERENCES ${pgtasks_schema}.topic (id),
-            identifier        text NOT NULL,
-            reference         text,
-            payload           text,
-            payload_type      text,
-            parent_id         bigint,
-            root_id           bigint,
-            headers           jsonb,
-            created_at        timestamptz NOT NULL,
-            outcome           ${pgtasks_schema}.task_outcome NOT NULL,
-            previous_outcome  ${pgtasks_schema}.task_outcome,
-            output            text,
-            error             jsonb,
-            attempts          integer NOT NULL DEFAULT 0,
-            completed_at      timestamptz NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS task_archive_identifier_idx ON ${pgtasks_schema}.task_archive (topic_id, identifier, id);
-        CREATE INDEX IF NOT EXISTS task_archive_reference_idx ON ${pgtasks_schema}.task_archive (topic_id, reference, id) WHERE reference IS NOT NULL;
-        CREATE INDEX IF NOT EXISTS task_archive_topic_completed_idx ON ${pgtasks_schema}.task_archive (topic_id, completed_at DESC, id DESC);
-        CREATE INDEX IF NOT EXISTS task_archive_completed_idx ON ${pgtasks_schema}.task_archive (topic_id, outcome, completed_at DESC, id DESC);
-        CREATE INDEX IF NOT EXISTS task_archive_root_idx ON ${pgtasks_schema}.task_archive (root_id, id) WHERE root_id IS NOT NULL;
-        """;
-
     private record ChildPartition(String name, @Nullable Instant lower, @Nullable Instant upper, boolean detachPending) {
         boolean hasBounds() {
             return lower != null && upper != null;
@@ -131,12 +105,9 @@ final class PartitionedHistoryManager {
             if (relkind == null) {
                 applyPartitionedV001(connection, schema, history, now);
             } else {
-                // Already partitioned: ensure archive table (if requested) and initial partitions exist.
+                // Already partitioned: ensure upcoming partitions exist.
                 connection.setAutoCommit(false);
                 try {
-                    if (history.evacuateToArchive()) {
-                        applyScript(connection, ARCHIVE_TABLE_DDL, schema);
-                    }
                     ensurePartitions(connection, schema, history, now);
                     connection.commit();
                 } catch (SQLException | RuntimeException e) {
@@ -188,9 +159,6 @@ final class PartitionedHistoryManager {
             }
             if (!replacedTask) {
                 throw new IllegalStateException("Could not locate CREATE TABLE " + schema + ".task in V001__tasks_schema.sql");
-            }
-            if (history.evacuateToArchive()) {
-                applyScript(connection, ARCHIVE_TABLE_DDL, schema);
             }
             ensurePartitions(connection, schema, history, now);
 
@@ -522,16 +490,19 @@ final class PartitionedHistoryManager {
                 int id = rs.getInt(1);
                 String label = rs.getString(2);
                 String value = rs.getString(3);
-                Outcome outcome = outcomeByLabel(label);
-                if (outcome != null) {
-                    try {
-                        Map<Outcome, Retention> map = policies.get(id);
-                        if (map != null) {
-                            map.put(outcome, Retention.parse(value));
-                        }
-                    } catch (IllegalArgumentException e) {
-                        LOGGER.warn("Topic {} has invalid retention '{}' for {}; treating as forever", id, value, label);
+                Outcome outcome;
+                try {
+                    outcome = Outcome.of(label);
+                } catch (IllegalArgumentException ignored) {
+                    continue;
+                }
+                try {
+                    Map<Outcome, Retention> map = policies.get(id);
+                    if (map != null) {
+                        map.put(outcome, Retention.parse(value));
                     }
+                } catch (IllegalArgumentException e) {
+                    LOGGER.warn("Topic {} has invalid retention '{}' for {}; treating as forever", id, value, label);
                 }
             }
         }
@@ -539,15 +510,6 @@ final class PartitionedHistoryManager {
         names.forEach((id, name) -> result.add(new TopicPolicy(id, name, Objects.requireNonNull(policies.get(id)))));
         result.sort(Comparator.comparingInt(TopicPolicy::id));
         return result;
-    }
-
-    private static @Nullable Outcome outcomeByLabel(String label) {
-        for (Outcome outcome : Outcome.values()) {
-            if (outcome.label().equals(label)) {
-                return outcome;
-            }
-        }
-        return null;
     }
 
     private static @Nullable String taskRelkind(Connection connection, String schema) throws SQLException {
@@ -585,12 +547,6 @@ final class PartitionedHistoryManager {
              ResultSet rs = stmt.executeQuery("SELECT clock_timestamp()")) {
             rs.next();
             return Objects.requireNonNull(rs.getObject(1, OffsetDateTime.class)).toInstant();
-        }
-    }
-
-    private static void applyScript(Connection connection, String sqlTemplate, String schema) throws SQLException {
-        for (String stmt : SqlStatements.split(TaskSchema.render(sqlTemplate, schema))) {
-            SchemaMigrator.execute(connection, stmt);
         }
     }
 }

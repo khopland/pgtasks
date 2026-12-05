@@ -87,6 +87,32 @@ CREATE INDEX task_topic_completed_idx ON ${pgtasks_schema}.task (topic_id, compl
 -- Results by outcome/period and retention: one outcome's rows ordered for both purge and finished search.
 CREATE INDEX task_completed_idx ON ${pgtasks_schema}.task (topic_id, outcome, completed_at DESC, id DESC);
 
+-- Long-term archive for finished tasks evacuated before a partitioned history drop. Stays empty
+-- when history is unpartitioned so every node, migration tool and task_view shares one schema.
+CREATE TABLE ${pgtasks_schema}.task_archive (
+    id                bigint PRIMARY KEY,
+    topic_id          integer NOT NULL REFERENCES ${pgtasks_schema}.topic (id),
+    identifier        text NOT NULL,
+    reference         text,
+    payload           text,
+    payload_type      text,
+    parent_id         bigint,
+    root_id           bigint,
+    headers           jsonb,
+    created_at        timestamptz NOT NULL,
+    outcome           ${pgtasks_schema}.task_outcome NOT NULL,
+    previous_outcome  ${pgtasks_schema}.task_outcome,
+    output            text,
+    error             jsonb,
+    attempts          integer NOT NULL DEFAULT 0,
+    completed_at      timestamptz NOT NULL
+);
+CREATE INDEX task_archive_identifier_idx ON ${pgtasks_schema}.task_archive (topic_id, identifier, id);
+CREATE INDEX task_archive_reference_idx ON ${pgtasks_schema}.task_archive (topic_id, reference, id) WHERE reference IS NOT NULL;
+CREATE INDEX task_archive_root_idx ON ${pgtasks_schema}.task_archive (root_id, id) WHERE root_id IS NOT NULL;
+CREATE INDEX task_archive_topic_completed_idx ON ${pgtasks_schema}.task_archive (topic_id, completed_at DESC, id DESC);
+CREATE INDEX task_archive_completed_idx ON ${pgtasks_schema}.task_archive (topic_id, outcome, completed_at DESC, id DESC);
+
 -- Hot, self-contained table for unfinished tasks.
 CREATE TABLE ${pgtasks_schema}.queue (
     task_id          bigint PRIMARY KEY DEFAULT nextval('${pgtasks_schema}.task_id_seq'),

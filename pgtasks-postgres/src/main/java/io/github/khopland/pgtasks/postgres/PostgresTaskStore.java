@@ -109,7 +109,7 @@ public final class PostgresTaskStore implements TaskStore {
     private final NamedSql flowQueued, flowHistory, flowArchive;
     private final NamedSql countQueue, activeClaims, settledClaims, purge, purgeAll, purgeAllArchive, snapshot, snapshots, claimPlanning;
     private final NamedSql lockWaiting, updateWaiting, updateWaitingByCaller;
-    private final NamedSql deadLetters, revive, discard, notifyReady, notifyChannel, lockTopic, topicHasTasks, topicHasArchiveTasks, deleteTopic;
+    private final NamedSql deadLetters, revive, discard, notifyReady, notifyChannel, lockTopic, topicHasTasks, deleteTopic;
     private final NamedSql searchTasks, makeReady, cancel;
     private final NamedSql deleteDeadNodes, deregisterNode, listNodes;
     private final NamedSql lead, resign, setRetention, retention;
@@ -690,9 +690,7 @@ public final class PostgresTaskStore implements TaskStore {
         topicHasTasks = sql("""
             SELECT EXISTS (SELECT 1 FROM pgtasks.queue WHERE topic_id = :topic::integer)
                 OR EXISTS (SELECT 1 FROM pgtasks.task WHERE topic_id = :topic::integer)
-            """);
-        topicHasArchiveTasks = sql("""
-            SELECT EXISTS (SELECT 1 FROM pgtasks.task_archive WHERE topic_id = :topic::integer)
+                OR EXISTS (SELECT 1 FROM pgtasks.task_archive WHERE topic_id = :topic::integer)
             """);
         deleteTopic = sql("""
             WITH counts AS (DELETE FROM pgtasks.topic_count WHERE topic_id = :topic::integer)
@@ -1781,7 +1779,7 @@ public final class PostgresTaskStore implements TaskStore {
         try (PreparedStatement statement = purgeAll.prepare(connection, NamedSql.parameters().set("topic", topicId).set("limit", limit))) {
             deleted = statement.executeUpdate();
         }
-        if (deleted < limit && history.isPartitioned() && history.evacuateToArchive()) {
+        if (deleted < limit) {
             try (PreparedStatement statement = purgeAllArchive.prepare(connection,
                 NamedSql.parameters().set("topic", topicId).set("limit", limit - deleted))) {
                 deleted += statement.executeUpdate();
@@ -1803,14 +1801,6 @@ public final class PostgresTaskStore implements TaskStore {
             tasks.next();
             if (tasks.getBoolean(1)) {
                 return false;
-            }
-        }
-        if (history.isPartitioned() && history.evacuateToArchive()) {
-            try (PreparedStatement check = topicHasArchiveTasks.prepare(connection, topic); ResultSet tasks = check.executeQuery()) {
-                tasks.next();
-                if (tasks.getBoolean(1)) {
-                    return false;
-                }
             }
         }
         try (PreparedStatement delete = deleteTopic.prepare(connection, topic)) {
@@ -1959,13 +1949,10 @@ public final class PostgresTaskStore implements TaskStore {
                 return Optional.of(taskView(resultSet));
             }
         }
-        if (history.isPartitioned() && history.evacuateToArchive()) {
-            try (PreparedStatement statement = findArchive.prepare(connection, params);
-                 ResultSet resultSet = statement.executeQuery()) {
-                return resultSet.next() ? Optional.of(taskView(resultSet)) : Optional.empty();
-            }
+        try (PreparedStatement statement = findArchive.prepare(connection, params);
+             ResultSet resultSet = statement.executeQuery()) {
+            return resultSet.next() ? Optional.of(taskView(resultSet)) : Optional.empty();
         }
-        return Optional.empty();
     }
 
     @Override
@@ -1978,9 +1965,7 @@ public final class PostgresTaskStore implements TaskStore {
         Map<Long, TaskView> byId = new java.util.TreeMap<>();
         readViews(connection, flowQueued, params, byId);
         readViews(connection, flowHistory, params, byId);
-        if (history.isPartitioned() && history.evacuateToArchive()) {
-            readViews(connection, flowArchive, params, byId);
-        }
+        readViews(connection, flowArchive, params, byId);
         return byId.values().stream().limit(limit).toList();
     }
 
@@ -2046,14 +2031,11 @@ public final class PostgresTaskStore implements TaskStore {
         Connection connection = transaction.connection();
         Map<Long, TaskView> byId = new LinkedHashMap<>();
         readViews(connection, finishedSql("task", query), params, byId);
-        if (history.isPartitioned() && history.evacuateToArchive()) {
-            readViews(connection, finishedSql("task_archive", query), params, byId);
-            return byId.values().stream()
-                .sorted(query.comparator())
-                .limit(effectiveLimit)
-                .toList();
-        }
-        return List.copyOf(byId.values());
+        readViews(connection, finishedSql("task_archive", query), params, byId);
+        return byId.values().stream()
+            .sorted(query.comparator())
+            .limit(effectiveLimit)
+            .toList();
     }
 
     private NamedSql finishedSql(String table, FinishedQuery query) {

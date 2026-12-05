@@ -64,7 +64,7 @@ final class PlanAudit {
     private static final Pattern ANY_SCAN = Pattern.compile("Scan(?: Backward)?(?: using \\S+)? on (\\w+)\\b.*\\(actual ");
     private static final Pattern REMOVED = Pattern.compile("Rows Removed by (?:Filter|Index Recheck): (\\d+(?:\\.\\d+)?)");
     private static final Pattern BUFFERS = Pattern.compile("Buffers: shared(?: hit=(\\d+))?(?: read=(\\d+))?");
-    private static final Set<String> RELATIONS = Set.of("queue", "task");
+    private static final Set<String> RELATIONS = Set.of("queue", "task", "task_archive");
 
     /** What a plan read of the queue and task tables. */
     record Usage(long rows, long buffers) {
