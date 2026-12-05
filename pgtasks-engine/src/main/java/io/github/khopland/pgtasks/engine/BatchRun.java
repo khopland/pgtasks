@@ -701,8 +701,10 @@ final class BatchRun<T> {
             case Decision.Failed failed -> {
                 String error = ErrorJson.of(failed.message(), failed.cause());
                 // The backoff follows the failures in a row, counted or not, so it keeps growing through an outage.
+                // A failure that asks for a minimum delay, such as an upstream's Retry-After, waits at least that long.
                 yield switch (retry.classify(failed.cause())) {
-                    case NOT_COUNTED -> Resolution.Waiting.of(WaitState.RETRYING, retry.uncountedBackoff(claim.failures() + 1, core.random()), false, error);
+                    case NOT_COUNTED -> Resolution.Waiting.of(WaitState.RETRYING,
+                        atLeast(retry.uncountedBackoff(claim.failures() + 1, core.random()), failed.atLeast()), false, error);
                     case DEAD_LETTER -> {
                         taskFaults.add(claim.id());
                         yield Resolution.Waiting.of(WaitState.DEAD_LETTER, null, true, error);
@@ -710,9 +712,10 @@ final class BatchRun<T> {
                     // A probe fails while a gate holds the topic back: likely for what made it hold, not for the task.
                     case COUNTED -> {
                         if (asProbe) {
-                            yield Resolution.Waiting.of(WaitState.RETRYING, retry.uncountedBackoff(claim.failures() + 1, core.random()), false, error);
+                            yield Resolution.Waiting.of(WaitState.RETRYING,
+                                atLeast(retry.uncountedBackoff(claim.failures() + 1, core.random()), failed.atLeast()), false, error);
                         }
-                        Duration backoff = retry.backoff(claim.failures() + 1, core.random());
+                        Duration backoff = atLeast(retry.backoff(claim.failures() + 1, core.random()), failed.atLeast());
                         yield retry.allowsAnotherAfter(claim.attempt(), claim.firstFailedAt(), core.clock().instant(), backoff)
                             ? Resolution.Waiting.of(WaitState.RETRYING, backoff, true, error)
                             : Resolution.Waiting.of(WaitState.DEAD_LETTER, null, true, error);
@@ -721,6 +724,11 @@ final class BatchRun<T> {
             }
         };
         return Completion.of(claim.id(), claim.attempt(), resolution);
+    }
+
+    /** The backoff, or the minimum delay a failure asked for if that is longer. */
+    private static Duration atLeast(Duration backoff, @Nullable Duration atLeast) {
+        return atLeast != null && atLeast.compareTo(backoff) > 0 ? atLeast : backoff;
     }
 
     /**

@@ -1,10 +1,15 @@
 package io.github.khopland.pgtasks.engine;
 
+import java.net.ConnectException;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 import java.util.random.RandomGenerator;
 
 import io.github.khopland.pgtasks.Decision;
@@ -12,6 +17,9 @@ import io.github.khopland.pgtasks.memory.InMemoryTaskStore;
 
 import org.junit.jupiter.api.Test;
 
+import static io.github.khopland.pgtasks.engine.Retry.Kind.COUNTED;
+import static io.github.khopland.pgtasks.engine.Retry.Kind.DEAD_LETTER;
+import static io.github.khopland.pgtasks.engine.Retry.Kind.NOT_COUNTED;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -103,5 +111,102 @@ class RetryTest {
             .overrides(Map.of("topics.work.retry.give-up-after", "never"))
             .build();
         assertThat(never.topics().getFirst().settings().retry().isForever()).isTrue();
+    }
+
+    /** An HTTP failure, told apart by its status rather than its type. */
+    static final class HttpFailure extends RuntimeException {
+        final int status;
+
+        HttpFailure(int status) {
+            super("HTTP " + status);
+            this.status = status;
+        }
+    }
+
+    private static Predicate<Throwable> status(int... statuses) {
+        return e -> e instanceof HttpFailure http && Arrays.stream(statuses).anyMatch(status -> status == http.status);
+    }
+
+    @Test
+    void tests_classify_failures_of_one_type_apart() {
+        Retry retry = Retry.standard().deadLetterWhen(status(400)).notCountingWhen(status(429, 503));
+        assertThat(retry.classify(new HttpFailure(400))).isEqualTo(DEAD_LETTER);
+        assertThat(retry.classify(new HttpFailure(429))).isEqualTo(NOT_COUNTED);
+        assertThat(retry.classify(new HttpFailure(503))).isEqualTo(NOT_COUNTED);
+        assertThat(retry.classify(new HttpFailure(500))).isEqualTo(COUNTED);
+        assertThat(retry.classify(null)).as("a failure without an exception").isEqualTo(COUNTED);
+
+        Retry sql = Retry.standard().deadLetterWhen(e -> e instanceof SQLException s && "23505".equals(s.getSQLState()));
+        assertThat(sql.classify(new IllegalStateException("insert failed", new SQLException("duplicate", "23505")))).isEqualTo(DEAD_LETTER);
+        assertThat(sql.classify(new SQLException("deadlock", "40P01"))).isEqualTo(COUNTED);
+    }
+
+    @Test
+    void tests_see_the_whole_cause_chain_once_even_when_it_loops() {
+        Retry retry = Retry.standard().notCountingWhen(status(503));
+        assertThat(retry.classify(new IllegalStateException("wrapped", new RuntimeException("again", new HttpFailure(503))))).isEqualTo(NOT_COUNTED);
+
+        RuntimeException first = new RuntimeException("first");
+        RuntimeException second = new RuntimeException("second", first);
+        first.initCause(second);
+        AtomicInteger seen = new AtomicInteger();
+        Retry counting = Retry.standard().notCountingWhen(e -> seen.incrementAndGet() < 0);
+        assertThat(counting.classify(first)).isEqualTo(COUNTED);
+        assertThat(seen).as("each exception of the loop once").hasValue(2);
+    }
+
+    @Test
+    void dead_letter_wins_over_not_counted_whichever_was_added_first() {
+        Throwable both = new IllegalStateException("call failed", new HttpFailure(400));
+        assertThat(Retry.standard().notCounting(IllegalStateException.class).deadLetterWhen(status(400)).classify(both)).isEqualTo(DEAD_LETTER);
+        assertThat(Retry.standard().deadLetterAt(HttpFailure.class).notCountingWhen(e -> true).classify(both)).isEqualTo(DEAD_LETTER);
+        assertThat(Retry.standard().notCountingWhen(e -> true).classify(new UndecodablePayload(null, new IllegalStateException("bad json"))))
+            .as("an undecodable payload always dead-letters").isEqualTo(DEAD_LETTER);
+        assertThat(Retry.standard().notCounting(ConnectException.class).notCountingWhen(status(429)).classify(new ConnectException("down")))
+            .as("types and tests add up").isEqualTo(NOT_COUNTED);
+    }
+
+    @Test
+    void a_test_that_throws_doesnt_match() {
+        Predicate<Throwable> broken = e -> {
+            throw new IllegalStateException("bug in the test");
+        };
+        Retry retry = Retry.standard().deadLetterWhen(broken).notCountingWhen(broken).notCountingWhen(status(503));
+        assertThat(retry.classify(new HttpFailure(500))).isEqualTo(COUNTED);
+        assertThat(retry.classify(new HttpFailure(503))).as("the tests after it still run").isEqualTo(NOT_COUNTED);
+        assertThat(Retry.standard().deadLetterWhen(e -> {
+            throw new StackOverflowError();
+        }).classify(new HttpFailure(400))).isEqualTo(COUNTED);
+        assertThatThrownBy(() -> Retry.standard().notCountingWhen(null)).isInstanceOf(NullPointerException.class);
+    }
+
+    @Test
+    void policies_with_the_same_types_are_equal_and_with_a_lambda_only_to_themselves() {
+        assertThat(Retry.standard().notCounting(ConnectException.class).deadLetterAt(IllegalArgumentException.class))
+            .isEqualTo(Retry.standard().notCounting(ConnectException.class).deadLetterAt(IllegalArgumentException.class))
+            .hasSameHashCodeAs(Retry.standard().notCounting(ConnectException.class).deadLetterAt(IllegalArgumentException.class))
+            .isNotEqualTo(Retry.standard().deadLetterAt(ConnectException.class).notCounting(IllegalArgumentException.class));
+        assertThat(Retry.standard().notCounting(ConnectException.class).toString())
+            .endsWith("notCounting=[java.net.ConnectException], deadLetter=[]]");
+
+        Predicate<Throwable> test = status(429);
+        assertThat(Retry.standard().notCountingWhen(test)).as("the same instance").isEqualTo(Retry.standard().notCountingWhen(test));
+        assertThat(Retry.standard().notCountingWhen(test).attempts(3)).isEqualTo(Retry.standard().attempts(3).notCountingWhen(test));
+        assertThat(Retry.standard().notCountingWhen(status(429))).as("another lambda").isNotEqualTo(Retry.standard().notCountingWhen(status(429)));
+        assertThat(Retry.standard().notCountingWhen(test).describe()).as("the effective settings show the ramp, not the tests")
+            .isEqualTo(Retry.standard().describe());
+    }
+
+    @Test
+    void overrides_keep_the_policys_tests() throws Exception {
+        Retry inCode = Retry.standard().notCountingWhen(status(503));
+        TaskEngine engine = TaskEngine.builder().store(new InMemoryTaskStore())
+            .configure("work", tasks -> tasks.topic("work", String.class, batch -> batch.decide(task -> Decision.success()),
+                topic -> topic.retry(inCode)))
+            .overrides(Map.of("topics.work.retry.max-attempts", "5"))
+            .build();
+        Retry retry = engine.topics().getFirst().settings().retry();
+        assertThat(retry.maxAttempts()).isEqualTo(5);
+        assertThat(retry.classify(new HttpFailure(503))).isEqualTo(NOT_COUNTED);
     }
 }

@@ -7,6 +7,32 @@ applies itself.
 
 ## [Unreleased]
 
+### Added
+
+- `Retry.deadLetterWhen(Predicate<? super Throwable>)` and `Retry.notCountingWhen(Predicate<? super Throwable>)`:
+  classify failures by a test of the exception, such as an HTTP status or an SQLState on one
+  exception class, not only by type. Tests run over the cause chain like the type lists, dead
+  letters first; a test that throws counts as not matching and is logged, so it can't lose the
+  batch's completion. A policy with a test is equal only to one with the same test instance;
+  policies with types alone keep value equality.
+- `Decision.failed(Throwable, Duration atLeast)` and `Decision.failed(String, Duration atLeast)`:
+  a failure that retries no sooner than `atLeast`, such as an upstream's `Retry-After`. It is
+  classified, recorded and counted (or not) like any failure, so a 429 keeps its error and the
+  failure streak, which `later(Retry-After)` dropped; the retry waits the longer of the policy's
+  backoff and `atLeast`, and dead-letters when no attempts are left or the time budget would be
+  passed. Merging two failures keeps the first, with the longer minimum delay.
+
+### Changed
+
+- **Breaking:** `Decision.Failed` gains a third component, `@Nullable Duration atLeast`; the
+  two-argument constructor `Decision.Failed(String, Throwable)` is gone. Create failures with the
+  `Decision.failed(...)` factories.
+- **Breaking:** `Retry.notCounting()` and `Retry.deadLetterAt()` (the accessors listing the types)
+  are removed: a policy now classifies by tests, which a list of types can't show. The
+  `notCounting(Class...)` and `deadLetterAt(Class...)` builders are unchanged.
+- The order-service example and the docs answer a 429 with `failed(e, retryAfter)` and
+  `notCounting`, instead of `later(retryAfter)`.
+
 ## [0.3.0] - 2026-12-05
 
 > **Pre-1.0 schema & API reset:** `0.3.0` consolidates and redesigns the database schema into a

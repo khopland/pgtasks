@@ -41,6 +41,32 @@ class DecisionsTest {
     }
 
     @Test
+    void merging_failures_keeps_the_first_with_the_longer_minimum_delay() {
+        IllegalStateException first = new IllegalStateException("first");
+        Decision.Failed merged = (Decision.Failed) Decision.merge(Decision.failed(first, Duration.ofSeconds(1)),
+            Decision.failed("second", Duration.ofSeconds(5)));
+        assertThat(merged).isEqualTo(new Decision.Failed("first", first, Duration.ofSeconds(5)));
+
+        assertThat(Decision.merge(Decision.failed("first"), Decision.failed("second", Duration.ofSeconds(5))))
+            .as("a missing delay is the shortest").isEqualTo(new Decision.Failed("first", null, Duration.ofSeconds(5)));
+        assertThat(Decision.merge(Decision.failed("first", Duration.ofSeconds(5)), Decision.failed("second")))
+            .isEqualTo(Decision.failed("first", Duration.ofSeconds(5)));
+        assertThat(Decision.merge(Decision.failed("first", Duration.ofSeconds(5)), Decision.failed("second", Duration.ofSeconds(1))))
+            .isEqualTo(Decision.failed("first", Duration.ofSeconds(5)));
+        assertThat(Decision.merge(Decision.later(Duration.ofHours(1)), Decision.failed("failed", Duration.ofSeconds(1))))
+            .as("a failure is more severe than any wait").isEqualTo(Decision.failed("failed", Duration.ofSeconds(1)));
+    }
+
+    @Test
+    void a_minimum_delay_is_checked_like_any_wait() {
+        assertThat(Decision.failed(new IllegalStateException("x"), Duration.ZERO)).isInstanceOf(Decision.Failed.class);
+        assertThatThrownBy(() -> Decision.failed("x", Duration.ofSeconds(-1))).hasMessageContaining("atLeast must not be negative");
+        assertThatThrownBy(() -> Decision.failed("x", Duration.ofSeconds(Long.MAX_VALUE))).hasMessageContaining("at most a thousand years");
+        assertThatThrownBy(() -> Decision.failed(new IllegalStateException("x"), null)).isInstanceOf(NullPointerException.class);
+        assertThat(Decision.failed("x", Waits.MAX_DELAY)).isEqualTo(new Decision.Failed("x", null, Waits.MAX_DELAY));
+    }
+
+    @Test
     void only_success_continues() {
         assertThat(Decision.success().continues()).isTrue();
         assertThat(Decision.filtered("x").continues()).isFalse();

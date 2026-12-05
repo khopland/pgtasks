@@ -205,6 +205,7 @@ deciders that wait on a remote call per task.
 | `later(delay)` | Runs again after the delay. | no |
 | `suspended()` | Waits, out of the way of later tasks under most orderings, until it is released: by an operator (`admin().release(...)`, the endpoint or the dashboard), or by pushing it again with `REPLACE`. | no |
 | `failed(cause)` | Retried with backoff, or dead-lettered when the policy gives up. A cause the policy lists in `notCounting` doesn't count. | yes |
+| `failed(cause, atLeast)` | As `failed(cause)`, retried no sooner than `atLeast`: for an upstream's `Retry-After`. | as `failed(cause)` |
 
 A task keeps the first 65,536 characters of an output or filter reason, and the first 8,000 of a
 failure's message (and 4,000 of its stack trace). A task's payload is stored and read whole, a
@@ -235,6 +236,35 @@ Retry.standard()
     .notCounting(ConnectException.class, SocketTimeoutException.class) // the system's fault: retried, attempt not counted
     .deadLetterAt(ValidationException.class)                           // the task's fault: dead letter at once
 ```
+
+When the type isn't enough, as with HTTP statuses or SQLStates on one exception class, classify
+with a test instead. Types and tests are checked against every exception in the cause chain; the
+dead-letter ones go first, and a test that throws counts as not matching:
+
+```java
+Retry.standard()
+    .deadLetterWhen(e -> e instanceof HttpStatusCodeException http && http.getStatusCode().value() == 400)
+    .notCountingWhen(e -> e instanceof HttpStatusCodeException http
+        && (http.getStatusCode().value() == 429 || http.getStatusCode().is5xxServerError()))
+```
+
+A policy with a test is equal only to itself, or to one with the same test instance, since
+lambdas have no value equality; one with types alone is equal to any with the same settings.
+
+An upstream that says when to come back, such as a 429 with `Retry-After`, gets a failure with a
+minimum delay. It is a failure like any other: the policy counts it, doesn't, or dead-letters it,
+the error is kept on the task and the failures in a row go on, and the retry waits the longer of
+the backoff and the delay. Under a time budget, a retry the delay would put past the budget
+dead-letters the task.
+
+```java
+} catch (HttpClientErrorException.TooManyRequests e) {
+    return Decision.failed(e, retryAfter(e));   // with .notCountingWhen(...) above, not counted
+}
+```
+
+Use `later(delay)` instead to wait without failing: it keeps no error and starts the failures
+afresh.
 
 The time budget, and the growing backoff, count from the first of the task's failures in a row. A
 run that ends in `later(...)` or `suspended()` didn't fail, so the next failure starts afresh.
