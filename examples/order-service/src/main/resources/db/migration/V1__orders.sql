@@ -53,6 +53,6 @@ CREATE TABLE reconcile_run (
     stuck       int NOT NULL
 );
 
--- The pgtasks schema is migrated before this file by its own Flyway instance (PgtasksFlyway).
+-- The pgtasks schema is migrated before this file by its own Flyway instance (PgtasksConfig).
 GRANT USAGE ON SCHEMA pgtasks TO orders_app;
 GRANT EXECUTE ON FUNCTION pgtasks.create_topic(text) TO orders_app;

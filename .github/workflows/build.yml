@@ -125,7 +125,7 @@ jobs:
       - name: Test on Postgres ${{ matrix.postgres }}
         run: >-
           mvn -B -ntp verify
-          -pl pgtasks-postgres,pgtasks-engine,pgtasks-spring-boot-starter,pgtasks-rate-limit,pgtasks-circuit-breaker,pgtasks-recurring -am
+          -pl pgtasks-postgres,pgtasks-engine,pgtasks-spring-boot-starter,pgtasks-rate-limit,pgtasks-recurring,pgtasks-rollup -am
           -Dpgtasks.test.postgres.version=${{ matrix.postgres }}
       - name: Keep test reports
         if: failure()

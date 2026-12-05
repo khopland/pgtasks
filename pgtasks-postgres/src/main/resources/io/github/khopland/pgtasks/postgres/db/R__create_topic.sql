@@ -8,9 +8,6 @@
 -- fixed search_path keeps it from resolving names through the caller's path. Repeatable:
 -- re-applied whenever this file changes.
 
--- The family arguments went with topic families.
-DROP FUNCTION IF EXISTS ${pgtasks_schema}.create_topic(text, text, jsonb);
-
 CREATE OR REPLACE FUNCTION ${pgtasks_schema}.create_topic(topic_name text)
 RETURNS integer
 LANGUAGE plpgsql

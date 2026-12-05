@@ -30,7 +30,7 @@ const ROUTES = {
 
 const HIDDEN = "******";
 const REFRESH_MS = 10000;
-const OUTCOMES = ["succeeded", "filtered", "failed", "redundant", "recreated", "cancelled"];
+const OUTCOMES = ["succeeded", "filtered", "failed", "redundant", "cancelled"];
 const STATES = ["scheduled", "retrying", "ready", "active", "suspended", "dead_letter"];
 /** States shown as bad: a dead letter, and a task that finished as failed. */
 const BAD = new Set(["dead_letter", "failed"]);
@@ -1157,7 +1157,7 @@ async function taskView(idText) {
     throw e;
   }
   const hidden = [task.payload, task.output].includes(HIDDEN) || Object.values(task.headers || {}).includes(HIDDEN)
-    || (task.error && task.error.includes(HIDDEN));
+    || (typeof task.error === "string" ? task.error.includes(HIDDEN) : Boolean(task.error && task.error.message === HIDDEN));
   const fields = [
     ["Topic", topicLink(task.topic)],
     ["Identifier", h("span", { class: "mono" }, task.identifier)],

@@ -149,8 +149,6 @@ public final class PostgresTaskStore implements TaskStore {
         private SchemaMode mode = SchemaMode.MIGRATE;
         private String schema = TaskSchema.DEFAULT_SCHEMA;
         private PostgresHistory history = PostgresHistory.unpartitioned();
-        private Duration stuckTransactionTimeout = STUCK_TRANSACTION_TIMEOUT;
-        private Duration networkTimeout = NETWORK_TIMEOUT;
 
         private Builder(DataSource dataSource) {
             this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
@@ -176,7 +174,7 @@ public final class PostgresTaskStore implements TaskStore {
 
         /** Builds the store. */
         public PostgresTaskStore build() {
-            return new PostgresTaskStore(dataSource, mode, schema, history, stuckTransactionTimeout, networkTimeout);
+            return new PostgresTaskStore(dataSource, mode, schema, history, STUCK_TRANSACTION_TIMEOUT, NETWORK_TIMEOUT);
         }
     }
 
@@ -236,14 +234,13 @@ public final class PostgresTaskStore implements TaskStore {
             """);
         heartbeat = sql("UPDATE pgtasks.node SET heartbeat_at = now() WHERE id = :node RETURNING clock_timestamp()");
 
-        for (Insertion insertion : List.of(Insertion.APPEND, Insertion.SUPERSEDE, Insertion.REPLACE)) {
-            for (WakeUp wakeUp : WakeUp.values()) {
+        for (WakeUp wakeUp : WakeUp.values()) {
+            NamedSql append = sql(pushSql(Insertion.APPEND, wakeUp, true)).withGenericPlans();
+            pushes.put(new PushKey(Insertion.APPEND, wakeUp, true), append);
+            pushes.put(new PushKey(Insertion.APPEND, wakeUp, false), append);
+            for (Insertion insertion : List.of(Insertion.SUPERSEDE, Insertion.REPLACE)) {
                 for (boolean keepRedundant : new boolean[] {true, false}) {
-                    NamedSql stmt = sql(pushSql(insertion, wakeUp, keepRedundant));
-                    if (insertion == Insertion.APPEND) {
-                        stmt = stmt.withGenericPlans();
-                    }
-                    pushes.put(new PushKey(insertion, wakeUp, keepRedundant), stmt);
+                    pushes.put(new PushKey(insertion, wakeUp, keepRedundant), sql(pushSql(insertion, wakeUp, keepRedundant)));
                 }
             }
         }
@@ -1235,7 +1232,11 @@ public final class PostgresTaskStore implements TaskStore {
         boolean owned = transaction instanceof PostgresTransaction own && own.owned();
         boolean whole = new HashSet<>(Arrays.asList(identifiers)).size() > MAX_IDENTIFIER_LOCKS;
         NamedSql locks = whole ? (owned ? topicLockGuarded : topicLock) : owned ? identifierLocksGuarded : identifierLocks;
-        try (PreparedStatement statement = locks.prepare(connection, NamedSql.parameters().set("topic", topicId).array("identifiers", "text", identifiers));
+        NamedSql.Parameters parameters = NamedSql.parameters().set("topic", topicId);
+        if (!whole) {
+            parameters.array("identifiers", "text", identifiers);
+        }
+        try (PreparedStatement statement = locks.prepare(connection, parameters);
              ResultSet resultSet = statement.executeQuery()) {
             resultSet.next();
         }
@@ -1486,14 +1487,10 @@ public final class PostgresTaskStore implements TaskStore {
 
     @Override
     public List<Integer> requeueExpired(StoreTransaction transaction, int nodeId, Duration expiry, Expiries expiries) throws SQLException {
-        Connection connection = transaction.connection();
-        return topics(expire, connection, NamedSql.parameters().set("node", nodeId).set("expiry", expiry.toMillis())
-            .set("dead_at", expiries.deadLetterAt()).set("backoff", expiries.backoff().toMillis()));
-    }
-
-    private static List<Integer> topics(NamedSql sql, Connection connection, NamedSql.Parameters parameters) throws SQLException {
+        NamedSql.Parameters parameters = NamedSql.parameters().set("node", nodeId).set("expiry", expiry.toMillis())
+            .set("dead_at", expiries.deadLetterAt()).set("backoff", expiries.backoff().toMillis());
         Set<Integer> topics = new LinkedHashSet<>();
-        try (PreparedStatement statement = sql.prepare(connection, parameters);
+        try (PreparedStatement statement = expire.prepare(transaction.connection(), parameters);
              ResultSet resultSet = statement.executeQuery()) {
             while (resultSet.next()) {
                 topics.add(resultSet.getInt(1));

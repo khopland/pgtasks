@@ -81,7 +81,7 @@ in. With another tool, pass the same name the engine uses:
 
 ### Changing the schema
 
-A versioned file is frozen once a release ships it: `V001__tasks_schema.sql` since 0.1.0. **Never
+A versioned file is frozen once a release ships it. **Never
 edit a released versioned file**: databases that applied it would no longer match it. The built-in
 runner refuses to start when an applied file's checksum changed, and Flyway and Liquibase do the
 same. Add the next file instead:
@@ -113,13 +113,13 @@ same. Add the next file instead:
 
 ### Extension data
 
-Most extensions keep their state in the engine's own `extension_data` table (schema version 3):
+Most extensions keep their state in the engine's own `extension_data` table:
 one row per extension and key, written through `ExtensionContext.data()`, so they bring no table
 or migration of their own. `SELECT extension, key, value, version, updated_at FROM
 pgtasks.extension_data` shows what each extension keeps, such as the cluster rate limit's counters
 and runtime overrides (`extension = 'ClusterRateLimit'`, `<topic>` for counters and
-`override/<topic>` for active overrides) and recurring tasks' schedules
-(`extension = 'Recurring'`); the rows are the extension's, so change them through the extension
+`override/<topic>` for active overrides), recurring tasks' schedules
+(`extension = 'Recurring'`), and daily outcome rollups (`extension = 'OutcomeRollup'`); the rows are the extension's, so change them through the extension
 rather than by hand. A write holds its row's lock until its transaction ends, so the store's own
 transactions that write extension data are bound like its other locking ones: a node that goes
 silent in one is cut off after a minute.
@@ -147,7 +147,7 @@ applied or checked. [Writing an extension](extensions.md#store-capabilities) sho
 ## Postgres versions
 
 pgtasks supports PostgreSQL 17 to 19. CI runs the full build on 17 and the store TCK (plan audit
-included), the engine's Postgres tests and the starter's tests on 18 and 19.
+included), the engine's Postgres tests, the starter's tests, and the Postgres-backed extension tests on 18 and 19.
 
 17 is the floor because of plans, not syntax. The store's statements are written so that each
 reads only the rows it needs whatever the tables' statistics say, and the plan audit checks that
@@ -512,7 +512,7 @@ admin.pause("invoices");    // false if it was paused already
 admin.resume("invoices");   // false if it wasn't paused
 ```
 
-The pause is a column of the topic's row (`pgtasks.topic.paused_at`, schema version 4) that every
+The pause is a column of the topic's row (`pgtasks.topic.paused_at`) that every
 claim checks, so nothing needs to reach the other nodes for it to hold. `admin().topics()` and the
 endpoint show `pausedAt`, and the dashboard marks the topic "paused". Nodes of a version before the
 pause don't know the column and go on claiming from a paused topic: pause topics once every node

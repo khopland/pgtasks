@@ -18,6 +18,7 @@ import java.util.function.BinaryOperator;
 import java.util.function.Function;
 import java.util.function.IntConsumer;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 import io.github.khopland.pgtasks.Creation;
 import io.github.khopland.pgtasks.Insertion;
@@ -118,12 +119,31 @@ final class DefaultTasks implements Tasks {
 
     @Override
     public <T> List<Pushed> push(TopicRef<T> topic, Insertion insertion, List<Creation<T>> creations) {
-        AppTransaction transaction = requireTransaction(topic, "push");
+        return pushInCurrentTransaction(topic, insertion, creations, null, "push");
+    }
+
+    @Override
+    public <T> List<Pushed> coalesce(TopicRef<T> topic, List<Creation<T>> creations) {
+        return pushInCurrentTransaction(topic, Insertion.COALESCE, creations, null, "coalesce");
+    }
+
+    @Override
+    public <T> List<Pushed> merge(TopicRef<T> topic, List<Creation<T>> creations, BinaryOperator<T> merger) {
+        Objects.requireNonNull(merger, "merger");
+        return pushInCurrentTransaction(topic, Insertion.COALESCE, creations, merger, "merge");
+    }
+
+    private <T> List<Pushed> pushInCurrentTransaction(TopicRef<T> topic, Insertion insertion, List<Creation<T>> creations,
+                                                      @Nullable BinaryOperator<T> merger, String method) {
+        AppTransaction transaction = requireTransaction(topic, method);
         if (store.joinsApplicationTransactions()) {
             Connection connection = transaction.connection().orElseThrow(() -> new IllegalStateException(
                 "The current transaction has no JDBC connection, so a push to " + store + " can't join it."));
             Set<Integer> ready = new LinkedHashSet<>();
-            List<Pushed> results = write(join(connection), topic, insertion, creations, null, parent -> TaskObserver.Scope.NONE, ready);
+            StoreTransaction joined = store.join(connection);
+            List<Pushed> results = merger != null
+                ? writeCoalesced(joined, topic, creations, merger, ready)
+                : write(joined, topic, insertion, creations, null, parent -> TaskObserver.Scope.NONE, ready);
             transaction.afterCommit(() -> {
                 observed(topic, insertion, creations, results);
                 committed(ready);
@@ -143,59 +163,13 @@ final class DefaultTasks implements Tasks {
         }
         transaction.afterCommit(() -> {
             try {
-                independently().push(topic, insertion, held);
-            } catch (RuntimeException e) {
-                LOGGER.error("Could not store pushes to {} after the transaction committed", topic, e);
-                throw e;
-            }
-        });
-        return held.stream().map(creation -> new Pushed(creation.identifier(), Pushed.Status.PENDING, null)).toList();
-    }
-
-    @Override
-    public <T> List<Pushed> coalesce(TopicRef<T> topic, List<Creation<T>> creations) {
-        return coalesceOrMergeInCurrentTransaction(topic, creations, null);
-    }
-
-    @Override
-    public <T> List<Pushed> merge(TopicRef<T> topic, List<Creation<T>> creations, BinaryOperator<T> merger) {
-        Objects.requireNonNull(merger, "merger");
-        return coalesceOrMergeInCurrentTransaction(topic, creations, merger);
-    }
-
-    private <T> List<Pushed> coalesceOrMergeInCurrentTransaction(TopicRef<T> topic, List<Creation<T>> creations, @Nullable BinaryOperator<T> merger) {
-        AppTransaction transaction = requireTransaction(topic, merger == null ? "coalesce" : "merge");
-        if (store.joinsApplicationTransactions()) {
-            Connection connection = transaction.connection().orElseThrow(() -> new IllegalStateException(
-                "The current transaction has no JDBC connection, so a push to " + store + " can't join it."));
-            Set<Integer> ready = new LinkedHashSet<>();
-            List<Pushed> results = writeCoalesced(join(connection), topic, creations, merger, null, parent -> TaskObserver.Scope.NONE, ready, Map.of());
-            transaction.afterCommit(() -> {
-                observed(topic, Insertion.COALESCE, creations, results);
-                committed(ready);
-            });
-            return results;
-        }
-        // The store can't join the transaction: check now, store once it has committed.
-        List<Creation<T>> held = List.copyOf(creations);
-        PayloadCodec<T> codec = codec(topic);
-        held.forEach(creation -> encode(topic, codec, creation));
-        try {
-            EngineCore.transact(store, storeTransaction -> topics.id(storeTransaction, topic.name()));
-        } catch (RuntimeException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new TaskStorageException("Could not look up topic " + topic, e);
-        }
-        transaction.afterCommit(() -> {
-            try {
-                if (merger == null) {
-                    independently().coalesce(topic, held);
-                } else {
+                if (merger != null) {
                     independently().merge(topic, held, merger);
+                } else {
+                    independently().push(topic, insertion, held);
                 }
             } catch (RuntimeException e) {
-                LOGGER.error("Could not store coalesced pushes to {} after the transaction committed", topic, e);
+                LOGGER.error("Could not store pushes to {} after the transaction committed", topic, e);
                 throw e;
             }
         });
@@ -227,30 +201,7 @@ final class DefaultTasks implements Tasks {
                 + "transaction. Use tasks.push(...) inside a transaction, which holds the push back until it commits, "
                 + "or tasks.independently().");
         }
-        return new TaskWriter() {
-            @Override
-            public <T> List<Pushed> push(TopicRef<T> topic, Insertion insertion, List<Creation<T>> creations) {
-                // The engine doesn't see this commit, so the push notifies inside the caller's transaction.
-                List<Pushed> results = write(join(connection), topic, insertion, creations, null, parent -> TaskObserver.Scope.NONE, null);
-                observed(topic, insertion, creations, results);
-                return results;
-            }
-
-            @Override
-            public <T> List<Pushed> coalesce(TopicRef<T> topic, List<Creation<T>> creations) {
-                List<Pushed> results = writeCoalesced(join(connection), topic, creations, null, null, parent -> TaskObserver.Scope.NONE, null, Map.of());
-                observed(topic, Insertion.COALESCE, creations, results);
-                return results;
-            }
-
-            @Override
-            public <T> List<Pushed> merge(TopicRef<T> topic, List<Creation<T>> creations, BinaryOperator<T> merger) {
-                Objects.requireNonNull(merger, "merger");
-                List<Pushed> results = writeCoalesced(join(connection), topic, creations, merger, null, parent -> TaskObserver.Scope.NONE, null, Map.of());
-                observed(topic, Insertion.COALESCE, creations, results);
-                return results;
-            }
-        };
+        return writer(() -> store.join(connection));
     }
 
     /**
@@ -259,26 +210,28 @@ final class DefaultTasks implements Tasks {
      */
     TaskWriter in(StoreTransaction transaction) {
         Objects.requireNonNull(transaction, "transaction");
+        return writer(() -> transaction);
+    }
+
+    private TaskWriter writer(Supplier<StoreTransaction> transaction) {
         return new TaskWriter() {
             @Override
             public <T> List<Pushed> push(TopicRef<T> topic, Insertion insertion, List<Creation<T>> creations) {
-                // The engine doesn't see this commit, so the push wakes the workers at commit.
-                List<Pushed> results = write(transaction, topic, insertion, creations, null, parent -> TaskObserver.Scope.NONE, null);
+                // The engine doesn't see this commit, so the push notifies inside the caller's transaction.
+                List<Pushed> results = write(transaction.get(), topic, insertion, creations, null, parent -> TaskObserver.Scope.NONE, null);
                 observed(topic, insertion, creations, results);
                 return results;
             }
 
             @Override
             public <T> List<Pushed> coalesce(TopicRef<T> topic, List<Creation<T>> creations) {
-                List<Pushed> results = writeCoalesced(transaction, topic, creations, null, null, parent -> TaskObserver.Scope.NONE, null, Map.of());
-                observed(topic, Insertion.COALESCE, creations, results);
-                return results;
+                return push(topic, Insertion.COALESCE, creations);
             }
 
             @Override
             public <T> List<Pushed> merge(TopicRef<T> topic, List<Creation<T>> creations, BinaryOperator<T> merger) {
                 Objects.requireNonNull(merger, "merger");
-                List<Pushed> results = writeCoalesced(transaction, topic, creations, merger, null, parent -> TaskObserver.Scope.NONE, null, Map.of());
+                List<Pushed> results = writeCoalesced(transaction.get(), topic, creations, merger, null);
                 observed(topic, Insertion.COALESCE, creations, results);
                 return results;
             }
@@ -290,12 +243,29 @@ final class DefaultTasks implements Tasks {
         return new TaskWriter() {
             @Override
             public <T> List<Pushed> push(TopicRef<T> topic, Insertion insertion, List<Creation<T>> creations) {
+                return run(topic, insertion, creations, null);
+            }
+
+            @Override
+            public <T> List<Pushed> coalesce(TopicRef<T> topic, List<Creation<T>> creations) {
+                return run(topic, Insertion.COALESCE, creations, null);
+            }
+
+            @Override
+            public <T> List<Pushed> merge(TopicRef<T> topic, List<Creation<T>> creations, BinaryOperator<T> merger) {
+                Objects.requireNonNull(merger, "merger");
+                return run(topic, Insertion.COALESCE, creations, merger);
+            }
+
+            private <T> List<Pushed> run(TopicRef<T> topic, Insertion insertion, List<Creation<T>> creations, @Nullable BinaryOperator<T> merger) {
                 List<Pushed> pushed;
                 Set<Integer> ready = new LinkedHashSet<>();
                 try {
                     pushed = EngineCore.transact(store, transaction -> {
                         ready.clear();
-                        return write(transaction, topic, insertion, creations, null, parent -> TaskObserver.Scope.NONE, ready);
+                        return merger != null
+                            ? writeCoalesced(transaction, topic, creations, merger, ready)
+                            : write(transaction, topic, insertion, creations, null, parent -> TaskObserver.Scope.NONE, ready);
                     });
                 } catch (SQLException e) {
                     throw new TaskStorageException("Could not push to " + topic, e);
@@ -308,42 +278,7 @@ final class DefaultTasks implements Tasks {
                 committed(ready);
                 return pushed;
             }
-
-            @Override
-            public <T> List<Pushed> coalesce(TopicRef<T> topic, List<Creation<T>> creations) {
-                return runCoalesced(topic, creations, null);
-            }
-
-            @Override
-            public <T> List<Pushed> merge(TopicRef<T> topic, List<Creation<T>> creations, BinaryOperator<T> merger) {
-                Objects.requireNonNull(merger, "merger");
-                return runCoalesced(topic, creations, merger);
-            }
-
-            private <T> List<Pushed> runCoalesced(TopicRef<T> topic, List<Creation<T>> creations, @Nullable BinaryOperator<T> merger) {
-                List<Pushed> pushed;
-                Set<Integer> ready = new LinkedHashSet<>();
-                try {
-                    pushed = EngineCore.transact(store, transaction -> {
-                        ready.clear();
-                        return writeCoalesced(transaction, topic, creations, merger, null, parent -> TaskObserver.Scope.NONE, ready, Map.of());
-                    });
-                } catch (SQLException e) {
-                    throw new TaskStorageException("Could not push to " + topic, e);
-                } catch (RuntimeException e) {
-                    throw e;
-                } catch (Exception e) {
-                    throw new IllegalStateException(e);
-                }
-                observed(topic, Insertion.COALESCE, creations, pushed);
-                committed(ready);
-                return pushed;
-            }
         };
-    }
-
-    private StoreTransaction join(Connection connection) {
-        return store.join(connection);
     }
 
     void observed(TopicRef<?> topic, Insertion insertion, List<? extends Creation<?>> creations, List<Pushed> results) {
@@ -426,11 +361,9 @@ final class DefaultTasks implements Tasks {
     }
 
     private <T> List<Pushed> writeCoalesced(StoreTransaction transaction, TopicRef<T> topic, List<Creation<T>> creations,
-                                            @Nullable BinaryOperator<T> merger, @Nullable List<? extends Task<?>> parents,
-                                            Function<Task<?>, TaskObserver.Scope> context, @Nullable Set<Integer> ready,
-                                            Map<Creation<?>, @Nullable String> encoded) {
+                                            @Nullable BinaryOperator<T> merger, @Nullable Set<Integer> ready) {
         try {
-            return storeCoalesced(transaction, topic, creations, merger, parents, context, ready, encoded);
+            return storeCoalesced(transaction, topic, creations, merger, null, parent -> TaskObserver.Scope.NONE, ready, Map.of());
         } catch (SQLException e) {
             throw new TaskStorageException("Could not push to " + topic, e);
         }
@@ -690,7 +623,7 @@ final class DefaultTasks implements Tasks {
      * if the payload can't be stored: a NUL character can't be held in text by Postgres, and
      * fails the whole write there, so it fails here for every store alike.
      */
-    static <T> @Nullable String encode(TopicRef<T> topic, PayloadCodec<T> codec, Creation<T> creation) {
+    private static <T> @Nullable String encode(TopicRef<T> topic, PayloadCodec<T> codec, Creation<T> creation) {
         return encodePayload(topic, codec, creation.payload());
     }
 
@@ -741,7 +674,7 @@ final class DefaultTasks implements Tasks {
      * likely gone (deleted on another node), so its cached id is dropped and looked up again next
      * time, instead of failing every push until a heartbeat or restart.
      */
-    void failed(String topic, int topicId, SQLException e) {
+    private void failed(String topic, int topicId, SQLException e) {
         if (FOREIGN_KEY_VIOLATION.equals(e.getSQLState())) {
             topics.forget(topic, topicId);
         }

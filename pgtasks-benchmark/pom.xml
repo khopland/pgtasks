@@ -11,13 +11,15 @@
   <artifactId>pgtasks-benchmark</artifactId>
   <name>pgtasks benchmarks</name>
   <description>
-    Phase 2: the queue-and-task schema against a single-table design, with realistic history.
+    Schema, sustained-load, notification and soak benchmarks.
     Only built with -Pbenchmark; it takes a while and needs a few GB of disk.
   </description>
 
   <properties>
     <module.name>io.github.khopland.pgtasks.benchmark</module.name>
     <benchmark.history>0,1000000,10000000</benchmark.history>
+    <maven.deploy.skip>true</maven.deploy.skip>
+    <maven.install.skip>true</maven.install.skip>
   </properties>
 
   <build>

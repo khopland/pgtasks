@@ -128,16 +128,16 @@ final class TopicWorker<T> {
                 gateWait = topic.settings().pollInterval();
             }
             // The gates that granted a permit; each is told once what came of it.
-            List<ClaimGate> granted = new ArrayList<>(fenced ? 0 : core.gates().size());
-            ClaimGate holding = null;
+            List<NamedGate> granted = new ArrayList<>(fenced ? 0 : core.gates().size());
+            NamedGate holding = null;
             ClaimGate.Permit holdingPermit = null;
-            for (ClaimGate gate : fenced ? List.<ClaimGate>of() : core.gates()) {
+            for (NamedGate gate : fenced ? List.<NamedGate>of() : core.gates()) {
                 ClaimGate.Permit permit;
                 try {
-                    permit = gate.permit(topic.ref(), limit);
+                    permit = gate.gate().permit(topic.ref(), limit);
                 } catch (RuntimeException e) {
                     // A broken gate doesn't stop the topic: it claims as if the gate allowed it.
-                    LOGGER.warn("A claim gate of {} failed for {}; claiming without it", NamedGate.nameOf(gate), topic.ref(), e);
+                    LOGGER.warn("A claim gate of {} failed for {}; claiming without it", gate.name(), topic.ref(), e);
                     continue;
                 }
                 if (permit.waits()) {
@@ -153,7 +153,7 @@ final class TopicWorker<T> {
                 }
             }
             if (holding != null && holdingPermit != null) {
-                held(NamedGate.nameOf(holding), holdingPermit);
+                held(holding.name(), holdingPermit);
             } else if (!fenced) {
                 held = null;
             }
@@ -270,12 +270,12 @@ final class TopicWorker<T> {
     }
 
     /** Tells each gate that granted this claim's permit which tasks it got. */
-    private void settle(List<ClaimGate> granted, List<Long> taskIds) {
-        for (ClaimGate gate : granted) {
+    private void settle(List<NamedGate> granted, List<Long> taskIds) {
+        for (NamedGate gate : granted) {
             try {
-                gate.claimed(topic.ref(), taskIds);
+                gate.gate().claimed(topic.ref(), taskIds);
             } catch (RuntimeException e) {
-                LOGGER.warn("A claim gate of {} failed for {}", NamedGate.nameOf(gate), topic.ref(), e);
+                LOGGER.warn("A claim gate of {} failed for {}", gate.name(), topic.ref(), e);
             }
         }
     }

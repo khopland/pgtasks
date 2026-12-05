@@ -245,7 +245,7 @@ public final class Recurring implements Extension {
         }
 
         /** Serialized, so a test that moves the clock and the scheduled job don't fire at once. */
-        synchronized void run() throws SQLException {
+        synchronized void run() {
             Instant now = context.clock().instant();
             if (!now.isBefore(tidied.plus(TIDY_EVERY))) {
                 tidy(now);
@@ -367,25 +367,20 @@ public final class Recurring implements Extension {
                             values.put("lastRunAt", status.lastRunAt());
                         }
                         values.put("declared", status.declared());
-                        return new Row(key(status.topic(), status.name()), values, status.declared() ? Set.of("run") : Set.of());
+                        return new Row(new StoredSchedules.Key(status.topic(), status.name()).path(), values, status.declared() ? Set.of("run") : Set.of());
                     }).toList();
                 }
 
                 @Override
                 public List<Action> actions() {
                     return List.of(Action.of("run", "Run now", "Push a run now, as if its time had come. Its schedule goes on as before.", key -> {
-                        int slash = key.indexOf('/');
-                        if (slash < 1 || !runNow(new StoredSchedules.Key(key.substring(0, slash), key.substring(slash + 1)))) {
+                        StoredSchedules.Key parsed = StoredSchedules.Key.of(key);
+                        if (parsed == null || !runNow(parsed)) {
                             throw new IllegalStateException("No recurring task " + key + " that this node declares");
                         }
                     }));
                 }
             };
         }
-    }
-
-    /** A schedule's key in the view: its topic, which has no slash, then its name. */
-    static String key(String topic, String name) {
-        return topic + "/" + name;
     }
 }

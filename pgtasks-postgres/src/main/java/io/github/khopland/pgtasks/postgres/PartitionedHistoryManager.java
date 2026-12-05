@@ -115,10 +115,10 @@ final class PartitionedHistoryManager {
     static void installIfNeeded(Connection connection, String schema, PostgresHistory history) throws SQLException {
         boolean autoCommit = connection.getAutoCommit();
         connection.setAutoCommit(true);
-        execute(connection, "SELECT pg_advisory_lock(hashtextextended('" + schema + ".schema_history', 0))");
+        SchemaMigrator.execute(connection, "SELECT pg_advisory_lock(hashtextextended('" + schema + ".schema_history', 0))");
         String previousLockTimeout = null;
         try {
-            previousLockTimeout = setLockTimeout(connection, LOCK_TIMEOUT.toMillis() + "ms");
+            previousLockTimeout = SchemaMigrator.setLockTimeout(connection, LOCK_TIMEOUT.toMillis() + "ms");
             String relkind = taskRelkind(connection, schema);
             if ("r".equals(relkind)) {
                 throw new TaskSchemaException("The " + schema + ".task table already exists as an unpartitioned table; "
@@ -146,11 +146,11 @@ final class PartitionedHistoryManager {
         } finally {
             try {
                 if (previousLockTimeout != null) {
-                    setLockTimeout(connection, previousLockTimeout);
+                    SchemaMigrator.setLockTimeout(connection, previousLockTimeout);
                 }
             } finally {
                 try {
-                    execute(connection, "SELECT pg_advisory_unlock(hashtextextended('" + schema + ".schema_history', 0))");
+                    SchemaMigrator.execute(connection, "SELECT pg_advisory_unlock(hashtextextended('" + schema + ".schema_history', 0))");
                 } finally {
                     connection.setAutoCommit(autoCommit);
                 }
@@ -169,28 +169,18 @@ final class PartitionedHistoryManager {
         connection.setAutoCommit(false);
         long started = System.nanoTime();
         try {
-            execute(connection, "CREATE SCHEMA IF NOT EXISTS " + schema);
-            execute(connection, """
-                CREATE TABLE IF NOT EXISTS %s.schema_history (
-                    installed_rank  integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-                    version         integer,
-                    script          text NOT NULL,
-                    checksum        text NOT NULL,
-                    applied_at      timestamptz NOT NULL DEFAULT now(),
-                    applied_by      text NOT NULL DEFAULT current_user,
-                    execution_ms    integer NOT NULL,
-                    revision        integer
-                )""".formatted(schema));
+            SchemaMigrator.execute(connection, "CREATE SCHEMA IF NOT EXISTS " + schema);
+            SchemaMigrator.execute(connection, SchemaMigrator.history(schema, "schema_history"));
 
             boolean replacedTask = false;
             for (String stmt : statements) {
                 if (!replacedTask && isCreateTaskTable(stmt, schema)) {
                     for (String partStmt : partitionedTask) {
-                        execute(connection, partStmt);
+                        SchemaMigrator.execute(connection, partStmt);
                     }
                     replacedTask = true;
                 } else {
-                    execute(connection, stmt);
+                    SchemaMigrator.execute(connection, stmt);
                 }
             }
             if (!replacedTask) {
@@ -201,15 +191,7 @@ final class PartitionedHistoryManager {
             }
             ensurePartitions(connection, schema, history, now);
 
-            try (PreparedStatement insert = connection.prepareStatement(
-                "INSERT INTO " + schema + ".schema_history (version, script, checksum, execution_ms, revision) VALUES (?, ?, ?, ?, ?)")) {
-                insert.setInt(1, 1);
-                insert.setString(2, v001.name());
-                insert.setString(3, v001.checksum());
-                insert.setInt(4, (int) ((System.nanoTime() - started) / 1_000_000));
-                insert.setObject(5, null, java.sql.Types.INTEGER);
-                insert.executeUpdate();
-            }
+            SchemaMigrator.record(connection, schema, "schema_history", v001, started);
             connection.commit();
         } catch (SQLException | RuntimeException e) {
             connection.rollback();
@@ -244,12 +226,12 @@ final class PartitionedHistoryManager {
                 if (!"p".equals(taskRelkind(connection, schema))) {
                     return null;
                 }
-                previousLockTimeout = setLockTimeout(connection, LOCK_TIMEOUT.toMillis() + "ms");
+                previousLockTimeout = SchemaMigrator.setLockTimeout(connection, LOCK_TIMEOUT.toMillis() + "ms");
 
                 int created;
                 connection.setAutoCommit(false);
                 try {
-                    execute(connection, "SELECT pg_advisory_xact_lock(hashtextextended('" + schema + ".task_partitions', 0))");
+                    SchemaMigrator.execute(connection, "SELECT pg_advisory_xact_lock(hashtextextended('" + schema + ".task_partitions', 0))");
                     created = ensurePartitions(connection, schema, history, now);
                     connection.commit();
                 } catch (SQLException | RuntimeException e) {
@@ -285,7 +267,7 @@ final class PartitionedHistoryManager {
                     }
 
                     if (child.detachPending()) {
-                        execute(connection, "ALTER TABLE " + schema + ".task DETACH PARTITION " + schema + "." + child.name() + " FINALIZE");
+                        SchemaMigrator.execute(connection, "ALTER TABLE " + schema + ".task DETACH PARTITION " + schema + "." + child.name() + " FINALIZE");
                         List<EvacuateTarget> targets = findEvacuationTargets(connection, schema, child.name(), topics, history);
                         if (targets == null) {
                             // Keep detached table intact rather than losing forever/archive rows.
@@ -296,7 +278,7 @@ final class PartitionedHistoryManager {
                         if (!targets.isEmpty() && archiveExists) {
                             archivedRows += evacuateRows(connection, schema, child.name(), targets);
                         }
-                        execute(connection, "DROP TABLE " + schema + "." + child.name());
+                        SchemaMigrator.execute(connection, "DROP TABLE " + schema + "." + child.name());
                         dropped++;
                         continue;
                     }
@@ -318,12 +300,12 @@ final class PartitionedHistoryManager {
                     }
 
                     // DETACH CONCURRENTLY must run outside a transaction block.
-                    execute(connection, "ALTER TABLE " + schema + ".task DETACH PARTITION " + schema + "." + child.name() + " CONCURRENTLY");
+                    SchemaMigrator.execute(connection, "ALTER TABLE " + schema + ".task DETACH PARTITION " + schema + "." + child.name() + " CONCURRENTLY");
                     // Final evacuation pass in case an in-flight completion committed during detach phase 1.
                     if (!targets.isEmpty() && archiveExists) {
                         archivedRows += evacuateRows(connection, schema, child.name(), targets);
                     }
-                    execute(connection, "DROP TABLE " + schema + "." + child.name());
+                    SchemaMigrator.execute(connection, "DROP TABLE " + schema + "." + child.name());
                     dropped++;
                 }
 
@@ -336,7 +318,7 @@ final class PartitionedHistoryManager {
             } finally {
                 try {
                     if (previousLockTimeout != null) {
-                        setLockTimeout(connection, previousLockTimeout);
+                        SchemaMigrator.setLockTimeout(connection, previousLockTimeout);
                     }
                 } finally {
                     connection.setAutoCommit(autoCommit);
@@ -368,7 +350,7 @@ final class PartitionedHistoryManager {
                 FOR VALUES FROM ('%s') TO ('%s')
                 WITH (autovacuum_vacuum_scale_factor = 0.01)
                 """.formatted(schema, partName, schema, lo.toString(), hi.toString());
-            execute(connection, ddl);
+            SchemaMigrator.execute(connection, ddl);
             created++;
         }
         return created;
@@ -565,7 +547,7 @@ final class PartitionedHistoryManager {
         return null;
     }
 
-    static @Nullable String taskRelkind(Connection connection, String schema) throws SQLException {
+    private static @Nullable String taskRelkind(Connection connection, String schema) throws SQLException {
         try (PreparedStatement stmt = connection.prepareStatement("""
             SELECT c.relkind::text
             FROM pg_class c
@@ -605,24 +587,7 @@ final class PartitionedHistoryManager {
 
     private static void applyScript(Connection connection, String sqlTemplate, String schema) throws SQLException {
         for (String stmt : SqlStatements.split(TaskSchema.render(sqlTemplate, schema))) {
-            execute(connection, stmt);
-        }
-    }
-
-    private static String setLockTimeout(Connection connection, String value) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement(
-            "SELECT current_setting('lock_timeout'), set_config('lock_timeout', ?, false)")) {
-            statement.setString(1, value);
-            try (ResultSet resultSet = statement.executeQuery()) {
-                resultSet.next();
-                return resultSet.getString(1);
-            }
-        }
-    }
-
-    private static void execute(Connection connection, String sql) throws SQLException {
-        try (Statement statement = connection.createStatement()) {
-            statement.execute(sql);
+            SchemaMigrator.execute(connection, stmt);
         }
     }
 }

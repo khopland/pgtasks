@@ -6,7 +6,6 @@ import io.github.khopland.pgtasks.Decision;
 import io.github.khopland.pgtasks.engine.TaskConfigurer;
 
 import com.example.orders.Topics.OrderRef;
-import com.example.orders.Topics.Step;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 

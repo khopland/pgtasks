@@ -31,16 +31,13 @@ import org.springframework.beans.factory.BeanCurrentlyInCreationException;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.info.BuildProperties;
 import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Condition;
-import org.springframework.context.annotation.ConditionContext;
-import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
-import org.springframework.core.type.AnnotatedTypeMetadata;
 import org.springframework.util.ClassUtils;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -120,8 +117,8 @@ public class TaskAutoConfiguration {
             builder.observer(TaskObserver.composite(observers));
         }
         codecs.ifUnique(builder::codecs);
-        builder.version(properties.version() != null ? properties.version()
-            : build.getIfAvailable() != null ? build.getIfAvailable().getVersion() : null);
+        BuildProperties info = build.getIfAvailable();
+        builder.version(properties.version() != null ? properties.version() : info != null ? info.getVersion() : null);
         return builder.build();
     }
 
@@ -191,16 +188,9 @@ public class TaskAutoConfiguration {
      */
     @Bean
     @ConditionalOnMissingBean
-    @Conditional(Testing.class)
+    @ConditionalOnBooleanProperty("pgtasks.testing")
     public TaskTester taskTester(TaskEngine engine) {
         return TaskTester.of(engine);
-    }
-
-    static final class Testing implements Condition {
-        @Override
-        public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
-            return context.getEnvironment().getProperty("pgtasks.testing", Boolean.class, false);
-        }
     }
 
     /** Starts the engine with the application context, or only prepares it with {@code pgtasks.enabled=false}, and stops it when the context closes. */

@@ -41,7 +41,7 @@ lambda with a name: `Extension.of("audit", context -> context.batchListener(audi
   a feature installed twice usually counts twice. `TaskEngine.extensions()` lists the installed
   ones, and `TaskEngine.extension(Recurring.class)` finds one.
 - **Hooks are registered in `install`.** A hook registered after it returns throws. The rest of
-  the context (the store, `transact`, `wake`, the settings) works for as long as the engine lives.
+  the context (`data`, `capability`, `transact`, `wake`, the settings) works for as long as the engine lives.
 - **`onStart` runs before the channel reloads, jobs and topics**, each time the engine starts,
   restarts included. Ready what the gates and jobs use there (apply a schema, load state); one that
   throws, checked exceptions included, fails the start before anything is claimed. The engine

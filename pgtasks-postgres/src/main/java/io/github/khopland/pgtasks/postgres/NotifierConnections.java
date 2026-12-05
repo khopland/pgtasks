@@ -38,11 +38,6 @@ final class NotifierConnections implements PostgresNotifier.ConnectionFactory {
         return new NotifierConnections(dataSource, direct);
     }
 
-    /** Whether the next connection comes from the pool. */
-    boolean fromPool() {
-        return fromPool;
-    }
-
     @Override
     public Connection open() throws SQLException {
         PoolInfo.Direct target = direct;

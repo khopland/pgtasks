@@ -47,12 +47,7 @@ final class BatchScope implements AutoCloseable {
         return abandoned;
     }
 
-    /** Runs the work in the scope and waits at most until the deadline, cancelling it after that. */
-    <V> V call(Callable<V> work, Duration deadline) throws Exception {
-        return call(work, deadline, () -> { });
-    }
-
-    /** Like {@link #call(Callable, Duration)}, running {@code atDeadline} once the deadline has passed, before the work is cancelled. */
+    /** Runs the work in the scope and waits at most until the deadline, running {@code atDeadline} before cancelling it. */
     <V> V call(Callable<V> work, Duration deadline, Runnable atDeadline) throws Exception {
         Future<V> future = executor.submit(work);
         this.work = future;

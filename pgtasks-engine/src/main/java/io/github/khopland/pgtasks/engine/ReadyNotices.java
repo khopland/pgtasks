@@ -29,7 +29,7 @@ final class ReadyNotices {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(ReadyNotices.class);
 
-    static final Duration WINDOW = Duration.ofMillis(10);
+    private static final Duration WINDOW = Duration.ofMillis(10);
 
     private final TaskStore store;
     private final long window;
@@ -41,11 +41,7 @@ final class ReadyNotices {
     private volatile boolean failing;
 
     ReadyNotices(TaskStore store) {
-        this(store, WINDOW);
-    }
-
-    ReadyNotices(TaskStore store, Duration window) {
-        this(store, window, Thread::ofVirtual);
+        this(store, WINDOW, Thread::ofVirtual);
     }
 
     /** With threads of the given kind: the Fray tests need platform threads. */

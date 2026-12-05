@@ -79,7 +79,7 @@ public final class TaskView {
 
     /**
      * The queue state if unfinished (scheduled, retrying, ready, active, suspended, dead_letter),
-     * otherwise the outcome (succeeded, filtered, failed, redundant, recreated, cancelled).
+     * otherwise the outcome (succeeded, filtered, failed, redundant, cancelled).
      */
     public String state() {
         return state;

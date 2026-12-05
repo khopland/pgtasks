@@ -59,7 +59,7 @@ for n in 1 2 3; do scripts/cluster.sh start $n; done
 - API: `curl -u api:api -H 'Content-Type: application/json' -d '{"requestId":"r1","customerId":"c-1","lines":[{"sku":"sku-1","quantity":2}]}' localhost:8081/orders`
 - Dashboard: <http://localhost:8081/pgtasks/>, user `ops`/`ops`.
 - Prometheus: `localhost:8081/actuator/prometheus`; health: `localhost:8081/actuator/health`.
-- Operator calls from the shell, with the dashboard's session and CSRF token: `scripts/ops.sh 8081 POST topics/orders.ship/revive`.
+- Operator calls from the shell, with the dashboard's session and CSRF token: `scripts/ops.sh 8081 POST topics/orders.ship/revive '{"all":"true"}'`.
 - The stub: `curl -XPOST 'localhost:9091/config?fail=1.0'` (every call 500), `?down=true` (connection refused), `?reject=0`; `curl localhost:9091/stats`.
 
 ### Load, chaos, verification

@@ -685,9 +685,6 @@ public interface TaskStore {
     /** Outcome of one {@link #maintainHistory} pass. */
     final class MaintenanceReport {
 
-        /** A pass that did nothing and completed within budget. */
-        public static final MaintenanceReport EMPTY = builder().build();
-
         private final long deletedRows;
         private final long archivedRows;
         private final int partitionsCreated;
@@ -1545,19 +1542,17 @@ public interface TaskStore {
 
         private final long taskId;
         private final int attempt;
-        private final Instant claimedAt;
         private final Resolution resolution;
 
-        private Completion(long taskId, int attempt, Instant claimedAt, Resolution resolution) {
+        private Completion(long taskId, int attempt, Resolution resolution) {
             this.taskId = taskId;
             this.attempt = attempt;
-            this.claimedAt = Objects.requireNonNull(claimedAt, "claimedAt");
             this.resolution = Objects.requireNonNull(resolution, "resolution");
         }
 
         /** Creates a completion for the claimed task. */
-        public static Completion of(long taskId, int attempt, Instant claimedAt, Resolution resolution) {
-            return new Completion(taskId, attempt, claimedAt, resolution);
+        public static Completion of(long taskId, int attempt, Resolution resolution) {
+            return new Completion(taskId, attempt, resolution);
         }
 
         /** The claimed task's id. */
@@ -1570,11 +1565,6 @@ public interface TaskStore {
             return attempt;
         }
 
-        /** When it was claimed, for the time it ran. */
-        public Instant claimedAt() {
-            return claimedAt;
-        }
-
         /** Whether it finished or stays waiting in the queue. */
         public Resolution resolution() {
             return resolution;
@@ -1585,18 +1575,17 @@ public interface TaskStore {
             return other instanceof Completion that
                 && taskId == that.taskId
                 && attempt == that.attempt
-                && claimedAt.equals(that.claimedAt)
                 && resolution.equals(that.resolution);
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(taskId, attempt, claimedAt, resolution);
+            return Objects.hash(taskId, attempt, resolution);
         }
 
         @Override
         public String toString() {
-            return "Completion[taskId=" + taskId + ", attempt=" + attempt + ", claimedAt=" + claimedAt + ", resolution=" + resolution + "]";
+            return "Completion[taskId=" + taskId + ", attempt=" + attempt + ", resolution=" + resolution + "]";
         }
     }
 

@@ -75,7 +75,7 @@ break the API; the schema only ever moves forward, with migrations the store app
 - **Breaking (pre-1.0):** Replaced extensible public `record` types with `public final class` value
   types (`Creation`, `Task`, `TaskView`, `TopicStatus`, `NodeView`, `TaskQuery`,
   `TaskStore.NewTask`, `TaskStore.ClaimRequest`, `TaskStore.ClaimedTask`,
-  `TaskStore.Resolution.Finished`, `TaskStore.Resolution.Waiting`, `LegacyImport.Options`,
+  `TaskStore.Resolution.Finished`, `TaskStore.Resolution.Waiting`,
   `TaskProperties`, `TaskDashboardProperties`, `TaskEndpointProperties`) so fields can be added in
   1.x minor releases without breaking canonical constructors or accumulating telescoping overloads.
   All accessor names are unchanged; construct via static factories (`of`, `defaults`, `builder`).
@@ -91,8 +91,8 @@ break the API; the schema only ever moves forward, with migrations the store app
 
 ### Removed
 
-- **Breaking (pre-1.0):** Removed `Outcome.RECREATED` (legacy 1.x state 7 is imported as
-  `Outcome.REDUNDANT`).
+- **Breaking (pre-1.0):** Removed `LegacyImport` from `pgtasks-postgres`.
+- **Breaking (pre-1.0):** Removed `Outcome.RECREATED`.
 - **Breaking (pre-1.0):** Removed `DeadLetterQuery` (replaced by `TaskQuery`).
 - **Breaking (pre-1.0):** Removed `ExtensionContext.store()`; extensions access storage through
   `data()`, `transact()`, `tasks(transaction)`, `channel()`, `admin()`, or a `StoreCapability`

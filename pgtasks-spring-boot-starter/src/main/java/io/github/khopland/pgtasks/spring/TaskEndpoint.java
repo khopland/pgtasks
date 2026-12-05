@@ -179,7 +179,7 @@ public class TaskEndpoint {
                 if (!authorizeRead(TaskOperationRequest.readTopic(name), effective, "read", Map.of())) {
                     yield forbidden();
                 }
-                yield found(status(name).map(status -> {
+                yield found(engine.admin().topic(name).map(status -> {
                     Map<String, String> viewErrors = new LinkedHashMap<>();
                     Map<String, Object> body = topic(status, extensionStates(Set.of(name), viewErrors).getOrDefault(name, Map.of()));
                     if (!viewErrors.isEmpty()) {
@@ -191,7 +191,7 @@ public class TaskEndpoint {
                 }));
             }
             case "tasks" -> {
-                Optional<TaskView> found = number(name).flatMap(this::task);
+                Optional<TaskView> found = number(name).flatMap(engine.admin()::find);
                 @Nullable String taskTopic = found.map(TaskView::topic).orElse(null);
                 if (!authorizeRead(TaskOperationRequest.readTask(taskTopic), effective, "read", Map.of("id", name))) {
                     yield forbidden();
@@ -234,7 +234,7 @@ public class TaskEndpoint {
         if (!authorizeRead(TaskOperationRequest.readTopic(name), effective, part, Map.of())) {
             return forbidden();
         }
-        if (status(name).isEmpty()) {
+        if (engine.admin().topic(name).isEmpty()) {
             return notFound();
         }
         boolean shown = authorizer.isAllowed(TaskOperationRequest.readValues(name), effective);
@@ -303,7 +303,7 @@ public class TaskEndpoint {
             emitAudit(new TaskAuditEvent(Instant.now(), actor(effective), request.operation(), name, action, auditParams, false, "forbidden"));
             return forbidden();
         }
-        if (status(name).isEmpty()) {
+        if (engine.admin().topic(name).isEmpty()) {
             return notFound();
         }
         List<Long> taskIds;
@@ -348,7 +348,7 @@ public class TaskEndpoint {
             case "resume" -> body.put("resumed", engine.admin().resume(name));
             case "purge" -> {
                 if (outcome == null || before == null) {
-                    return badRequest("purge needs an outcome (succeeded, filtered, failed, redundant, recreated or cancelled) and a time to purge before");
+                    return badRequest("purge needs an outcome (succeeded, filtered, failed, redundant or cancelled) and a time to purge before");
                 }
                 Outcome purged;
                 Instant until;
@@ -360,9 +360,7 @@ public class TaskEndpoint {
                 }
                 body.put("purged", engine.admin().purge(name, purged, until));
             }
-            default -> {
-                return notFound();
-            }
+            default -> throw new AssertionError("Unhandled action: " + action);
         }
         emitAudit(new TaskAuditEvent(Instant.now(), actor(effective), request.operation(), name, action, auditParams, true, Map.copyOf(body)));
         return new WebEndpointResponse<>(body);
@@ -405,7 +403,7 @@ public class TaskEndpoint {
                 return notFound();
             }
             if (topic != null) {
-                OperatorView.TopicState state = status(topic).isPresent() ? view.topics(Set.of(topic)).get(topic) : null;
+                OperatorView.TopicState state = engine.admin().topic(topic).isPresent() ? view.topics(Set.of(topic)).get(topic) : null;
                 offered = state != null && state.actions().contains(action);
             } else {
                 offered = view.rows().stream().anyMatch(row -> row.key().equals(key) && row.actions().contains(action));
@@ -552,7 +550,7 @@ public class TaskEndpoint {
             emitAudit(new TaskAuditEvent(Instant.now(), actor(effective), TaskOperation.MUTATE_TOPIC, name, "delete", Map.of(), false, "forbidden"));
             return forbidden();
         }
-        if (status(name).isEmpty()) {
+        if (engine.admin().topic(name).isEmpty()) {
             return notFound();
         }
         try {
@@ -704,7 +702,7 @@ public class TaskEndpoint {
         return text == null || text.isBlank() ? null : text;
     }
 
-    private Map<String, Object> node() throws Exception {
+    private Map<String, Object> node() {
         var health = engine.health();
         Map<String, Object> node = new LinkedHashMap<>();
         node.put("name", health.node());
@@ -744,14 +742,6 @@ public class TaskEndpoint {
         node.put("heartbeatAt", text(view.heartbeatAt()));
         node.put("leases", view.leases());
         return node;
-    }
-
-    private Optional<TopicStatus> status(String name) {
-        return engine.admin().topic(name);
-    }
-
-    private Optional<TaskView> task(long id) {
-        return engine.admin().find(id);
     }
 
     /** @param extensions what each view says about the topic, by view name */

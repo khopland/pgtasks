@@ -19,7 +19,7 @@ import io.github.khopland.pgtasks.engine.extension.ExtensionContext;
 final class ChannelReload {
 
     /** More payloads than this between two runs are reported as "anything may have changed". */
-    static final int MAX_PAYLOADS = 1_000;
+    private static final int MAX_PAYLOADS = 1_000;
 
     private final ExtensionContext.Reload reload;
     private final Coalesced runs;

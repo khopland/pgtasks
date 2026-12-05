@@ -15,30 +15,25 @@ final class SlidingCounter implements WindowCounter {
     private boolean changed;
 
     /** A counter that starts empty in the window containing the first admission. */
-    public SlidingCounter() {
+    SlidingCounter() {
     }
 
     /** A counter loaded from shared storage. */
-    public SlidingCounter(long windowStart, long previous, long current) {
+    SlidingCounter(long windowStart, long previous, long current) {
         this.windowStart = windowStart;
         this.previous = previous;
         this.current = current;
     }
 
-    @Override
-    public ClusterRateLimit.Mode mode() {
-        return ClusterRateLimit.Mode.SLIDING;
-    }
-
-    public long windowStart() {
+    long windowStart() {
         return windowStart;
     }
 
-    public long previous() {
+    long previous() {
         return previous;
     }
 
-    public long current() {
+    long current() {
         return current;
     }
 

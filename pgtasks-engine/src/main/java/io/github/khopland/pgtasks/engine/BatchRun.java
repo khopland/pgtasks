@@ -244,12 +244,17 @@ final class BatchRun<T> {
         }
         String error = ErrorJson.of("The batch failed unexpectedly", e);
         List<Completion> failures = claims.values().stream()
-            .map(claim -> Completion.of(claim.id(), claim.attempt(), claim.claimedAt(),
+            .map(claim -> Completion.of(claim.id(), claim.attempt(),
                 Resolution.Waiting.of(WaitState.RETRYING, UNEXPECTED_BACKOFF, true, error)))
             .toList();
+        recordFailure(topic, failures, () -> { });
+    }
+
+    private void recordFailure(Topic<T> topic, List<Completion> failures, Runnable afterRecord) {
         try {
             core.transactRetrying("Recording a failed batch in " + topic.ref(),
                 transaction -> core.store().completeMatching(transaction, TaskStore.CompleteRequest.of(worker.topicId(), core.nodeId(), failures)));
+            afterRecord.run();
         } catch (Exception recording) {
             LOGGER.error("Could not record the failure; the tasks stay active until this node's claims expire", recording);
         }
@@ -358,22 +363,15 @@ final class BatchRun<T> {
             }
             observation.error(e);
             return Decisions.all(runnable, Decision.failed(e));
-        } catch (Exception e) {
-            if (fenced) {
-                // Whatever the cancellation made the handler throw, or the scope refusing work
-                // cancelled before it started.
-                Thread.interrupted();
-                return null;
-            }
-            observation.error(e);
-            return Decisions.all(runnable, Decision.failed(e));
-        } catch (Error e) {
+        } catch (Exception | Error e) {
             // An Error fails the tasks too: the orphan sweep would hand them back without counting
             // the attempt, so they would be retried forever with no error stored.
             if (e instanceof VirtualMachineError vm) {
                 fatal = vm;
             }
             if (fenced) {
+                // Whatever the cancellation made the handler throw, or the scope refusing work
+                // cancelled before it started.
                 Thread.interrupted();
                 return null;
             }
@@ -500,7 +498,7 @@ final class BatchRun<T> {
         taskFaults.addAll(notRun);
         unstarted.forEach(id -> {
             ClaimedTask claim = claimOf(claims, id);
-            completions.add(Completion.of(claim.id(), claim.attempt(), claim.claimedAt(), RELEASE));
+            completions.add(Completion.of(claim.id(), claim.attempt(), RELEASE));
         });
         Map<Long, Throwable> errors = new LinkedHashMap<>();
         for (Decisions each : List.of(decisions, early)) {
@@ -570,16 +568,12 @@ final class BatchRun<T> {
             taskFaults.retainAll(notRun);
             List<Completion> failures = claims.values().stream()
                 .map(claim -> completion(claim, Decision.failed(e), probe && !notRun.contains(claim.id()))).toList();
-            try {
-                core.transactRetrying("Recording a failed batch in " + topic.ref(),
-                    transaction -> core.store().completeMatching(transaction, TaskStore.CompleteRequest.of(worker.topicId(), core.nodeId(), failures)));
+            recordFailure(topic, failures, () -> {
                 observation.completed(results(failures));
                 if (!core.listeners().isEmpty()) {
                     tell(topic, completed(failures, claims, id -> e));
                 }
-            } catch (Exception recording) {
-                LOGGER.error("Could not record the failure; the tasks stay active until this node's claims expire", recording);
-            }
+            });
             return;
         }
         observation.completed(results(completions));
@@ -649,7 +643,10 @@ final class BatchRun<T> {
             }
         }
         Set<String> targets = new LinkedHashSet<>();
-        for (Map.Entry<Target, List<Push<?>>> entry : byTopicName(pushes, target -> target.topic().name())) {
+        List<Map.Entry<Target, List<Push<?>>>> ordered = pushes.entrySet().stream()
+            .sorted(Comparator.comparing(entry -> entry.getKey().topic().name()))
+            .toList();
+        for (Map.Entry<Target, List<Push<?>>> entry : ordered) {
             observations.add(write(transaction, entry.getKey().topic(), entry.getKey().insertion(), entry.getValue(), Objects.requireNonNull(parents.get(entry.getKey())), ready,
                 encoded));
             targets.add(entry.getKey().topic().name());
@@ -663,11 +660,6 @@ final class BatchRun<T> {
         List<Creation<C>> creations = pushes.stream().map(push -> (Creation<C>) push.creation()).toList();
         List<Pushed> results = core.tasks().write(transaction, topic, insertion, creations, parents, parent -> observe(parent).open(), ready, encoded);
         return () -> core.tasks().observed(topic, insertion, creations, results);
-    }
-
-    /** The entries sorted by topic name; a stable sort, so entries for one topic keep their order. */
-    private static <K, V> List<Map.Entry<K, V>> byTopicName(Map<K, V> map, Function<K, String> topic) {
-        return map.entrySet().stream().sorted(Comparator.comparing(entry -> topic.apply(entry.getKey()))).toList();
     }
 
     /** The claim of a task in this batch. */
@@ -685,7 +677,7 @@ final class BatchRun<T> {
         }
         List<Completion> releases = ids.stream().map(id -> {
             ClaimedTask claim = Objects.requireNonNull(claims.get(id));
-            return Completion.of(claim.id(), claim.attempt(), claim.claimedAt(), RELEASE);
+            return Completion.of(claim.id(), claim.attempt(), RELEASE);
         }).toList();
         try {
             core.transactRetrying("Releasing tasks in " + worker.topic().ref(),
@@ -728,7 +720,7 @@ final class BatchRun<T> {
                 };
             }
         };
-        return Completion.of(claim.id(), claim.attempt(), claim.claimedAt(), resolution);
+        return Completion.of(claim.id(), claim.attempt(), resolution);
     }
 
     /**

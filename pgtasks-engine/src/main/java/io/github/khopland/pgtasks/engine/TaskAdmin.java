@@ -1,5 +1,6 @@
 package io.github.khopland.pgtasks.engine;
 
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -13,6 +14,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.IntFunction;
 
 import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.TaskStorageException;
@@ -25,6 +27,7 @@ import io.github.khopland.pgtasks.admin.TopicStatus;
 import io.github.khopland.pgtasks.spi.StoreTransaction;
 import io.github.khopland.pgtasks.spi.TaskStore;
 
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -173,19 +176,8 @@ public final class TaskAdmin {
      * first failed in a time range; {@link TaskQuery#ALL} for every one.
      */
     public int revive(String topic, TaskQuery query) {
-        Objects.requireNonNull(query, "query");
-        if (!query.states().isEmpty() && !query.states().contains(QueueState.DEAD_LETTER)) {
-            return 0;
-        }
-        TaskQuery dead = query.inStates(QueueState.DEAD_LETTER);
-        return Unchecked.call("Reviving dead letters of " + topic, () -> {
-            int id = topicId(topic);
-            int revived = inBatches(dead, (transaction, batch, limit) -> store.revive(transaction, id, batch, limit), deadLetterPaging(id));
-            if (revived > 0) {
-                engine.wake(topic);
-            }
-            return revived;
-        });
+        return mutate(topic, query, EnumSet.of(QueueState.DEAD_LETTER), "Reviving dead letters of " + topic,
+            this::deadLetterPaging, (id, tx, batch, limit) -> store.revive(tx, id, batch, limit), null);
     }
 
     /**
@@ -200,19 +192,8 @@ public final class TaskAdmin {
 
     /** Discards the dead letters that match; {@link TaskQuery#ALL} for every one. */
     public int discard(String topic, TaskQuery query) {
-        Objects.requireNonNull(query, "query");
-        if (!query.states().isEmpty() && !query.states().contains(QueueState.DEAD_LETTER)) {
-            return 0;
-        }
-        TaskQuery dead = query.inStates(QueueState.DEAD_LETTER);
-        return Unchecked.call("Discarding dead letters of " + topic, () -> {
-            int id = topicId(topic);
-            int discarded = inBatches(dead, (transaction, batch, limit) -> store.discard(transaction, id, batch, limit), deadLetterPaging(id));
-            if (discarded > 0) {
-                engine.wake(topic);
-            }
-            return discarded;
-        });
+        return mutate(topic, query, EnumSet.of(QueueState.DEAD_LETTER), "Discarding dead letters of " + topic,
+            this::deadLetterPaging, (id, tx, batch, limit) -> store.discard(tx, id, batch, limit), null);
     }
 
     /**
@@ -249,21 +230,8 @@ public final class TaskAdmin {
      * @return how many were released
      */
     public int release(String topic, TaskQuery query) {
-        Objects.requireNonNull(query, "query");
-        if (!query.states().isEmpty() && !query.states().contains(QueueState.SUSPENDED)) {
-            return 0; // it asks only for states a release doesn't take
-        }
-        TaskQuery suspended = query.inStates(QueueState.SUSPENDED);
-        return Unchecked.call("Releasing suspended tasks of " + topic, () -> {
-            int id = topicId(topic);
-            int released = inBatches(suspended, (transaction, batch, limit) -> store.releaseSuspended(transaction, id, batch, limit),
-                taskPaging(id));
-            if (released > 0) {
-                LOGGER.info("Released {} suspended task(s) of {}", released, topic);
-                engine.wake(topic);
-            }
-            return released;
-        });
+        return mutate(topic, query, EnumSet.of(QueueState.SUSPENDED), "Releasing suspended tasks of " + topic,
+            this::taskPaging, (id, tx, batch, limit) -> store.releaseSuspended(tx, id, batch, limit), "Released {} suspended task(s) of {}");
     }
 
     /**
@@ -291,22 +259,8 @@ public final class TaskAdmin {
      * @return how many were cancelled
      */
     public int cancel(String topic, TaskQuery query) {
-        Objects.requireNonNull(query, "query");
-        Set<QueueState> states = query.states().isEmpty() ? EnumSet.allOf(QueueState.class) : EnumSet.copyOf(query.states());
-        states.remove(QueueState.ACTIVE);
-        if (states.isEmpty()) {
-            return 0; // it asks only for active tasks, which a cancel doesn't take
-        }
-        TaskQuery cancellable = query.inStates(states);
-        return Unchecked.call("Cancelling tasks of " + topic, () -> {
-            int id = topicId(topic);
-            int cancelled = inBatches(cancellable, (transaction, batch, limit) -> store.cancel(transaction, id, batch, limit), taskPaging(id));
-            if (cancelled > 0) {
-                LOGGER.info("Cancelled {} task(s) of {}", cancelled, topic);
-                engine.wake(topic);
-            }
-            return cancelled;
-        });
+        return mutate(topic, query, EnumSet.complementOf(EnumSet.of(QueueState.ACTIVE)), "Cancelling tasks of " + topic,
+            this::taskPaging, (id, tx, batch, limit) -> store.cancel(tx, id, batch, limit), "Cancelled {} task(s) of {}");
     }
 
     /**
@@ -334,23 +288,36 @@ public final class TaskAdmin {
      * @return how many were made ready
      */
     public int runNow(String topic, TaskQuery query) {
+        return mutate(topic, query, EnumSet.of(QueueState.SCHEDULED, QueueState.RETRYING), "Running tasks of " + topic + " now",
+            this::taskPaging, (id, tx, batch, limit) -> store.runNow(tx, id, batch, limit), "Made {} delayed or retrying task(s) of {} ready");
+    }
+
+    @FunctionalInterface
+    private interface TopicBulk {
+        List<Long> apply(int topicId, StoreTransaction transaction, TaskQuery query, int limit) throws SQLException;
+    }
+
+    private int mutate(String topic, TaskQuery query, Set<QueueState> allowed, String what,
+                       IntFunction<Matching> paging, TopicBulk work, @Nullable String logFormat) {
         Objects.requireNonNull(query, "query");
-        Set<QueueState> states = EnumSet.of(QueueState.SCHEDULED, QueueState.RETRYING);
+        Set<QueueState> states = EnumSet.copyOf(allowed);
         if (!query.states().isEmpty()) {
             states.retainAll(query.states());
         }
         if (states.isEmpty()) {
-            return 0; // it asks only for states that don't wait for a time
+            return 0;
         }
-        TaskQuery waiting = query.inStates(states);
-        return Unchecked.call("Running tasks of " + topic + " now", () -> {
+        TaskQuery scoped = query.inStates(states);
+        return Unchecked.call(what, () -> {
             int id = topicId(topic);
-            int ready = inBatches(waiting, (transaction, batch, limit) -> store.runNow(transaction, id, batch, limit), taskPaging(id));
-            if (ready > 0) {
-                LOGGER.info("Made {} delayed or retrying task(s) of {} ready", ready, topic);
+            int count = inBatches(scoped, (transaction, batch, limit) -> work.apply(id, transaction, batch, limit), paging.apply(id));
+            if (count > 0) {
+                if (logFormat != null) {
+                    LOGGER.info(logFormat, count, topic);
+                }
                 engine.wake(topic);
             }
-            return ready;
+            return count;
         });
     }
 
@@ -497,7 +464,7 @@ public final class TaskAdmin {
         }
     }
 
-    int topicId(String topic) throws Exception {
+    private int topicId(String topic) throws Exception {
         return EngineCore.transact(store, transaction -> store.findTopic(transaction, topic))
             .orElseThrow(() -> new IllegalArgumentException("Unknown topic '" + topic + "'"));
     }

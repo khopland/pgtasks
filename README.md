@@ -64,7 +64,7 @@ Import the BOM, then add modules without versions:
 |---|---|
 | `pgtasks-spring-boot-starter` | Spring Boot: one engine from every `TaskConfigurer` bean, YAML overrides, Spring transactions, Actuator endpoint and health, Micrometer. Most applications need only this. |
 | `pgtasks-engine` | The engine, without Spring: builder, configurers, retries, housekeeping, `TaskTester`. |
-| `pgtasks-postgres` | The Postgres store, its schema and the 1.x importer. |
+| `pgtasks-postgres` | The Postgres store and its schema. |
 | `pgtasks-memory` | An in-memory store for local runs and fast tests. It passes the same TCK as Postgres. |
 | `pgtasks-rate-limit` | Per-topic claim limits built on the extension hooks: per node, or across nodes with a shared sliding window. |
 | `pgtasks-recurring` | Recurring tasks on cron schedules, built on the extension hooks: each run is pushed once across the cluster. |
@@ -77,8 +77,8 @@ Import the BOM, then add modules without versions:
 | `pgtasks-api` | What application code sees: `TopicRef`, `Tasks`, handlers, `Decision`, operator views. |
 | `pgtasks-spi` | What stores and integrations implement. Applications never need it directly. |
 
-`pgtasks-recurring`, `pgtasks-circuit-breaker`, `pgtasks-rollup` and `pgtasks-test` in the BOM come with 0.2.0. Until
-it is released, they are only in snapshots built from this repository (`mvn install`).
+`pgtasks-rollup` is new since `0.2.0` and is available in snapshots built from this repository
+(`mvn install`) until `0.3.0` is released.
 
 ## Quick start with Spring Boot
 
@@ -152,11 +152,11 @@ engine.close();                                // drains running batches, then s
 - [When to use pgtasks, and when not](docs/choosing.md): what it is good at, where another tool fits better, and how it compares with db-scheduler, JobRunr, Quartz and brokers.
 - [Concepts](docs/concepts.md): topics, pushing, handlers and decisions, ordering, insertion and retries.
 - [Patterns](docs/patterns.md): effects that must happen exactly once, fan-out and fan-in, producers and consumers in separate services.
-- [Integrations and SPI cookbook](docs/integrations.md): batch HTTP prefetchers, atomic feed ingestion, MDC and header propagation, topic-by-topic 1.x migration, and thin organization starters.
+- [Integrations and SPI cookbook](docs/integrations.md): batch HTTP prefetchers, atomic feed ingestion, MDC and header propagation, and thin organization starters.
 - [Testing](docs/testing.md): the JUnit extension, `TaskTester`, and Spring tests.
 - [Writing an extension](docs/extensions.md): adding a feature through the engine's hooks: claim gates, push and completion hooks, batch listeners, jobs, channels, settings, its own data in the store, and operator views.
 - [Operations](docs/operations.md): schema, endpoint, dashboard, health, metrics and alerts, dead letters, retention, pool sizing and deploys.
-- [Migrating from 1.x](docs/migrating-from-1.x.md): mapping the concepts, and moving queued tasks with `LegacyImport`.
+- [Migrating from 1.x](docs/migrating-from-1.x.md): mapping the concepts and running beside 1.x.
 - [Changelog](CHANGELOG.md) and [how releases are made](RELEASING.md).
 - Benchmarks: [the schema](docs/benchmarks/2026-11-20-schema.md), and [wake-ups, throughput ceiling and latency](docs/benchmarks/2026-11-22-notify-and-throughput.md).
 

@@ -131,18 +131,18 @@ final class TaskDashboardApi implements HttpRequestHandler {
         return value == null ? null : String.valueOf(value);
     }
 
-    private static @Nullable Long longValue(@Nullable Object value, String name) {
-        if (value == null || value instanceof Number) {
-            return value == null ? null : ((Number) value).longValue();
+    private static @Nullable Long longValue(@Nullable String value, String name) {
+        if (value == null) {
+            return null;
         }
         try {
-            return Long.valueOf(String.valueOf(value).strip());
+            return Long.valueOf(value.strip());
         } catch (NumberFormatException e) {
             throw new BadRequest(name + " is a whole number");
         }
     }
 
-    private static @Nullable Integer intValue(@Nullable Object value, String name) {
+    private static @Nullable Integer intValue(@Nullable String value, String name) {
         Long number = longValue(value, name);
         if (number != null && (number > Integer.MAX_VALUE || number < Integer.MIN_VALUE)) {
             throw new BadRequest(name + " is too large");

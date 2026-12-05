@@ -100,8 +100,11 @@ public final class TaskEngineExtension implements BeforeEachCallback, AfterEachC
     @Override
     public void afterEach(ExtensionContext context) {
         TaskEngine running = engine;
+        engine = null;
+        clock = null;
+        transactions = null;
+        tester = null;
         if (running != null) {
-            engine = null;
             running.stop(Duration.ofSeconds(5));
         }
     }
