@@ -66,9 +66,10 @@ class SchemaTest {
     void creates_every_table_and_records_its_version(PostgresDatabase database) {
         assertThat(database.count(sql("SELECT count(*) FROM information_schema.tables WHERE table_schema = 'pgtasks' AND table_name IN ('queue', 'task', 'task_archive', 'topic', 'node', 'topic_count', 'lease', 'extension_data', 'identifier_state', 'meta', 'schema_history')")))
             .isEqualTo(11);
-        assertThat(database.rows(sql("SELECT version, compatible_from FROM pgtasks.meta"))).containsExactly(List.of(1, 1));
+        assertThat(database.rows(sql("SELECT version, compatible_from FROM pgtasks.meta"))).containsExactly(List.of(2, 1));
         assertThat(database.rows(sql("SELECT version, script FROM pgtasks.schema_history ORDER BY installed_rank"))).containsExactly(
             Arrays.asList(1, "V001__tasks_schema.sql"),
+            Arrays.asList(2, "V002__task_ttl.sql"),
             Arrays.asList(null, "R__create_topic.sql"),
             Arrays.asList(null, "R__notify_ready.sql"),
             Arrays.asList(null, "R__notify_topic.sql"),
@@ -81,7 +82,7 @@ class SchemaTest {
         assertThat(database.rows(sql("SELECT enum_range(NULL::pgtasks.queue_state)::text")).getFirst().getFirst())
             .isEqualTo("{scheduled,retrying,ready,active,suspended,dead_letter}");
         assertThat(database.rows(sql("SELECT enum_range(NULL::pgtasks.task_outcome)::text")).getFirst().getFirst())
-            .isEqualTo("{succeeded,filtered,failed,redundant,cancelled}");
+            .isEqualTo("{succeeded,filtered,failed,redundant,cancelled,expired}");
         assertThat(database.count(sql("SELECT count(*) FROM information_schema.columns WHERE table_schema = 'pgtasks' AND data_type = 'timestamp without time zone'")))
             .isZero();
     }
