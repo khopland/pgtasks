@@ -85,7 +85,7 @@ public interface BatchListener {
         private static Failure failureOf(TaskObserver.Result result) {
             return switch (result) {
                 case RETRYING, UNAVAILABLE, DEAD_LETTERED -> Failure.FAILED;
-                case SUCCEEDED, FILTERED, SUSPENDED, DELAYED, DISCARDED, CANCELLED -> Failure.NONE;
+                case SUCCEEDED, FILTERED, SUSPENDED, DELAYED, DISCARDED, CANCELLED, EXPIRED -> Failure.NONE;
             };
         }
 

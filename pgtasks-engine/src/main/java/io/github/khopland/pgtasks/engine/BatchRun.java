@@ -276,6 +276,7 @@ final class BatchRun<T> {
             .rootId(claim.rootId())
             .headers(SafeObserver.storable(claim.headers()))
             .previousOutput(claim.previousOutput())
+            .expiresAt(claim.expiresAt())
             .build();
     }
 

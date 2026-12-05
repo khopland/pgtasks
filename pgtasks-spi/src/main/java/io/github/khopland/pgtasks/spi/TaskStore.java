@@ -211,6 +211,19 @@ public interface TaskStore {
     }
 
     /**
+     * Expires up to {@code limit} unfinished, non-active tasks whose {@code expires_at} deadline
+     * has passed, earliest expiry first: they leave the queue and finish as {@link Outcome#EXPIRED}
+     * (written to history unless the topic configures {@code Retention.none()} for
+     * {@link Outcome#EXPIRED}). Active tasks are never touched. Tasks they held back under an
+     * ordering run next once their topics are woken.
+     *
+     * @return the expired tasks, earliest expiry first
+     */
+    default List<TaskView> expireTasks(StoreTransaction transaction, int limit) throws SQLException {
+        return List.of();
+    }
+
+    /**
      * Requeues the active tasks of other nodes whose heartbeat is older than their own expiry, the
      * one they registered with, or {@code expiry} for a node registered without one. The attempt
      * is kept, so the expired run counts. Returns the affected topics.
@@ -897,6 +910,8 @@ public interface TaskStore {
         private final @Nullable Long rootId;
         private final Map<String, String> headers;
         private final @Nullable Instant runAt;
+        private final @Nullable Duration ttl;
+        private final @Nullable Instant expiresAt;
 
         private NewTask(Builder builder) {
             this.identifier = Objects.requireNonNull(builder.identifier, "identifier");
@@ -911,8 +926,13 @@ public interface TaskStore {
             this.rootId = builder.rootId;
             this.headers = Map.copyOf(builder.headers);
             this.runAt = builder.runAt;
+            this.ttl = builder.ttl;
+            this.expiresAt = builder.expiresAt;
             if ((runAt != null ? 1 : 0) + (delay != null ? 1 : 0) + (suspended ? 1 : 0) > 1) {
                 throw new IllegalArgumentException("a task runs at a time, after a delay or when released, not more than one");
+            }
+            if (ttl != null && expiresAt != null) {
+                throw new IllegalArgumentException("a task takes either a ttl or an expiresAt, not both");
             }
         }
 
@@ -986,6 +1006,16 @@ public interface TaskStore {
             return runAt;
         }
 
+        /** Relative time-to-live from push time before expiring, or null. */
+        public @Nullable Duration ttl() {
+            return ttl;
+        }
+
+        /** Absolute time when the task expires if not started in time, or null. */
+        public @Nullable Instant expiresAt() {
+            return expiresAt;
+        }
+
         /** Whether the task waits for a time: a positive delay, or a run time. */
         public boolean delayed() {
             return runAt != null || (delay != null && !delay.isZero());
@@ -1005,20 +1035,23 @@ public interface TaskStore {
                 && Objects.equals(parentId, that.parentId)
                 && Objects.equals(rootId, that.rootId)
                 && headers.equals(that.headers)
-                && Objects.equals(runAt, that.runAt);
+                && Objects.equals(runAt, that.runAt)
+                && Objects.equals(ttl, that.ttl)
+                && Objects.equals(expiresAt, that.expiresAt);
         }
 
         @Override
         public int hashCode() {
             return Objects.hash(identifier, payload, payloadType, reference, delay, suspended, priority, dedupKey, parentId, rootId,
-                headers, runAt);
+                headers, runAt, ttl, expiresAt);
         }
 
         @Override
         public String toString() {
             return "NewTask[identifier=" + identifier + ", payload=" + payload + ", payloadType=" + payloadType + ", reference=" + reference
                 + ", delay=" + delay + ", suspended=" + suspended + ", priority=" + priority + ", dedupKey=" + dedupKey
-                + ", parentId=" + parentId + ", rootId=" + rootId + ", headers=" + headers + ", runAt=" + runAt + "]";
+                + ", parentId=" + parentId + ", rootId=" + rootId + ", headers=" + headers + ", runAt=" + runAt
+                + ", ttl=" + ttl + ", expiresAt=" + expiresAt + "]";
         }
 
         /** Builds a {@link NewTask}. */
@@ -1036,6 +1069,8 @@ public interface TaskStore {
             private @Nullable Long rootId;
             private Map<String, String> headers = Map.of();
             private @Nullable Instant runAt;
+            private @Nullable Duration ttl;
+            private @Nullable Instant expiresAt;
 
             private Builder(String identifier) {
                 this.identifier = Objects.requireNonNull(identifier, "identifier");
@@ -1094,6 +1129,18 @@ public interface TaskStore {
             /** Sets the absolute time when the task becomes ready. */
             public Builder runAt(@Nullable Instant runAt) {
                 this.runAt = runAt;
+                return this;
+            }
+
+            /** Sets the relative time-to-live from push time before the task expires. */
+            public Builder ttl(@Nullable Duration ttl) {
+                this.ttl = ttl;
+                return this;
+            }
+
+            /** Sets the absolute time when the task expires if not started in time. */
+            public Builder expiresAt(@Nullable Instant expiresAt) {
+                this.expiresAt = expiresAt;
                 return this;
             }
 
@@ -1396,6 +1443,7 @@ public interface TaskStore {
         private final int failures;
         private final @Nullable Instant firstFailedAt;
         private final @Nullable String previousOutput;
+        private final @Nullable Instant expiresAt;
 
         private ClaimedTask(Builder builder) {
             this.id = builder.id;
@@ -1413,6 +1461,7 @@ public interface TaskStore {
             this.failures = builder.failures;
             this.firstFailedAt = builder.firstFailedAt;
             this.previousOutput = builder.previousOutput;
+            this.expiresAt = builder.expiresAt;
         }
 
         /** Starts building a {@link ClaimedTask} with its required identity, attempt and timestamps. */
@@ -1495,6 +1544,11 @@ public interface TaskStore {
             return previousOutput;
         }
 
+        /** When this task was set to expire if not started in time, or null. */
+        public @Nullable Instant expiresAt() {
+            return expiresAt;
+        }
+
         @Override
         public boolean equals(@Nullable Object other) {
             return other instanceof ClaimedTask that
@@ -1512,13 +1566,14 @@ public interface TaskStore {
                 && headers.equals(that.headers)
                 && failures == that.failures
                 && Objects.equals(firstFailedAt, that.firstFailedAt)
-                && Objects.equals(previousOutput, that.previousOutput);
+                && Objects.equals(previousOutput, that.previousOutput)
+                && Objects.equals(expiresAt, that.expiresAt);
         }
 
         @Override
         public int hashCode() {
             return Objects.hash(id, identifier, attempt, priority, payload, payloadType, reference, parentId, rootId,
-                createdAt, claimedAt, headers, failures, firstFailedAt, previousOutput);
+                createdAt, claimedAt, headers, failures, firstFailedAt, previousOutput, expiresAt);
         }
 
         @Override
@@ -1526,7 +1581,8 @@ public interface TaskStore {
             return "ClaimedTask[id=" + id + ", identifier=" + identifier + ", attempt=" + attempt + ", priority=" + priority
                 + ", payload=" + payload + ", payloadType=" + payloadType + ", reference=" + reference + ", parentId=" + parentId
                 + ", rootId=" + rootId + ", createdAt=" + createdAt + ", claimedAt=" + claimedAt + ", headers=" + headers
-                + ", failures=" + failures + ", firstFailedAt=" + firstFailedAt + ", previousOutput=" + previousOutput + "]";
+                + ", failures=" + failures + ", firstFailedAt=" + firstFailedAt + ", previousOutput=" + previousOutput
+                + ", expiresAt=" + expiresAt + "]";
         }
 
         /** Builds a {@link ClaimedTask}. */
@@ -1547,6 +1603,7 @@ public interface TaskStore {
             private int failures;
             private @Nullable Instant firstFailedAt;
             private @Nullable String previousOutput;
+            private @Nullable Instant expiresAt;
 
             private Builder(long id, String identifier, int attempt, Instant createdAt, Instant claimedAt) {
                 this.id = id;
@@ -1598,6 +1655,12 @@ public interface TaskStore {
             /** Sets the latest non-null output from a previous succeeded task for this identifier. */
             public Builder previousOutput(@Nullable String previousOutput) {
                 this.previousOutput = previousOutput;
+                return this;
+            }
+
+            /** Sets the task's expiration deadline, if any. */
+            public Builder expiresAt(@Nullable Instant expiresAt) {
+                this.expiresAt = expiresAt;
                 return this;
             }
 

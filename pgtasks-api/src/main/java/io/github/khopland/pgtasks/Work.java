@@ -1,5 +1,6 @@
 package io.github.khopland.pgtasks;
 
+import java.time.Instant;
 import java.util.Optional;
 
 import org.jspecify.annotations.Nullable;
@@ -42,6 +43,11 @@ public interface Work<T> {
     /** The latest non-null output from a previous succeeded task for this identifier, if kept; see {@link Task#findPreviousOutput()}. */
     default Optional<String> findPreviousOutput() {
         return task().findPreviousOutput();
+    }
+
+    /** When this task was set to expire if not started in time, if any; see {@link Task#findExpiresAt()}. */
+    default Optional<Instant> findExpiresAt() {
+        return task().findExpiresAt();
     }
 
     /** Stages a downstream task, appended; see {@link #push(TopicRef, Insertion, Creation)}. */
