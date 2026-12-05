@@ -60,6 +60,19 @@ come, the past included, makes the task ready at once. Delay, run time and suspe
 other: each of the three builders replaces the others. Downstream work pushed from a handler
 (`work.push`) takes the same creation.
 
+`withTtl(duration)` and `withExpiresAt(instant)` give a task a deadline, for work that is worthless
+once it is late, such as a notification about something that has already happened. If no node has
+claimed the task by then, by the store's clock, it never runs: the housekeeping leader takes it out
+of the queue and it finishes as `expired`, with no attempt taken, through completion hooks and batch
+listeners like any other finished task. A ttl counts from the push, like a delay, so a task pushed
+with both a delay and a ttl has the ttl minus the delay to start. The deadline only applies until
+the task starts: once claimed, it no longer has one, so a task that fails and retries, or ends up a
+dead letter, is never expired. Until the sweep reaches it, an expired task is never claimed, and
+it doesn't hold back later tasks with its identifier under an ordering. A coalescing push that
+updates a waiting task sets its deadline from the new creation. The two builders replace each
+other, and combine with a delay, a run time or a suspension; the handler sees the deadline the
+task had on `task.expiresAt()`.
+
 `push` returns one `Pushed` per creation: `QUEUED`, `COALESCED` (an existing waiting task for the
 same identifier was updated in place by `coalesce` or `merge`), `REDUNDANT` (a later creation in the
 same push has the same identifier), `DUPLICATE` (an unfinished task has the dedup key), or `PENDING`
@@ -294,7 +307,7 @@ A task that should never run can be cancelled: it finishes as `cancelled`, unles
 
 ## Searching finished tasks
 
-A topic's finished history — `succeeded`, `filtered`, `failed`, `redundant` and `cancelled` — is
+A topic's finished history — `succeeded`, `filtered`, `failed`, `redundant`, `cancelled` and `expired` — is
 searched separately from the queue, newest completed first by default (or oldest first), paged by
 keyset cursor (`(completedAt, id)`), and narrowed by identifier, reference, outcome, one header's
 value, error, and when tasks were pushed or completed (`engine.admin().finished(...)`, the endpoint
@@ -307,7 +320,7 @@ Each layer overrides the one before it:
 
 1. Built-in defaults: 100 tasks per batch, 2 batches per topic per node, FIFO, the standard
    retry, a 30 minute batch deadline, a 30 s poll as a fallback for notifications. Succeeded
-   and cancelled tasks are kept for 30 days; filtered and redundant for 7; failed forever.
+   and cancelled tasks are kept for 30 days; filtered, redundant and expired for 7; failed forever.
 2. `TaskGlobals.defaults(...)`, for every topic.
 3. A configurer's `defaults(...)`, for its own topics.
 4. The topic's own options.

@@ -189,10 +189,10 @@ class SchemaMigratorTest {
     }
 
     private static String changedView() {
-        String script = nextRevision("R__task_view.sql", "q.headers\nFROM", "q.headers,\n       NULL::timestamptz AS finished_at\nFROM");
+        String script = nextRevision("R__task_view.sql", "q.expires_at\nFROM", "q.expires_at,\n       NULL::timestamptz AS finished_at\nFROM");
         return script
-            .replace("t.headers\nFROM", "t.headers,\n       t.completed_at AS finished_at\nFROM")
-            .replace("a.headers\nFROM", "a.headers,\n       a.completed_at AS finished_at\nFROM");
+            .replace("t.headers,\n       NULL::timestamptz AS expires_at\nFROM", "t.headers,\n       NULL::timestamptz AS expires_at,\n       t.completed_at AS finished_at\nFROM")
+            .replace("a.headers,\n       NULL::timestamptz AS expires_at\nFROM", "a.headers,\n       NULL::timestamptz AS expires_at,\n       a.completed_at AS finished_at\nFROM");
     }
 
     @Test

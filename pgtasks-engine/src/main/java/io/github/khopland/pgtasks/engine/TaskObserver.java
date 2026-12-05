@@ -103,7 +103,9 @@ public interface TaskObserver {
         /** Dead-lettered task discarded by an operator (finished as {@code FAILED}). */
         DISCARDED,
         /** Unfinished task cancelled by an operator (finished as {@code CANCELLED}). */
-        CANCELLED
+        CANCELLED,
+        /** Unfinished task expired past its deadline before starting (finished as {@code EXPIRED}). */
+        EXPIRED
     }
 
     /** Something made current on a thread until closed. */

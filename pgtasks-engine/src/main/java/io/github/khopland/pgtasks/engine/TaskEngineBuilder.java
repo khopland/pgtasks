@@ -62,7 +62,7 @@ public final class TaskEngineBuilder {
         + "classpath), or choose the in-memory store explicitly with .store(new InMemoryTaskStore()); in Spring, "
         + "pgtasks.store=memory. The in-memory store is never chosen automatically, because it loses every task on restart.";
 
-    private static final List<Outcome> EPHEMERAL_OUTCOMES = List.of(Outcome.SUCCEEDED, Outcome.FILTERED, Outcome.REDUNDANT);
+    private static final List<Outcome> EPHEMERAL_OUTCOMES = List.of(Outcome.SUCCEEDED, Outcome.FILTERED, Outcome.REDUNDANT, Outcome.EXPIRED);
 
     private record Named<T>(String name, T value) {
     }

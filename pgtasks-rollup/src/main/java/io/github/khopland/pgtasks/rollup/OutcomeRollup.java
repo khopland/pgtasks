@@ -242,6 +242,7 @@ public final class OutcomeRollup implements Extension {
         long suspended = 0;
         long discarded = 0;
         long cancelled = 0;
+        long expired = 0;
         for (BatchListener.Completed task : tasks) {
             switch (task.result()) {
                 case SUCCEEDED -> succeeded++;
@@ -252,9 +253,10 @@ public final class OutcomeRollup implements Extension {
                 case SUSPENDED -> suspended++;
                 case DISCARDED -> discarded++;
                 case CANCELLED -> cancelled++;
+                case EXPIRED -> expired++;
             }
         }
-        return Counts.of(succeeded, filtered, deadLetters, failedAttempts, delayed, suspended, discarded, cancelled);
+        return Counts.of(succeeded, filtered, deadLetters, failedAttempts, delayed, suspended, discarded, cancelled, expired);
     }
 
     private static Map<String, Counts> sumByTopic(List<DailyCounts> rows) {
@@ -447,7 +449,7 @@ public final class OutcomeRollup implements Extension {
             if (counts.isEmpty()) {
                 return "0";
             }
-            List<String> parts = new ArrayList<>(8);
+            List<String> parts = new ArrayList<>(9);
             if (counts.succeeded() > 0) {
                 parts.add(formatCount(counts.succeeded()) + " succeeded");
             }
@@ -462,6 +464,9 @@ public final class OutcomeRollup implements Extension {
             }
             if (counts.cancelled() > 0) {
                 parts.add(formatCount(counts.cancelled()) + " cancelled");
+            }
+            if (counts.expired() > 0) {
+                parts.add(formatCount(counts.expired()) + " expired");
             }
             if (counts.failedAttempts() > 0) {
                 parts.add(formatCount(counts.failedAttempts()) + (counts.failedAttempts() == 1 ? " failed attempt" : " failed attempts"));

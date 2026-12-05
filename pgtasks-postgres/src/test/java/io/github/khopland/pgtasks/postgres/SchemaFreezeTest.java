@@ -27,7 +27,8 @@ class SchemaFreezeTest {
         "R__notify_ready.sql@1", "c4102b1de7fe4993e20f5f00c9966970ba1325fb821126d22e1e5fa01c0c5ae1",
         "R__notify_topic.sql@1", "4a5be1ca83f3c1b28962b576ea1a49c2fbb2dd6d510bcd622b273019fc960c63",
         "R__task_view.sql@1", "1991beb0c4a5308baf6f88c379a893ba49bd5dbcd1e5dd8c51eb12421f19cc4a",
-        "R__task_view.sql@2", "4eb7065d29d66cd94509c68ab2d3e428304e62f165b4bfb96e9a8556b159c9c3"
+        "R__task_view.sql@2", "4eb7065d29d66cd94509c68ab2d3e428304e62f165b4bfb96e9a8556b159c9c3",
+        "R__task_view.sql@3", "9e361cd6f1128608c9f7be44dde37fad9367e81439f03da7d5b4eb3c101c38c7"
     );
 
     @Test

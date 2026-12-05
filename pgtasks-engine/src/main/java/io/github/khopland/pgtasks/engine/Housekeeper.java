@@ -90,6 +90,7 @@ final class Housekeeper {
     private final IntConsumer wake;
     private final HousekeepingJob.Action sweepOrphans;
     private final HousekeepingJob.Action reconcile;
+    private final HousekeepingJob.Action expireDeadlines;
     private final HeartbeatFence fence;
     private final Fencing fencing;
     /** What the watchdog last saw; only its thread touches it. */
@@ -142,7 +143,7 @@ final class Housekeeper {
      * @param fencing      stops this node's work while it is fenced, and resumes it after
      */
     Housekeeper(TaskStore store, EngineSettings settings, IntSupplier nodeId, HousekeepingJob.Action rejoin, IntConsumer wake,
-                HousekeepingJob.Action sweepOrphans, HousekeepingJob.Action reconcile,
+                HousekeepingJob.Action sweepOrphans, HousekeepingJob.Action reconcile, HousekeepingJob.Action expireDeadlines,
                 Duration purgeBudget, List<ExtensionJob> extensionJobs, HeartbeatFence fence, Fencing fencing) {
         this.fence = fence;
         this.fencing = fencing;
@@ -155,6 +156,7 @@ final class Housekeeper {
         this.wake = wake;
         this.sweepOrphans = sweepOrphans;
         this.reconcile = reconcile;
+        this.expireDeadlines = expireDeadlines;
     }
 
     void start() {
@@ -515,13 +517,17 @@ final class Housekeeper {
         EngineCore.transact(store, transaction -> store.deleteDeadNodes(transaction, FORGET_NODES_AFTER));
     }
 
-    /** Promotes everything due, a batch per transaction, for as long as batches come back full. */
+    /**
+     * Promotes everything due, a batch per transaction, then expires tasks past their deadline.
+     * Promotion skips expired tasks, so the order only means a failing sweep never holds it up.
+     */
     private void promote() throws Exception {
         TaskStore.Promoted promoted;
         do {
             promoted = EngineCore.transact(store, transaction -> store.promoteDue(transaction, BATCH));
             promoted.topics().forEach(wake::accept);
         } while (promoted.tasks() == BATCH && leading());
+        expireDeadlines.run();
     }
 
     /**

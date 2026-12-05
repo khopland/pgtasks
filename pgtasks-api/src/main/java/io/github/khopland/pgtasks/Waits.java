@@ -44,4 +44,22 @@ final class Waits {
                 + "; to wait for something rather than a time, suspend the task");
         }
     }
+
+    static void checkTtl(@Nullable Duration ttl) {
+        if (ttl == null) {
+            return;
+        }
+        if (!ttl.isPositive()) {
+            throw new IllegalArgumentException("ttl must be positive, not " + ttl);
+        }
+        if (ttl.compareTo(MAX_DELAY) > 0) {
+            throw new IllegalArgumentException("ttl must be at most a thousand years (" + MAX_DELAY + "), not " + ttl);
+        }
+    }
+
+    static void checkExpiresAt(@Nullable Instant expiresAt) {
+        if (expiresAt != null && (expiresAt.isBefore(EARLIEST) || expiresAt.isAfter(LATEST))) {
+            throw new IllegalArgumentException("expiresAt must be within the years 1 to 9999, not " + expiresAt);
+        }
+    }
 }

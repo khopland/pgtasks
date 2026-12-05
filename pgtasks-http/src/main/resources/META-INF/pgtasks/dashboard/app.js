@@ -32,7 +32,7 @@ const ROUTES = {
 
 const HIDDEN = "******";
 const REFRESH_MS = 10000;
-const OUTCOMES = ["succeeded", "filtered", "failed", "redundant", "cancelled"];
+const OUTCOMES = ["succeeded", "filtered", "failed", "redundant", "cancelled", "expired"];
 const STATES = ["scheduled", "retrying", "ready", "active", "suspended", "dead_letter"];
 /** States shown as bad: a dead letter, and a task that finished as failed. */
 const BAD = new Set(["dead_letter", "failed"]);
@@ -1129,7 +1129,7 @@ function finishedChips(filter) {
 }
 
 function outcomeKind(outcome) {
-  return outcome === "succeeded" ? "ok" : outcome === "failed" ? "bad" : outcome === "cancelled" ? "warn" : "info";
+  return outcome === "succeeded" ? "ok" : outcome === "failed" ? "bad" : (outcome === "cancelled" || outcome === "expired") ? "warn" : "info";
 }
 
 function finishedPanel(topic, search) {
@@ -1570,6 +1570,7 @@ async function taskView(idText) {
     ["Attempt", number(task.attempt)],
     ["Failures", task.failures ? [number(task.failures), task.firstFailedAt ? [", first ", time(task.firstFailedAt)] : null] : "0"],
     ["Run at", time(task.runAt)],
+    ["Expires at", time(task.expiresAt)],
     ["Priority", number(task.priority)],
     ["Node", task.node === null || task.node === undefined ? "—" : "#" + task.node],
     ["Created", time(task.createdAt)],

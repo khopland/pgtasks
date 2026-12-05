@@ -31,6 +31,8 @@ public final class Creation<T> {
     private final @Nullable String dedupKey;
     private final Map<String, String> headers;
     private final @Nullable Instant runAt;
+    private final @Nullable Duration ttl;
+    private final @Nullable Instant expiresAt;
 
     private Creation(
         String identifier,
@@ -41,7 +43,9 @@ public final class Creation<T> {
         int priority,
         @Nullable String dedupKey,
         Map<String, String> headers,
-        @Nullable Instant runAt
+        @Nullable Instant runAt,
+        @Nullable Duration ttl,
+        @Nullable Instant expiresAt
     ) {
         Objects.requireNonNull(identifier, "identifier");
         if (identifier.isEmpty()) {
@@ -52,8 +56,13 @@ public final class Creation<T> {
         Headers.checkKey("dedupKey", dedupKey);
         Waits.checkDelay("delay", delay);
         Waits.checkRunAt(runAt);
+        Waits.checkTtl(ttl);
+        Waits.checkExpiresAt(expiresAt);
         if ((delay != null ? 1 : 0) + (runAt != null ? 1 : 0) + (suspended ? 1 : 0) > 1) {
             throw new IllegalArgumentException("a creation is either delayed, due at a time or suspended");
+        }
+        if (ttl != null && expiresAt != null) {
+            throw new IllegalArgumentException("a creation takes either a ttl or an expiresAt, not both");
         }
         this.identifier = identifier;
         this.payload = payload;
@@ -64,11 +73,13 @@ public final class Creation<T> {
         this.dedupKey = dedupKey;
         this.headers = Headers.copy(headers);
         this.runAt = runAt;
+        this.ttl = ttl;
+        this.expiresAt = expiresAt;
     }
 
     /** A task with this identifier and payload: appended, ready at once, priority 0, no headers. */
     public static <T> Creation<T> of(String identifier, @Nullable T payload) {
-        return new Creation<>(identifier, payload, null, null, false, 0, null, Map.of(), null);
+        return new Creation<>(identifier, payload, null, null, false, 0, null, Map.of(), null, null, null);
     }
 
     /** The application key, at most {@value #MAX_KEY_BYTES} bytes in UTF-8. */
@@ -128,14 +139,30 @@ public final class Creation<T> {
         return runAt;
     }
 
+    /**
+     * If set, the task expires this long after the push if it has not started running by then;
+     * positive, at most a thousand years. Mutually exclusive with {@link #expiresAt()}.
+     */
+    public @Nullable Duration ttl() {
+        return ttl;
+    }
+
+    /**
+     * If set, the task expires at this time, by the store's clock, if it has not started running
+     * by then. Within the years 1 to 9999. Mutually exclusive with {@link #ttl()}.
+     */
+    public @Nullable Instant expiresAt() {
+        return expiresAt;
+    }
+
     /** A correlation value to look the task up by; see {@link #reference()}. */
     public Creation<T> withReference(String reference) {
-        return new Creation<>(identifier, payload, reference, delay, suspended, priority, dedupKey, headers, runAt);
+        return new Creation<>(identifier, payload, reference, delay, suspended, priority, dedupKey, headers, runAt, ttl, expiresAt);
     }
 
     /** Waits this long from the push before the task becomes ready. Replaces a run time or a suspension. */
     public Creation<T> withDelay(Duration delay) {
-        return new Creation<>(identifier, payload, reference, delay, false, priority, dedupKey, headers, null);
+        return new Creation<>(identifier, payload, reference, delay, false, priority, dedupKey, headers, null, ttl, expiresAt);
     }
 
     /**
@@ -145,22 +172,40 @@ public final class Creation<T> {
      * a delay or a suspension.
      */
     public Creation<T> withRunAt(Instant runAt) {
-        return new Creation<>(identifier, payload, reference, null, false, priority, dedupKey, headers, Objects.requireNonNull(runAt, "runAt"));
+        return new Creation<>(identifier, payload, reference, null, false, priority, dedupKey, headers, Objects.requireNonNull(runAt, "runAt"), ttl, expiresAt);
     }
 
     /** Waits until something releases the task. Replaces a delay or a run time. */
     public Creation<T> asSuspended() {
-        return new Creation<>(identifier, payload, reference, null, true, priority, dedupKey, headers, null);
+        return new Creation<>(identifier, payload, reference, null, true, priority, dedupKey, headers, null, ttl, expiresAt);
+    }
+
+    /**
+     * Expires this task if it has not started running within {@code ttl} of the push; finished as
+     * {@link Outcome#EXPIRED} without invoking the handler. Replaces any {@link #withExpiresAt}.
+     */
+    public Creation<T> withTtl(Duration ttl) {
+        return new Creation<>(identifier, payload, reference, delay, suspended, priority, dedupKey, headers, runAt,
+            Objects.requireNonNull(ttl, "ttl"), null);
+    }
+
+    /**
+     * Expires this task if it has not started running by {@code expiresAt} (by the store's clock);
+     * finished as {@link Outcome#EXPIRED} without invoking the handler. Replaces any {@link #withTtl}.
+     */
+    public Creation<T> withExpiresAt(Instant expiresAt) {
+        return new Creation<>(identifier, payload, reference, delay, suspended, priority, dedupKey, headers, runAt,
+            null, Objects.requireNonNull(expiresAt, "expiresAt"));
     }
 
     /** Higher runs first among ready tasks; see {@link #priority()}. */
     public Creation<T> withPriority(int priority) {
-        return new Creation<>(identifier, payload, reference, delay, suspended, priority, dedupKey, headers, runAt);
+        return new Creation<>(identifier, payload, reference, delay, suspended, priority, dedupKey, headers, runAt, ttl, expiresAt);
     }
 
     /** At most one unfinished task per key and topic; see {@link #dedupKey()}. */
     public Creation<T> withDedupKey(String dedupKey) {
-        return new Creation<>(identifier, payload, reference, delay, suspended, priority, dedupKey, headers, runAt);
+        return new Creation<>(identifier, payload, reference, delay, suspended, priority, dedupKey, headers, runAt, ttl, expiresAt);
     }
 
     /** Adds a header, or replaces the one with this name. */
@@ -172,7 +217,7 @@ public final class Creation<T> {
     public Creation<T> withHeaders(Map<String, String> headers) {
         Map<String, String> merged = new LinkedHashMap<>(this.headers);
         merged.putAll(Headers.copy(headers));
-        return new Creation<>(identifier, payload, reference, delay, suspended, priority, dedupKey, merged, runAt);
+        return new Creation<>(identifier, payload, reference, delay, suspended, priority, dedupKey, merged, runAt, ttl, expiresAt);
     }
 
     @Override
@@ -186,18 +231,20 @@ public final class Creation<T> {
             && priority == that.priority
             && Objects.equals(dedupKey, that.dedupKey)
             && headers.equals(that.headers)
-            && Objects.equals(runAt, that.runAt);
+            && Objects.equals(runAt, that.runAt)
+            && Objects.equals(ttl, that.ttl)
+            && Objects.equals(expiresAt, that.expiresAt);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(identifier, payload, reference, delay, suspended, priority, dedupKey, headers, runAt);
+        return Objects.hash(identifier, payload, reference, delay, suspended, priority, dedupKey, headers, runAt, ttl, expiresAt);
     }
 
     @Override
     public String toString() {
         return "Creation[identifier=" + identifier + ", payload=" + payload + ", reference=" + reference + ", delay=" + delay
             + ", suspended=" + suspended + ", priority=" + priority + ", dedupKey=" + dedupKey + ", headers=" + headers
-            + ", runAt=" + runAt + "]";
+            + ", runAt=" + runAt + ", ttl=" + ttl + ", expiresAt=" + expiresAt + "]";
     }
 }

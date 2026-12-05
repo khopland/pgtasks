@@ -29,6 +29,7 @@ import io.github.khopland.pgtasks.TaskStorageException;
 import io.github.khopland.pgtasks.TaskWriter;
 import io.github.khopland.pgtasks.Tasks;
 import io.github.khopland.pgtasks.TopicRef;
+import io.github.khopland.pgtasks.admin.TaskView;
 import io.github.khopland.pgtasks.engine.extension.BatchListener;
 import io.github.khopland.pgtasks.engine.extension.ClaimGate;
 import io.github.khopland.pgtasks.engine.extension.CompletionHook;
@@ -332,7 +333,7 @@ public final class TaskEngine implements AutoCloseable {
             Housekeeper keeper = new Housekeeper(store, settings, () -> nodeId, this::rejoin, this::wakeById, () -> releaseOrphans(orphanGrace()), () -> {
                 reconcileTopics();
                 reloadChannels();
-            }, purgeBudget, extensionJobs, fence, new Housekeeper.Fencing() {
+            }, this::expireDeadlines, purgeBudget, extensionJobs, fence, new Housekeeper.Fencing() {
                 @Override
                 public void fenced() {
                     allWorkers().forEach(TopicWorker::fence);
@@ -955,6 +956,47 @@ public final class TaskEngine implements AutoCloseable {
     TopicRef<?> topicRef(String name) {
         Topic<?> topic = topicsByName.get(name);
         return topic != null ? topic.ref() : TopicRef.of(name, Void.class);
+    }
+
+    /**
+     * Sweeps unfinished, non-active tasks whose {@code expires_at} deadline has passed, in batches,
+     * invoking {@link CompletionHook}s inside each batch transaction and {@link BatchListener}s plus
+     * local topic wake-ups once committed.
+     */
+    private void expireDeadlines() throws Exception {
+        int batchSize = 1_000;
+        while (true) {
+            Map<String, List<BatchListener.Completed>> committed = new LinkedHashMap<>();
+            int expiredCount = EngineCore.transact(store, tx -> {
+                List<TaskView> expired = store.expireTasks(tx, batchSize);
+                if (expired.isEmpty()) {
+                    return 0;
+                }
+                Map<String, List<BatchListener.Completed>> byTopic = new LinkedHashMap<>();
+                for (TaskView view : expired) {
+                    byTopic.computeIfAbsent(view.topic(), ignored -> new ArrayList<>())
+                        .add(new BatchListener.Completed(view.id(), view.identifier(), view.attempt(), TaskObserver.Result.EXPIRED)
+                            .withHeaders(view.headers())
+                            .withReference(view.reference())
+                            .withLineage(view.parentId(), view.rootId()));
+                }
+                for (Map.Entry<String, List<BatchListener.Completed>> entry : byTopic.entrySet()) {
+                    runCompletionHooks(topicRef(entry.getKey()), entry.getValue(), tx);
+                }
+                committed.clear();
+                committed.putAll(byTopic);
+                tx.onRollback(committed::clear);
+                return expired.size();
+            });
+            for (Map.Entry<String, List<BatchListener.Completed>> entry : committed.entrySet()) {
+                notifyBatchListeners(topicRef(entry.getKey()), entry.getValue());
+                wake(entry.getKey());
+            }
+            Housekeeper keeper = housekeeper;
+            if (expiredCount < batchSize || keeper == null || !keeper.leading()) {
+                return;
+            }
+        }
     }
 
     /** Invokes registered {@link CompletionHook}s inside an admin terminal transition's transaction (discard/cancel). */

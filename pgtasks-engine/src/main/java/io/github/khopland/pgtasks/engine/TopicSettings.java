@@ -41,14 +41,15 @@ record TopicSettings(
 ) {
 
     /**
-     * Succeeded and cancelled 30 days, filtered and redundant 7 days, failed forever. A
+     * Succeeded and cancelled 30 days, filtered, redundant and expired 7 days, failed forever. A
      * cancellation is an operator's decision, kept as long as a success so it can be looked up.
      */
     public static final Map<Outcome, Retention> DEFAULT_RETENTION = Map.of(
         Outcome.SUCCEEDED, Retention.ofDays(30),
         Outcome.CANCELLED, Retention.ofDays(30),
         Outcome.FILTERED, Retention.ofDays(7),
-        Outcome.REDUNDANT, Retention.ofDays(7)
+        Outcome.REDUNDANT, Retention.ofDays(7),
+        Outcome.EXPIRED, Retention.ofDays(7)
     );
 
     public TopicSettings {
