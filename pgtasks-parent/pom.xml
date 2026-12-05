@@ -475,6 +475,13 @@
               <exclude>io.github.khopland.pgtasks.memory.InMemoryTaskStore</exclude>
               <exclude>io.github.khopland.pgtasks.engine.TopicOptions</exclude>
               <exclude>io.github.khopland.pgtasks.engine.GlobalOptions$HousekeepingOptions</exclude>
+              <!-- Shared transport-agnostic OperatorApi extracted into pgtasks-http -->
+              <exclude>io.github.khopland.pgtasks.spring.TaskEndpoint</exclude>
+              <exclude>io.github.khopland.pgtasks.spring.TaskOperation</exclude>
+              <exclude>io.github.khopland.pgtasks.spring.TaskOperationRequest</exclude>
+              <exclude>io.github.khopland.pgtasks.spring.TaskOperationAuthorizer</exclude>
+              <exclude>io.github.khopland.pgtasks.spring.TaskAuditEvent</exclude>
+              <exclude>io.github.khopland.pgtasks.spring.TaskAuditListener</exclude>
             </excludes>
             <!-- Methods added to interfaces only the engine implements aren't breaks; see the script. -->
             <postAnalysisScript>${maven.multiModuleProjectDirectory}/pgtasks-parent/japicmp-engine-implemented.groovy</postAnalysisScript>

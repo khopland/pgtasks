@@ -21,9 +21,9 @@ import io.github.khopland.pgtasks.TopicRef;
 import io.github.khopland.pgtasks.engine.Retry;
 import io.github.khopland.pgtasks.engine.TaskConfigurer;
 import io.github.khopland.pgtasks.engine.TaskEngine;
-import io.github.khopland.pgtasks.spring.TaskAuditEvent;
-import io.github.khopland.pgtasks.spring.TaskAuditListener;
-import io.github.khopland.pgtasks.spring.TaskOperation;
+import io.github.khopland.pgtasks.http.TaskAuditEvent;
+import io.github.khopland.pgtasks.http.TaskAuditListener;
+import io.github.khopland.pgtasks.http.TaskOperation;
 
 import jakarta.servlet.Filter;
 import jakarta.servlet.FilterChain;

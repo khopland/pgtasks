@@ -1,13 +1,20 @@
 package io.github.khopland.pgtasks.spring;
 
+import java.security.Principal;
 import java.util.Objects;
 import java.util.Set;
 
+import io.github.khopland.pgtasks.http.OperatorAuthorizer;
+import io.github.khopland.pgtasks.http.OperatorCaller;
+import io.github.khopland.pgtasks.http.TaskOperation;
+import io.github.khopland.pgtasks.http.TaskOperationRequest;
+
+import org.jspecify.annotations.Nullable;
 import org.springframework.boot.actuate.endpoint.SecurityContext;
 import org.springframework.boot.actuate.endpoint.Show;
 
 /**
- * Decides whether a caller may perform an operator request on {@link TaskEndpoint} (both at
+ * Spring Boot Actuator adapter for operator authorization on {@link TaskEndpoint} (both at
  * {@code /actuator/tasks} and at the dashboard's own API).
  *
  * <p>Register a bean of this type to replace the default policy — for example to restrict mutations
@@ -29,6 +36,33 @@ public interface TaskOperationAuthorizer {
      * @param security the caller's security context ({@link SecurityContext#NONE} when none was supplied)
      */
     boolean isAllowed(TaskOperationRequest request, SecurityContext security);
+
+    /**
+     * Adapts this Spring {@link SecurityContext}-based authorizer to the transport-neutral
+     * {@link OperatorAuthorizer} used by {@link io.github.khopland.pgtasks.http.OperatorApi}.
+     */
+    default OperatorAuthorizer toOperatorAuthorizer() {
+        return (request, caller) -> isAllowed(request, toSecurityContext(caller));
+    }
+
+    private static SecurityContext toSecurityContext(OperatorCaller caller) {
+        if (caller.equals(OperatorCaller.ANONYMOUS)) {
+            return SecurityContext.NONE;
+        }
+        String actor = caller.actor();
+        Principal principal = actor == null ? null : () -> actor;
+        return new SecurityContext() {
+            @Override
+            public @Nullable Principal getPrincipal() {
+                return principal;
+            }
+
+            @Override
+            public boolean isUserInRole(String role) {
+                return caller.isInRole(role);
+            }
+        };
+    }
 
     /**
      * The default authorizer backed by {@link TaskEndpointProperties}:

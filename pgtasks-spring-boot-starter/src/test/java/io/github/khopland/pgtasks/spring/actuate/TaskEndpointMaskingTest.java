@@ -57,10 +57,10 @@ class TaskEndpointMaskingTest {
         TaskTester.of(engine).awaitIdle();
 
         TaskEndpoint hidden = new TaskEndpoint(engine);
-        Map<String, Object> dead = first(hidden.readPart("topics", "work", "dead-letters", null, null, null, null, null, null, null, null, SecurityContext.NONE).getBody(), "deadLetters");
+        Map<String, Object> dead = first(hidden.readPart("topics", "work", "dead-letters", Map.of(), SecurityContext.NONE).getBody(), "deadLetters");
         assertThat(dead.get("payload")).isEqualTo("******");
         assertThat(dead.get("error")).as("an error keeps its type only").isEqualTo(Map.of("type", "java.lang.IllegalArgumentException", "message", "******"));
-        Map<String, Object> found = first(hidden.readPart("topics", "work", "tasks", null, null, "a", null, "dead_letter", null, null, null, SecurityContext.NONE)
+        Map<String, Object> found = first(hidden.readPart("topics", "work", "tasks", Map.of("identifier", "a", "state", "dead_letter"), SecurityContext.NONE)
             .getBody(), "tasks");
         assertThat(found.get("payload")).as("a search masks like the dead letters").isEqualTo("******");
         assertThat(found.get("headers")).isEqualTo(Map.of("korrelasjonsid", "******"));
@@ -72,7 +72,7 @@ class TaskEndpointMaskingTest {
         assertThat(task.get("error")).isEqualTo(Map.of("type", "java.lang.IllegalArgumentException", "message", "******"));
 
         TaskEndpoint shown = new TaskEndpoint(engine, Show.ALWAYS, Set.of());
-        Map<String, Object> visible = first(shown.readPart("topics", "work", "dead-letters", null, null, null, null, null, null, null, null, SecurityContext.NONE).getBody(), "deadLetters");
+        Map<String, Object> visible = first(shown.readPart("topics", "work", "dead-letters", Map.of(), SecurityContext.NONE).getBody(), "deadLetters");
         assertThat(visible.get("payload")).isEqualTo("type: fnr 12345678901");
         @SuppressWarnings("unchecked")
         Map<String, Object> error = (Map<String, Object>) visible.get("error");
@@ -80,7 +80,7 @@ class TaskEndpointMaskingTest {
         assertThat(error.get("type")).isEqualTo("java.lang.IllegalArgumentException");
         assertThat((String) error.get("message")).contains("person 12345678901 is unknown");
         assertThat(visible.get("headers")).isEqualTo(Map.of("korrelasjonsid", "k-12345678901"));
-        assertThat(first(shown.readPart("topics", "work", "tasks", null, null, null, null, null, "korrelasjonsid=k-12345678901", null, null,
+        assertThat(first(shown.readPart("topics", "work", "tasks", Map.of("header", "korrelasjonsid=k-12345678901"),
             SecurityContext.NONE).getBody(), "tasks").get("payload")).isEqualTo("type: fnr 12345678901");
         @SuppressWarnings("unchecked")
         Map<String, Object> shownTask = (Map<String, Object>) shown.read("tasks", "1", SecurityContext.NONE).getBody();

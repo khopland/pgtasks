@@ -239,10 +239,12 @@ want to wrap it.
 
 Every mutating action (allowed or denied) and every denied read logs a structured SLF4J `INFO` line
 with the actor, operation, action, target and outcome — never raw payloads or sensitive header
-values — and notifies every `TaskAuditListener` bean with a `TaskAuditEvent`. Exceptions thrown by a
-listener are caught and logged so a broken audit sink never fails an already-committed operator
-action. Both authorization and audit apply identically to `/actuator/tasks` and the dashboard's own
-API (`pgtasks.dashboard.api=dashboard`).
+values — and notifies every `TaskAuditListener` (`io.github.khopland.pgtasks.http.TaskAuditListener`)
+bean with a `TaskAuditEvent`. Exceptions thrown by a listener are caught and logged so a broken
+audit sink never fails an already-committed operator action. Both authorization and audit are shared
+through `OperatorApi` in `pgtasks-http`, so they apply identically to `/actuator/tasks`, the Spring
+dashboard API (`pgtasks.dashboard.api=dashboard`), and standalone `TaskHttpServer` / `TaskHttpHandler`
+deployments (via `.authorizer(OperatorAuthorizer)`, `.callerResolver(...)`, and `.auditListener(...)`).
 
 The `tasks` health indicator is UP while the engine runs and its heartbeat is on time. It is
 DOWN if the heartbeat is late or the database can't be reached, and OUT_OF_SERVICE before start

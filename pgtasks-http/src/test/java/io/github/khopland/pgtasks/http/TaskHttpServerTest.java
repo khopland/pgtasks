@@ -5,9 +5,14 @@ import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 import io.github.khopland.pgtasks.Creation;
 import io.github.khopland.pgtasks.Decision;
@@ -33,10 +38,15 @@ class TaskHttpServerTest {
     }
 
     private Response send(String method, String url, String body) throws Exception {
+        return send(method, url, body, Map.of());
+    }
+
+    private Response send(String method, String url, String body, Map<String, String> headers) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) URI.create(url).toURL().openConnection();
         conn.setRequestMethod(method);
         conn.setConnectTimeout(5000);
         conn.setReadTimeout(5000);
+        headers.forEach(conn::setRequestProperty);
         if (body != null) {
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json");
@@ -178,6 +188,59 @@ class TaskHttpServerTest {
                 "{\"key\":\"work\",\"params\":{\"limit\":\"5\",\"mode\":\"strict\"}}");
             assertThat(ok.status()).isEqualTo(200);
             assertThat(captured.get()).containsEntry("limit", "5").containsEntry("mode", "strict");
+        }
+    }
+
+    @Test
+    void standalone_server_supports_role_based_authorizer_and_audit_listeners() throws Exception {
+        List<TaskAuditEvent> events = new CopyOnWriteArrayList<>();
+        try (TaskEngine engine = TaskEngine.builder()
+                .store(new InMemoryTaskStore())
+                .configure("work", tasks -> tasks.eachTask(WORK, task -> { }))
+                .build()
+                .start();
+             TaskHttpServer server = TaskHttpServer.builder(engine)
+                 .bind("127.0.0.1", 0)
+                 .authorizer(OperatorAuthorizer.roles(false, Set.of("OPS_VALUES"), Set.of("OPS_WRITE")))
+                 .callerResolver(exchange -> {
+                     String user = exchange.getRequestHeaders().getFirst("X-User");
+                     if (user == null || user.isBlank()) {
+                         return OperatorCaller.ANONYMOUS;
+                     }
+                     String rawRoles = exchange.getRequestHeaders().getFirst("X-Roles");
+                     Set<String> roles = rawRoles == null || rawRoles.isBlank() ? Set.of()
+                         : Arrays.stream(rawRoles.split(",")).map(String::strip).filter(r -> !r.isEmpty()).collect(Collectors.toSet());
+                     return OperatorCaller.of(user, roles);
+                 })
+                 .auditListener(events::add)
+                 .build()
+                 .start()) {
+
+            long taskId = engine.tasks().independently().push(WORK, Insertion.APPEND,
+                Creation.of("id-1", "secret-body").withDelay(Duration.ofHours(1))).id();
+            String base = "http://127.0.0.1:" + server.port() + "/pgtasks/api";
+
+            // Read-only user sees masked payload, canMutate=false, and is denied mutations (audited).
+            Map<String, String> reader = Map.of("X-User", "alice", "X-Roles", "OPS_READ");
+            JsonNode overview = json.readTree(send("GET", base, null, reader).body());
+            assertThat(overview.path("canMutate").asBoolean()).isFalse();
+            JsonNode masked = json.readTree(send("GET", base + "/tasks/" + taskId, null, reader).body());
+            assertThat(masked.path("payload").asString()).isEqualTo(OperatorApi.HIDDEN);
+            assertThat(send("POST", base + "/topics/work/pause", "{}", reader).status()).isEqualTo(403);
+
+            // Privileged user sees payload, canMutate=true, and mutation succeeds (audited).
+            Map<String, String> writer = Map.of("X-User", "bob", "X-Roles", "OPS_VALUES,OPS_WRITE");
+            JsonNode visible = json.readTree(send("GET", base + "/tasks/" + taskId, null, writer).body());
+            assertThat(visible.path("payload").asString()).isEqualTo("secret-body");
+            assertThat(send("POST", base + "/topics/work/pause", "{}", writer).status()).isEqualTo(200);
+
+            assertThat(events).hasSize(2);
+            assertThat(events.get(0).actor()).isEqualTo("alice");
+            assertThat(events.get(0).allowed()).isFalse();
+            assertThat(events.get(0).operation()).isEqualTo(TaskOperation.MUTATE_TOPIC);
+            assertThat(events.get(1).actor()).isEqualTo("bob");
+            assertThat(events.get(1).allowed()).isTrue();
+            assertThat(events.get(1).action()).isEqualTo("pause");
         }
     }
 }

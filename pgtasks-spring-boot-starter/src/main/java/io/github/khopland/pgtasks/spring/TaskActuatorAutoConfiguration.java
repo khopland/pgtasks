@@ -1,6 +1,7 @@
 package io.github.khopland.pgtasks.spring;
 
 import io.github.khopland.pgtasks.engine.TaskEngine;
+import io.github.khopland.pgtasks.http.TaskAuditListener;
 
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.actuate.autoconfigure.endpoint.condition.ConditionalOnAvailableEndpoint;
