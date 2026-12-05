@@ -37,6 +37,90 @@ public final class TaskProperties {
         MEMORY
     }
 
+    /** How finished task history is stored in Postgres; see {@code pgtasks.history.mode}. */
+    public enum HistoryMode {
+        /** Plain unpartitioned {@code pgtasks.task} table, cleaned by batched retention deletes. */
+        UNPARTITIONED,
+        /** Opt-in {@code PARTITION BY RANGE (completed_at)} history with automated pre-creation and O(1) drops. */
+        PARTITIONED
+    }
+
+    /** Postgres finished-task history layout settings under {@code pgtasks.history.*}. */
+    public static final class History {
+
+        private final HistoryMode mode;
+        private final @Nullable Duration partitionDuration;
+        private final @Nullable Integer partitionsAhead;
+        private final @Nullable Boolean evacuateToArchive;
+        private final List<String> archiveTopics;
+
+        @ConstructorBinding
+        History(
+            @DefaultValue("unpartitioned") HistoryMode mode,
+            @Nullable Duration partitionDuration,
+            @Nullable Integer partitionsAhead,
+            @Nullable Boolean evacuateToArchive,
+            @Nullable List<String> archiveTopics
+        ) {
+            this.mode = Objects.requireNonNull(mode, "mode");
+            this.partitionDuration = partitionDuration;
+            this.partitionsAhead = partitionsAhead;
+            this.evacuateToArchive = evacuateToArchive;
+            this.archiveTopics = archiveTopics == null ? List.of() : List.copyOf(archiveTopics);
+        }
+
+        /** Default unpartitioned history layout. */
+        public static History defaults() {
+            return new History(HistoryMode.UNPARTITIONED, null, null, null, List.of());
+        }
+
+        /** Storage mode for {@code pgtasks.task}. */
+        public HistoryMode mode() {
+            return mode;
+        }
+
+        /** Span of each partition when {@link #mode()} is {@link HistoryMode#PARTITIONED}, or null for the store default (1 day). */
+        public @Nullable Duration partitionDuration() {
+            return partitionDuration;
+        }
+
+        /** Upcoming partitions kept pre-created ahead of now, or null for the store default (7). */
+        public @Nullable Integer partitionsAhead() {
+            return partitionsAhead;
+        }
+
+        /** Whether forever/archive rows are evacuated to {@code task_archive} before partition drop, or null for the store default (true). */
+        public @Nullable Boolean evacuateToArchive() {
+            return evacuateToArchive;
+        }
+
+        /** Topic names whose finished rows are evacuated to {@code task_archive} before their partition is dropped. */
+        public List<String> archiveTopics() {
+            return archiveTopics;
+        }
+
+        @Override
+        public boolean equals(@Nullable Object other) {
+            return other instanceof History that
+                && mode == that.mode
+                && Objects.equals(partitionDuration, that.partitionDuration)
+                && Objects.equals(partitionsAhead, that.partitionsAhead)
+                && Objects.equals(evacuateToArchive, that.evacuateToArchive)
+                && archiveTopics.equals(that.archiveTopics);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(mode, partitionDuration, partitionsAhead, evacuateToArchive, archiveTopics);
+        }
+
+        @Override
+        public String toString() {
+            return "History[mode=" + mode + ", partitionDuration=" + partitionDuration + ", partitionsAhead=" + partitionsAhead
+                + ", evacuateToArchive=" + evacuateToArchive + ", archiveTopics=" + archiveTopics + "]";
+        }
+    }
+
     /**
      * False for a node that only pushes tasks: it applies the schema and registers its configured
      * topics, so its pushes work whichever node starts first, but it processes nothing, runs no
@@ -98,8 +182,8 @@ public final class TaskProperties {
 
     /**
      * Per topic: concurrency, batch-size, ordering, poll-interval, batch-deadline,
-     * keep-last-output, retry.max-attempts (a number or forever), retry.give-up-after (such as 7d,
-     * or never), retry.first-backoff, retry.max-backoff, and retention by outcome.
+     * keep-last-output, ephemeral, retry.max-attempts (a number or forever), retry.give-up-after
+     * (such as 7d, or never), retry.first-backoff, retry.max-backoff, and retention by outcome.
      */
     private final Map<String, Map<String, String>> topics;
 
@@ -126,6 +210,9 @@ public final class TaskProperties {
      */
     private final Map<String, String> extensions;
 
+    /** Postgres finished-task history layout settings under {@code pgtasks.history.*}. */
+    private final History history;
+
     @ConstructorBinding
     TaskProperties(
         @DefaultValue("true") boolean enabled,
@@ -141,7 +228,8 @@ public final class TaskProperties {
         @DefaultValue("false") boolean testing,
         @Nullable String version,
         @Nullable List<String> mdcHeaders,
-        @Nullable Map<String, String> extensions
+        @Nullable Map<String, String> extensions,
+        @Nullable History history
     ) {
         this.enabled = enabled;
         this.store = Objects.requireNonNull(store, "store");
@@ -157,6 +245,7 @@ public final class TaskProperties {
         this.version = version;
         this.mdcHeaders = mdcHeaders == null ? List.of() : List.copyOf(mdcHeaders);
         this.extensions = extensions == null ? Map.of() : Map.copyOf(extensions);
+        this.history = history == null ? History.defaults() : history;
     }
 
     /** Whether this node processes topics, runs housekeeping, and listens for notifications. */
@@ -229,6 +318,11 @@ public final class TaskProperties {
         return extensions;
     }
 
+    /** Postgres finished-task history layout settings. */
+    public History history() {
+        return history;
+    }
+
     /** As the engine builder takes them: {@code topics.<topic>.<setting>} and {@code extensions.<setting>}. */
     public Map<String, String> overrides() {
         Map<String, String> overrides = new TreeMap<>();
@@ -253,13 +347,14 @@ public final class TaskProperties {
             && testing == that.testing
             && Objects.equals(version, that.version)
             && mdcHeaders.equals(that.mdcHeaders)
-            && extensions.equals(that.extensions);
+            && extensions.equals(that.extensions)
+            && history.equals(that.history);
     }
 
     @Override
     public int hashCode() {
         return Objects.hash(enabled, store, schemaMode, schema, node, heartbeat, nodeExpiry, notifications,
-            shutdownTimeout, topics, testing, version, mdcHeaders, extensions);
+            shutdownTimeout, topics, testing, version, mdcHeaders, extensions, history);
     }
 
     @Override
@@ -267,6 +362,6 @@ public final class TaskProperties {
         return "TaskProperties[enabled=" + enabled + ", store=" + store + ", schemaMode=" + schemaMode + ", schema=" + schema
             + ", node=" + node + ", heartbeat=" + heartbeat + ", nodeExpiry=" + nodeExpiry + ", notifications=" + notifications
             + ", shutdownTimeout=" + shutdownTimeout + ", topics=" + topics + ", testing=" + testing + ", version=" + version
-            + ", mdcHeaders=" + mdcHeaders + ", extensions=" + extensions + "]";
+            + ", mdcHeaders=" + mdcHeaders + ", extensions=" + extensions + ", history=" + history + "]";
     }
 }

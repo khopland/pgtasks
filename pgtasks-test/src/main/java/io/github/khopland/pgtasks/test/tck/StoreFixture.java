@@ -66,7 +66,7 @@ public abstract class StoreFixture implements AutoCloseable {
 
     /** Registers a node without an expiry of its own and returns its id. */
     public int node(String name) throws SQLException {
-        return inTransaction(transaction -> store().registerNode(transaction, name, "test"));
+        return inTransaction(transaction -> store().registerNode(transaction, name, "test", null));
     }
 
     /** A node that counts as dead once it has gone {@code expiry} without a heartbeat, whoever requeues its tasks. */
@@ -121,7 +121,7 @@ public abstract class StoreFixture implements AutoCloseable {
 
     /** Pushes the tasks in one call and commits. */
     public List<Pushed> push(int topic, Insertion insertion, NewTask... tasks) throws SQLException {
-        return inTransaction(transaction -> store().push(transaction, topic, insertion, List.of(tasks)));
+        return inTransaction(transaction -> store().push(transaction, TaskStore.PushRequest.of(topic, insertion, List.of(tasks))));
     }
 
     /** Appends one ready task and returns its id. */
@@ -142,14 +142,14 @@ public abstract class StoreFixture implements AutoCloseable {
     /** Completes one claimed task and commits. */
     public void complete(int topic, int node, ClaimedTask task, Resolution resolution) throws SQLException {
         inTransaction(transaction -> {
-            store().complete(transaction, topic, node, List.of(completion(task, resolution)));
+            store().complete(transaction, TaskStore.CompleteRequest.of(topic, node, List.of(completion(task, resolution))));
             return null;
         });
     }
 
     /** The completion of a claimed task, fenced by its claim. */
     public static Completion completion(ClaimedTask task, Resolution resolution) {
-        return new Completion(task.id(), task.attempt(), task.claimedAt(), resolution);
+        return Completion.of(task.id(), task.attempt(), task.claimedAt(), resolution);
     }
 
     /** Requeues expired tasks as ready, without counting the expiry against them. */

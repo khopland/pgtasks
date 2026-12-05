@@ -189,7 +189,8 @@ class SchemaMigratorTest {
     }
 
     private static String changedView() {
-        return nextRevision("R__task_view.sql", "t.headers\nFROM", "t.headers,\n       t.completed_at AS finished_at\nFROM");
+        String script = nextRevision("R__task_view.sql", "q.headers\nFROM", "q.headers,\n       NULL::timestamptz AS finished_at\nFROM");
+        return script.replace("t.headers\nFROM", "t.headers,\n       t.completed_at AS finished_at\nFROM");
     }
 
     @Test
@@ -232,13 +233,8 @@ class SchemaMigratorTest {
     }
 
     private static final String PUSH = """
-        WITH t AS (
-            INSERT INTO pgtasks.task (topic_id, identifier, payload)
-            SELECT id, 'someone', 'payload' FROM pgtasks.topic WHERE name = 'busy'
-            RETURNING id, topic_id, identifier
-        )
-        INSERT INTO pgtasks.queue (task_id, topic_id, identifier, state)
-        SELECT id, topic_id, identifier, 'ready' FROM t
+        INSERT INTO pgtasks.queue (topic_id, identifier, state, payload)
+        SELECT id, 'someone', 'ready', 'payload' FROM pgtasks.topic WHERE name = 'busy'
         """;
 
     /** A transaction that pushed and stays open, the way a long application transaction does: it holds a lock on the queue. */
@@ -260,7 +256,7 @@ class SchemaMigratorTest {
 
     /** The trigger file with its revision raised: applying it takes a SHARE ROW EXCLUSIVE lock on the queue. */
     private static List<SchemaScript> changedTrigger() {
-        return replacing("R__notify_ready.sql", nextRevision("R__notify_ready.sql", "Repeatable.", "Repeatable, revised."));
+        return replacing("R__notify_ready.sql", nextRevision("R__notify_ready.sql", "Wake-ups for workers.", "Wake-ups for workers, revised."));
     }
 
     /** Pushes one task at a time until stopped, and returns the longest a push took, in ms. */
@@ -305,7 +301,7 @@ class SchemaMigratorTest {
                 .hasMessageContaining("Could not apply R__notify_ready.sql to the pgtasks schema: it waited more than 300 ms for a lock on each of 3 attempts")
                 .hasMessageContaining("pid " + blockerPid + " (user " + database.user())
                 .hasMessageContaining("idle in transaction")
-                .hasMessageContaining("last statement: WITH t AS ( INSERT INTO pgtasks.task");
+                .hasMessageContaining("last statement: INSERT INTO pgtasks.queue");
             assertThat(pushes.get(30, TimeUnit.SECONDS)).as("longest push, ms, while the change waited").isLessThan(2_000);
             blocker.rollback();
         }

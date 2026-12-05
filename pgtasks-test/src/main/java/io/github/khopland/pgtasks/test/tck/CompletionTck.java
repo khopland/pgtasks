@@ -7,12 +7,16 @@ import java.util.List;
 
 import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.Ordering;
+import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.admin.QueueCounts;
 import io.github.khopland.pgtasks.admin.TaskView;
 import io.github.khopland.pgtasks.spi.StaleClaimException;
 import io.github.khopland.pgtasks.spi.StoreTransaction;
 import io.github.khopland.pgtasks.spi.TaskStore;
 import io.github.khopland.pgtasks.spi.TaskStore.ClaimedTask;
+import io.github.khopland.pgtasks.spi.TaskStore.CompleteRequest;
+import io.github.khopland.pgtasks.spi.TaskStore.PushRequest;
+import io.github.khopland.pgtasks.spi.TaskStore.Resolution;
 
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
@@ -62,6 +66,57 @@ public abstract class CompletionTck extends StoreTck {
     }
 
     @Test
+    void ephemeral_completion_deletes_without_writing_history_and_works_in_mixed_batches() throws SQLException {
+        StoreFixture fixture = setUp();
+        long ephemeralSuccess = fixture.push(topic, "ephemeral-success");
+        long ephemeralFiltered = fixture.push(topic, "ephemeral-filtered");
+        long retainedSuccess = fixture.push(topic, "retained-success");
+        long retainedFiltered = fixture.push(topic, "retained-filtered");
+        List<ClaimedTask> claimed = fixture.claim(topic, node);
+
+        fixture.inTransaction(transaction -> {
+            fixture.store().complete(transaction, CompleteRequest.of(topic, node, List.of(
+                completion(claimed.get(0), Resolution.Finished.of(Outcome.SUCCEEDED, "done").withoutHistory()),
+                completion(claimed.get(1), Resolution.Finished.of(Outcome.FILTERED, "skip").withoutHistory()),
+                completion(claimed.get(2), Resolution.Finished.of(Outcome.SUCCEEDED, "kept")),
+                completion(claimed.get(3), Resolution.Finished.of(Outcome.FILTERED, "kept-reason"))
+            )));
+            return null;
+        });
+
+        assertThat(fixture.view(ephemeralSuccess)).isEmpty();
+        assertThat(fixture.view(ephemeralFiltered)).isEmpty();
+        assertThat(fixture.view(retainedSuccess)).get().satisfies(view -> {
+            assertThat(view.state()).isEqualTo("succeeded");
+            assertThat(view.output()).isEqualTo("kept");
+        });
+        assertThat(fixture.view(retainedFiltered)).get().satisfies(view -> {
+            assertThat(view.state()).isEqualTo("filtered");
+            assertThat(view.output()).isEqualTo("kept-reason");
+        });
+        assertThat(fixture.counts(topic).total()).isZero();
+    }
+
+    @Test
+    void rolling_back_an_ephemeral_completion_restores_the_queued_task() throws SQLException {
+        StoreFixture fixture = setUp();
+        long id = fixture.push(topic, "rollback-me");
+        ClaimedTask claimed = fixture.claim(topic, node).getFirst();
+
+        try (StoreTransaction transaction = fixture.store().begin()) {
+            fixture.store().complete(transaction, CompleteRequest.of(topic, node, List.of(
+                completion(claimed, Resolution.Finished.of(Outcome.SUCCEEDED, "gone").withoutHistory())
+            )));
+        }
+
+        TaskView view = fixture.view(id).orElseThrow();
+        assertThat(view.state()).isEqualTo("active");
+        assertThat(view.finished()).isFalse();
+        assertThat(view.payload()).isEqualTo("payload-rollback-me");
+        assertThat(fixture.counts(topic).active()).isEqualTo(1);
+    }
+
+    @Test
     void a_completion_with_a_stale_attempt_matches_nothing_and_must_roll_back() throws Exception {
         StoreFixture fixture = setUp();
         long id = fixture.push(topic, "a");
@@ -74,8 +129,8 @@ public abstract class CompletionTck extends StoreTck {
         assertThat(current.attempt()).isEqualTo(2);
 
         assertThatThrownBy(() -> fixture.inTransaction(transaction -> {
-            fixture.store().push(transaction, topic, Insertion.APPEND, List.of(task("child-of-stale")));
-            fixture.store().complete(transaction, topic, crashed, List.of(completion(stale, StoreFixture.succeeded())));
+            fixture.store().push(transaction, PushRequest.of(topic, Insertion.APPEND, List.of(task("child-of-stale"))));
+            fixture.store().complete(transaction, CompleteRequest.of(topic, crashed, List.of(completion(stale, StoreFixture.succeeded()))));
             return null;
         })).isInstanceOf(StaleClaimException.class).satisfies(e -> assertThat(((StaleClaimException) e).lost()).containsExactly(id));
 
@@ -94,14 +149,15 @@ public abstract class CompletionTck extends StoreTck {
         fixture.complete(topic, node, claimed.get(1), StoreFixture.succeeded());
 
         assertThatThrownBy(() -> fixture.inTransaction(transaction -> {
-            fixture.store().complete(transaction, topic, node, claimed.stream().map(c -> completion(c, StoreFixture.filtered("x"))).toList());
+            fixture.store().complete(transaction, CompleteRequest.of(topic, node,
+                claimed.stream().map(c -> completion(c, StoreFixture.filtered("x"))).toList()));
             return null;
         })).isInstanceOf(StaleClaimException.class).satisfies(e -> assertThat(((StaleClaimException) e).lost()).containsExactly(claimed.get(1).id()));
         assertThat(fixture.state(claimed.getFirst().id())).isEqualTo("active");
         assertThat(fixture.state(claimed.get(1).id())).isEqualTo("succeeded");
 
-        int released = fixture.inTransaction(transaction -> fixture.store().completeMatching(transaction, topic, node,
-            claimed.stream().map(c -> completion(c, StoreFixture.retrying(Duration.ofSeconds(1)))).toList()));
+        int released = fixture.inTransaction(transaction -> fixture.store().completeMatching(transaction, CompleteRequest.of(topic, node,
+            claimed.stream().map(c -> completion(c, StoreFixture.retrying(Duration.ofSeconds(1)))).toList())));
         assertThat(released).isEqualTo(1);
         assertThat(fixture.state(claimed.getFirst().id())).isEqualTo("retrying");
     }
@@ -334,11 +390,11 @@ public abstract class CompletionTck extends StoreTck {
         assertThat(claimed).extracting(ClaimedTask::attempt).containsOnly(1);
 
         fixture.inTransaction(transaction -> {
-            fixture.store().complete(transaction, topic, node, List.of(
+            fixture.store().complete(transaction, CompleteRequest.of(topic, node, List.of(
                 completion(claimed.get(0), StoreFixture.suspension()),
                 completion(claimed.get(1), StoreFixture.later(Duration.ofSeconds(30))),
                 completion(claimed.get(2), StoreFixture.uncountedRetry(Duration.ofSeconds(30)))
-            ));
+            )));
             return null;
         });
 
@@ -353,7 +409,8 @@ public abstract class CompletionTck extends StoreTck {
         ClaimedTask claimed = fixture.claim(topic, node).getFirst();
 
         assertThatThrownBy(() -> fixture.inTransaction(transaction -> {
-            fixture.store().complete(transaction, topic, node, List.of(completion(claimed, StoreFixture.succeeded()), completion(claimed, StoreFixture.succeeded())));
+            fixture.store().complete(transaction, CompleteRequest.of(topic, node,
+                List.of(completion(claimed, StoreFixture.succeeded()), completion(claimed, StoreFixture.succeeded()))));
             return null;
         })).isInstanceOf(IllegalArgumentException.class);
     }
@@ -455,7 +512,7 @@ public abstract class CompletionTck extends StoreTck {
         ClaimedTask mine = fixture.claim(topic, node, Ordering.FIFO, 1).getFirst();
         fixture.claim(topic, other, Ordering.FIFO, 1);
 
-        List<TaskStore.ActiveClaim> claims = fixture.inTransaction(transaction -> fixture.store().activeClaims(transaction, node));
+        List<TaskStore.ActiveClaim> claims = fixture.inTransaction(transaction -> fixture.store().activeClaims(transaction, node, Duration.ZERO));
 
         assertThat(claims).singleElement().satisfies(claim -> {
             assertThat(claim.topicId()).isEqualTo(topic);
@@ -464,7 +521,7 @@ public abstract class CompletionTck extends StoreTck {
             assertThat(claim.claimedAt()).isNotNull();
         });
         fixture.complete(topic, node, mine, StoreFixture.succeeded());
-        List<TaskStore.ActiveClaim> after = fixture.inTransaction(transaction -> fixture.store().activeClaims(transaction, node));
+        List<TaskStore.ActiveClaim> after = fixture.inTransaction(transaction -> fixture.store().activeClaims(transaction, node, Duration.ZERO));
         assertThat(after).isEmpty();
     }
 

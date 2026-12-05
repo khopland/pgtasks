@@ -5,6 +5,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -21,9 +22,11 @@ import io.github.khopland.pgtasks.spi.StoreTransaction;
 import io.github.khopland.pgtasks.spi.TaskStore;
 import io.github.khopland.pgtasks.spi.TaskStore.ClaimRequest;
 import io.github.khopland.pgtasks.spi.TaskStore.ClaimedTask;
+import io.github.khopland.pgtasks.spi.TaskStore.CompleteRequest;
 import io.github.khopland.pgtasks.spi.TaskStore.NewTask;
 import io.github.khopland.pgtasks.spi.TaskStore.Resolution;
 import io.github.khopland.pgtasks.spi.TaskStore.WaitingTask;
+import io.github.khopland.pgtasks.spi.TaskStore.WaitingUpdate;
 import io.github.khopland.pgtasks.spi.TaskStore.WakeUp;
 
 import org.junit.jupiter.api.Test;
@@ -52,9 +55,9 @@ public abstract class CoalesceTck extends StoreTck {
 
         // Ready task updated in place.
         long readyId = fixture.push(topic, "entity-1");
-        boolean updatedReady = fixture.inTransaction(transaction -> {
+        Set<Long> updatedReady = fixture.inTransaction(transaction -> {
             fixture.store().lockIdentifiers(transaction, topic, List.of("entity-1"));
-            WaitingTask waiting = fixture.store().lockWaiting(transaction, topic, "entity-1").orElseThrow();
+            WaitingTask waiting = Objects.requireNonNull(fixture.store().lockWaiting(transaction, topic, List.of("entity-1")).get("entity-1"));
             assertThat(waiting.id()).isEqualTo(readyId);
             assertThat(waiting.payload()).isEqualTo("payload-entity-1");
             NewTask replacement = NewTask.builder("entity-1")
@@ -63,9 +66,9 @@ public abstract class CoalesceTck extends StoreTck {
                 .priority(7)
                 .headers(Map.of("k", "v2"))
                 .build();
-            return fixture.store().updateWaiting(transaction, topic, waiting.id(), replacement, WakeUp.AT_COMMIT);
+            return fixture.store().updateWaiting(transaction, topic, List.of(WaitingUpdate.of(waiting.id(), replacement)), WakeUp.AT_COMMIT);
         });
-        assertThat(updatedReady).isTrue();
+        assertThat(updatedReady).containsExactly(readyId);
         TaskView readyView = fixture.view(readyId).orElseThrow();
         assertThat(readyView.state()).isEqualTo("ready");
         assertThat(readyView.payload()).isEqualTo("v2");
@@ -103,13 +106,13 @@ public abstract class CoalesceTck extends StoreTck {
                 }
                 assertThat(notifier.connected()).as("notifier connected").isTrue();
             }
-            boolean updatedScheduled = fixture.inTransaction(transaction -> {
+            Set<Long> updatedScheduled = fixture.inTransaction(transaction -> {
                 fixture.store().lockIdentifiers(transaction, topic, List.of("entity-2"));
-                WaitingTask waiting = fixture.store().lockWaiting(transaction, topic, "entity-2").orElseThrow();
+                WaitingTask waiting = Objects.requireNonNull(fixture.store().lockWaiting(transaction, topic, List.of("entity-2")).get("entity-2"));
                 assertThat(waiting.id()).isEqualTo(scheduledId);
-                return fixture.store().updateWaiting(transaction, topic, waiting.id(), task("entity-2"), WakeUp.AT_COMMIT);
+                return fixture.store().updateWaiting(transaction, topic, List.of(WaitingUpdate.of(waiting.id(), task("entity-2"))), WakeUp.AT_COMMIT);
             });
-            assertThat(updatedScheduled).isTrue();
+            assertThat(updatedScheduled).containsExactly(scheduledId);
             if (notifier != null) {
                 assertThat(woken.await(5, TimeUnit.SECONDS)).as("woke workers when scheduled task became ready").isTrue();
             }
@@ -133,14 +136,14 @@ public abstract class CoalesceTck extends StoreTck {
         assertThat(beforeRetryUpdate.firstFailedAt()).isNotNull();
         assertThat(beforeRetryUpdate.attempt()).isEqualTo(1);
 
-        boolean updatedRetrying = fixture.inTransaction(transaction -> {
+        Set<Long> updatedRetrying = fixture.inTransaction(transaction -> {
             fixture.store().lockIdentifiers(transaction, topic, List.of("entity-3"));
-            WaitingTask waiting = fixture.store().lockWaiting(transaction, topic, "entity-3").orElseThrow();
+            WaitingTask waiting = Objects.requireNonNull(fixture.store().lockWaiting(transaction, topic, List.of("entity-3")).get("entity-3"));
             assertThat(waiting.id()).isEqualTo(retryingId);
             NewTask fresh = NewTask.builder("entity-3").payload("fresh-data", null).priority(3).build();
-            return fixture.store().updateWaiting(transaction, topic, waiting.id(), fresh, WakeUp.AT_COMMIT);
+            return fixture.store().updateWaiting(transaction, topic, List.of(WaitingUpdate.of(waiting.id(), fresh)), WakeUp.AT_COMMIT);
         });
-        assertThat(updatedRetrying).isTrue();
+        assertThat(updatedRetrying).containsExactly(retryingId);
         TaskView afterRetryUpdate = fixture.view(retryingId).orElseThrow();
         assertThat(afterRetryUpdate.state()).isEqualTo("ready");
         assertThat(afterRetryUpdate.runAt()).isNull();
@@ -161,17 +164,12 @@ public abstract class CoalesceTck extends StoreTck {
         fixture.complete(topic, node, fixture.claim(topic, node).getFirst(), StoreFixture.deadLetter());
         fixture.push(other, "a");
 
-        Optional<WaitingTask> noneForA = fixture.inTransaction(transaction -> {
-            fixture.store().lockIdentifiers(transaction, topic, List.of("a"));
-            return fixture.store().lockWaiting(transaction, topic, "a");
-        });
-        Optional<WaitingTask> noneForDead = fixture.inTransaction(transaction -> {
-            fixture.store().lockIdentifiers(transaction, topic, List.of("dead"));
-            return fixture.store().lockWaiting(transaction, topic, "dead");
+        Map<String, WaitingTask> noneForAAndDead = fixture.inTransaction(transaction -> {
+            fixture.store().lockIdentifiers(transaction, topic, List.of("a", "dead"));
+            return fixture.store().lockWaiting(transaction, topic, List.of("a", "dead"));
         });
 
-        assertThat(noneForA).isEmpty();
-        assertThat(noneForDead).isEmpty();
+        assertThat(noneForAAndDead).isEmpty();
         assertThat(fixture.state(activeId)).isEqualTo("active");
         assertThat(fixture.state(suspendedId)).isEqualTo("suspended");
         assertThat(fixture.state(deadId)).isEqualTo("dead_letter");
@@ -179,10 +177,10 @@ public abstract class CoalesceTck extends StoreTck {
         // When multiple waiting tasks exist for one identifier, lockWaiting picks the latest.
         long older = fixture.push(topic, "multi");
         long newer = fixture.push(topic, "multi");
-        WaitingTask latest = fixture.inTransaction(transaction -> {
+        WaitingTask latest = Objects.requireNonNull(fixture.inTransaction(transaction -> {
             fixture.store().lockIdentifiers(transaction, topic, List.of("multi"));
-            return fixture.store().lockWaiting(transaction, topic, "multi");
-        }).orElseThrow();
+            return fixture.store().lockWaiting(transaction, topic, List.of("multi")).get("multi");
+        }));
         assertThat(latest.id()).isEqualTo(newer);
         assertThat(latest.id()).isGreaterThan(older);
     }
@@ -193,14 +191,14 @@ public abstract class CoalesceTck extends StoreTck {
         long id = fixture.push(topic, "hot");
         for (int i = 1; i <= 20; i++) {
             int version = i;
-            boolean updated = fixture.inTransaction(transaction -> {
+            Set<Long> updated = fixture.inTransaction(transaction -> {
                 fixture.store().lockIdentifiers(transaction, topic, List.of("hot"));
-                WaitingTask waiting = fixture.store().lockWaiting(transaction, topic, "hot").orElseThrow();
+                WaitingTask waiting = Objects.requireNonNull(fixture.store().lockWaiting(transaction, topic, List.of("hot")).get("hot"));
                 assertThat(waiting.id()).isEqualTo(id);
                 NewTask replacement = NewTask.builder("hot").payload("v" + version, null).priority(version).build();
-                return fixture.store().updateWaiting(transaction, topic, waiting.id(), replacement, WakeUp.BY_CALLER);
+                return fixture.store().updateWaiting(transaction, topic, List.of(WaitingUpdate.of(waiting.id(), replacement)), WakeUp.BY_CALLER);
             });
-            assertThat(updated).isTrue();
+            assertThat(updated).containsExactly(id);
         }
         assertThat(fixture.counts(topic).ready()).isEqualTo(1);
         TaskView view = fixture.view(id).orElseThrow();
@@ -231,7 +229,7 @@ public abstract class CoalesceTck extends StoreTck {
         CompletableFuture<Optional<WaitingTask>> producer = CompletableFuture.supplyAsync(() -> {
             try (StoreTransaction tx = fixture.store().begin()) {
                 fixture.store().lockIdentifiers(tx, topic, List.of("race"));
-                Optional<WaitingTask> found = fixture.store().lockWaiting(tx, topic, "race");
+                Optional<WaitingTask> found = Optional.ofNullable(fixture.store().lockWaiting(tx, topic, List.of("race")).get("race"));
                 tx.commit();
                 return found;
             } catch (Exception e) {
@@ -260,8 +258,8 @@ public abstract class CoalesceTck extends StoreTck {
 
         // Complete with output and keepLastOutput = true.
         fixture.inTransaction(tx -> {
-            fixture.store().complete(tx, topic, node,
-                List.of(StoreFixture.completion(first, Resolution.Finished.of(Outcome.SUCCEEDED, "v1"))), true);
+            fixture.store().complete(tx, CompleteRequest.of(topic, node,
+                List.of(StoreFixture.completion(first, Resolution.Finished.of(Outcome.SUCCEEDED, "v1")))).withKeepLastOutput(true));
             return null;
         });
 
@@ -277,8 +275,8 @@ public abstract class CoalesceTck extends StoreTck {
         assertThat(withoutFlag.previousOutput()).isNull();
         // Completing with null output does not wipe out "v1".
         fixture.inTransaction(tx -> {
-            fixture.store().complete(tx, topic, node,
-                List.of(StoreFixture.completion(withoutFlag, Resolution.Finished.of(Outcome.SUCCEEDED, null))), true);
+            fixture.store().complete(tx, CompleteRequest.of(topic, node,
+                List.of(StoreFixture.completion(withoutFlag, Resolution.Finished.of(Outcome.SUCCEEDED, null)))).withKeepLastOutput(true));
             return null;
         });
 
@@ -288,8 +286,8 @@ public abstract class CoalesceTck extends StoreTck {
         assertThat(second.previousOutput()).isEqualTo("v1");
         // Filtered does not overwrite "v1".
         fixture.inTransaction(tx -> {
-            fixture.store().complete(tx, topic, node,
-                List.of(StoreFixture.completion(second, StoreFixture.filtered("skip"))), true);
+            fixture.store().complete(tx, CompleteRequest.of(topic, node,
+                List.of(StoreFixture.completion(second, StoreFixture.filtered("skip")))).withKeepLastOutput(true));
             return null;
         });
 
@@ -306,7 +304,7 @@ public abstract class CoalesceTck extends StoreTck {
         }
         assertThat(fourthId).isGreaterThan(thirdId);
         fixture.inTransaction(tx -> {
-            fixture.store().complete(tx, topic, node, completions, true);
+            fixture.store().complete(tx, CompleteRequest.of(topic, node, completions).withKeepLastOutput(true));
             return null;
         });
 
@@ -314,14 +312,26 @@ public abstract class CoalesceTck extends StoreTck {
         ClaimedTask fifth = fixture.inTransaction(tx -> fixture.store()
             .claim(tx, ClaimRequest.of(topic, node, Ordering.SINGULAR_BY_IDENTIFIER, 10).withIncludePreviousOutput(true)).tasks()).getFirst();
         assertThat(fifth.previousOutput()).isEqualTo("v3");
-        fixture.complete(topic, node, fifth, StoreFixture.succeeded());
+        // Ephemeral completion (withoutHistory) with keepLastOutput = true still updates identifier_state without writing history!
+        fixture.inTransaction(tx -> {
+            fixture.store().complete(tx, CompleteRequest.of(topic, node,
+                List.of(StoreFixture.completion(fifth, Resolution.Finished.of(Outcome.SUCCEEDED, "v4-ephemeral").withoutHistory())))
+                .withKeepLastOutput(true));
+            return null;
+        });
+        assertThat(fixture.view(fifth.id())).as("ephemeral task wrote no history").isEmpty();
+        fixture.push(topic, "entity");
+        ClaimedTask sixth = fixture.inTransaction(tx -> fixture.store()
+            .claim(tx, ClaimRequest.of(topic, node, Ordering.SINGULAR_BY_IDENTIFIER, 10).withIncludePreviousOutput(true)).tasks()).getFirst();
+        assertThat(sixth.previousOutput()).isEqualTo("v4-ephemeral");
+        fixture.complete(topic, node, sixth, StoreFixture.succeeded());
 
         // Completing with keepLastOutput = false does not record state for another identifier.
         fixture.push(topic, "unkept");
         ClaimedTask unkeptFirst = fixture.claim(topic, node).getFirst();
         fixture.inTransaction(tx -> {
-            fixture.store().complete(tx, topic, node,
-                List.of(StoreFixture.completion(unkeptFirst, Resolution.Finished.of(Outcome.SUCCEEDED, "ignored"))), false);
+            fixture.store().complete(tx, CompleteRequest.of(topic, node,
+                List.of(StoreFixture.completion(unkeptFirst, Resolution.Finished.of(Outcome.SUCCEEDED, "ignored")))));
             return null;
         });
         fixture.push(topic, "unkept");
@@ -338,8 +348,8 @@ public abstract class CoalesceTck extends StoreTck {
         fixture.push(retired, "e1");
         ClaimedTask claimed = fixture.claim(retired, node).getFirst();
         fixture.inTransaction(tx -> {
-            fixture.store().complete(tx, retired, node,
-                List.of(StoreFixture.completion(claimed, Resolution.Finished.of(Outcome.SUCCEEDED, "saved"))), true);
+            fixture.store().complete(tx, CompleteRequest.of(retired, node,
+                List.of(StoreFixture.completion(claimed, Resolution.Finished.of(Outcome.SUCCEEDED, "saved")))).withKeepLastOutput(true));
             return null;
         });
         fixture.inTransaction(tx -> fixture.store().purgeAll(tx, retired, 100));

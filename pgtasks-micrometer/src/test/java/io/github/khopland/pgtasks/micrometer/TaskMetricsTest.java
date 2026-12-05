@@ -31,7 +31,10 @@ class TaskMetricsTest {
     }, Duration.ofSeconds(10), clock);
 
     private static TopicSnapshot snapshot(String topic, long ready, Instant oldestReady, Instant takenAt) {
-        return new TopicSnapshot(topic, new QueueCounts(1, 2, ready, 4, 5, 6, 7, null, oldestReady, 3, NOW.minusSeconds(600)), takenAt);
+        return new TopicSnapshot(topic, QueueCounts.builder()
+            .scheduled(1).retrying(2).ready(ready).active(4).suspended(5).deadLetters(6).due(7)
+            .oldestReadyAt(oldestReady).failing(3).oldestFailingAt(NOW.minusSeconds(600))
+            .build(), takenAt);
     }
 
     private double gauge(String name, String topic, String... tags) {

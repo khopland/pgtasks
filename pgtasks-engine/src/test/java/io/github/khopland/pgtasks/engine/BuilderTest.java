@@ -1,7 +1,6 @@
 package io.github.khopland.pgtasks.engine;
 
 import java.time.Duration;
-import java.time.Period;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -13,6 +12,7 @@ import io.github.khopland.pgtasks.Decision;
 import io.github.khopland.pgtasks.Ordering;
 import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.PayloadCodec;
+import io.github.khopland.pgtasks.Retention;
 import io.github.khopland.pgtasks.SchemaMode;
 import io.github.khopland.pgtasks.TopicRef;
 import io.github.khopland.pgtasks.engine.EffectiveSettings.Source;
@@ -56,7 +56,7 @@ class BuilderTest {
 
     private static TaskGlobals globals() {
         return globals -> globals
-            .housekeeping(housekeeping -> housekeeping.retain(Outcome.SUCCEEDED, Period.ofDays(90)));
+            .housekeeping(housekeeping -> housekeeping.retain(Outcome.SUCCEEDED, Retention.ofDays(90)));
     }
 
     private static EffectiveSettings settings(TaskEngine engine, String topic) {
@@ -249,7 +249,7 @@ class BuilderTest {
             .build();
 
         Topic<?> assessment = engine.topics().stream().filter(topic -> topic.ref().name().equals("assessment")).findFirst().orElseThrow();
-        assertThat(assessment.settings().retention()).containsEntry(Outcome.SUCCEEDED, Period.ofDays(90)).doesNotContainKey(Outcome.FAILED);
+        assertThat(assessment.settings().retention()).containsEntry(Outcome.SUCCEEDED, Retention.ofDays(90)).doesNotContainKey(Outcome.FAILED);
     }
 
     /**
@@ -269,25 +269,50 @@ class BuilderTest {
         assertThatThrownBy(() -> TaskEngine.builder()
             .store(new InMemoryTaskStore())
             .configure(notifyTasks())
-            .overrides(Map.of("topics.notify.retain.filtered", "P1001Y"))
+            .overrides(Map.of("topics.notify.retain.filtered", "366000d"))
             .build())
             .hasMessageContaining("at most a thousand years");
-        assertThatThrownBy(() -> TaskEngine.builder()
-            .store(new InMemoryTaskStore())
-            .configure(tasks -> tasks.codec(Notice.class, NOTICES)
-                .topic(NOTIFY, batch -> batch.decide(task -> Decision.success()), options -> options.retain(Outcome.SUCCEEDED, Period.ofYears(Integer.MAX_VALUE))))
-            .build())
+        assertThatThrownBy(() -> Retention.ofDays(366_000L))
+            .isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining("at most a thousand years")
-            .hasMessageContaining("retainForever");
-        assertThat(TopicSettings.checkRetention(Outcome.SUCCEEDED, Period.ofYears(1_000))).isEqualTo(Period.ofYears(1_000));
-        assertThat(TopicSettings.checkRetention(Outcome.SUCCEEDED, Period.ZERO)).isEqualTo(Period.ZERO);
+            .hasMessageContaining("forever");
+        assertThat(TopicSettings.checkRetention(Outcome.SUCCEEDED, Retention.of(Retention.MAX_DURATION))).isEqualTo(Retention.of(Retention.MAX_DURATION));
+        assertThat(TopicSettings.checkRetention(Outcome.SUCCEEDED, Retention.none())).isEqualTo(Retention.none());
     }
 
     @Test
-    void durations_parse_the_way_people_write_them() {
+    void durations_and_retentions_parse_the_way_people_write_them() {
         assertThat(TaskEngineBuilder.duration("500ms")).isEqualTo(Duration.ofMillis(500));
         assertThat(TaskEngineBuilder.duration("PT2M")).isEqualTo(Duration.ofMinutes(2));
-        assertThat(TaskEngineBuilder.period("30d")).isEqualTo(Period.ofDays(30));
+        assertThat(Retention.parse("30d")).isEqualTo(Retention.ofDays(30));
+        assertThat(Retention.parse("2h")).isEqualTo(Retention.of(Duration.ofHours(2)));
+        assertThat(Retention.parse("none")).isEqualTo(Retention.none());
+        assertThat(Retention.parse("forever")).isEqualTo(Retention.forever());
+    }
+
+    @Test
+    void ephemeral_topic_and_overrides_set_zero_retention_without_touching_failed_or_cancelled() {
+        engine = TaskEngine.builder()
+            .store(new InMemoryTaskStore())
+            .configure("mod", tasks -> tasks
+                .topic("ephemeral-code", String.class, batch -> batch.decide(task -> Decision.success()), TopicOptions::ephemeral)
+                .topic("ephemeral-override", String.class, batch -> batch.decide(task -> Decision.success())))
+            .overrides(Map.of(
+                "topics.ephemeral-override.ephemeral", "true",
+                "topics.ephemeral-override.retain.succeeded", "2h"))
+            .build();
+
+        Topic<?> fromCode = engine.topics().stream().filter(t -> t.ref().name().equals("ephemeral-code")).findFirst().orElseThrow();
+        assertThat(fromCode.settings().keepsHistory(Outcome.SUCCEEDED)).isFalse();
+        assertThat(fromCode.settings().keepsHistory(Outcome.FILTERED)).isFalse();
+        assertThat(fromCode.settings().keepsHistory(Outcome.REDUNDANT)).isFalse();
+        assertThat(fromCode.settings().keepsHistory(Outcome.FAILED)).isTrue();
+        assertThat(fromCode.settings().keepsHistory(Outcome.CANCELLED)).isTrue();
+
+        Topic<?> fromOverride = engine.topics().stream().filter(t -> t.ref().name().equals("ephemeral-override")).findFirst().orElseThrow();
+        assertThat(fromOverride.settings().retentionOf(Outcome.SUCCEEDED)).isEqualTo(Retention.of(Duration.ofHours(2)));
+        assertThat(fromOverride.settings().retentionOf(Outcome.FILTERED)).isEqualTo(Retention.none());
+        assertThat(fromOverride.settings().retentionOf(Outcome.REDUNDANT)).isEqualTo(Retention.none());
     }
 
     @Test

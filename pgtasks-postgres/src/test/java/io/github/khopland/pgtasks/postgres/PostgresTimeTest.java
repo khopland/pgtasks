@@ -12,6 +12,7 @@ import java.util.Map;
 import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.spi.StoreTransaction;
 import io.github.khopland.pgtasks.spi.TaskStore;
+import io.github.khopland.pgtasks.spi.TaskStore.PushRequest;
 import io.github.khopland.pgtasks.test.PostgresDatabase;
 import io.github.khopland.pgtasks.test.PostgresExtension;
 
@@ -50,11 +51,11 @@ class PostgresTimeTest {
     void a_delay_counts_from_the_push_not_from_the_start_of_its_transaction() throws SQLException {
         try (StoreTransaction transaction = fixture.store().begin()) {
             sleep(transaction, Duration.ofMillis(1500));
-            fixture.store().push(transaction, topic, Insertion.APPEND,
-                List.of(TaskStore.NewTask.builder("a").delay(Duration.ofSeconds(2)).build()));
+            fixture.store().push(transaction, PushRequest.of(topic, Insertion.APPEND,
+                List.of(TaskStore.NewTask.builder("a").delay(Duration.ofSeconds(2)).build())));
 
             try (PreparedStatement statement = transaction.connection().prepareStatement(
-                "SELECT q.state::text, q.run_at, t.created_at, clock_timestamp() FROM pgtasks.queue q JOIN pgtasks.task t ON t.id = q.task_id");
+                "SELECT q.state::text, q.run_at, q.created_at, clock_timestamp() FROM pgtasks.queue q");
                  ResultSet resultSet = statement.executeQuery()) {
                 resultSet.next();
                 Instant pushedBy = resultSet.getObject(4, OffsetDateTime.class).toInstant();
@@ -72,8 +73,8 @@ class PostgresTimeTest {
         try (StoreTransaction transaction = fixture.store().begin()) {
             Instant runAt = databaseNow(transaction).plusMillis(500);
             sleep(transaction, Duration.ofSeconds(1));
-            fixture.store().push(transaction, topic, Insertion.APPEND,
-                List.of(TaskStore.NewTask.builder("a").runAt(runAt).build()));
+            fixture.store().push(transaction, PushRequest.of(topic, Insertion.APPEND,
+                List.of(TaskStore.NewTask.builder("a").runAt(runAt).build())));
 
             try (PreparedStatement statement = transaction.connection().prepareStatement("SELECT state::text FROM pgtasks.queue");
                  ResultSet resultSet = statement.executeQuery()) {

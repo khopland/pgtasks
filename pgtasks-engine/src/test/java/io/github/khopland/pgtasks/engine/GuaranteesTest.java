@@ -141,7 +141,7 @@ class GuaranteesTest {
         await("the failed first attempt", Duration.ofSeconds(10), () -> fixture.count("SELECT count(*) FROM pgtasks.task_view WHERE topic = 'notify' AND state = 'retrying'") == 2);
         assertThat(fixture.count("SELECT count(*) FROM published_feed")).as("publications").isZero();
         assertThat(tasksIn(Slice.ARCHIVE)).as("child tasks").isZero();
-        assertThat(database.rows("SELECT DISTINCT error->>'message' FROM pgtasks.task WHERE error IS NOT NULL"))
+        assertThat(database.rows("SELECT DISTINCT error->>'message' FROM pgtasks.queue WHERE error IS NOT NULL"))
             .containsExactly(List.of("Simulated failure while publishing"));
 
         fixture.makeDue();

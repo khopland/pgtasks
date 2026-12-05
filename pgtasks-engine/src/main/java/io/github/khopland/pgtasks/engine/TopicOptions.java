@@ -1,11 +1,11 @@
 package io.github.khopland.pgtasks.engine;
 
 import java.time.Duration;
-import java.time.Period;
 
 import io.github.khopland.pgtasks.BatchResource;
 import io.github.khopland.pgtasks.Ordering;
 import io.github.khopland.pgtasks.Outcome;
+import io.github.khopland.pgtasks.Retention;
 import io.github.khopland.pgtasks.engine.extension.SettingKey;
 
 /** What differs from the defaults for a topic, or for a group of topics. */
@@ -39,17 +39,23 @@ public interface TopicOptions {
     <T> TopicOptions set(SettingKey<T> key, T value);
 
     /** How long finished tasks with this outcome are kept, counted from completion. */
-    TopicOptions retain(Outcome outcome, Period period);
+    TopicOptions retain(Outcome outcome, Retention retention);
 
     /** Keeps finished tasks with this outcome for good. */
     TopicOptions retainForever(Outcome outcome);
+
+    /**
+     * Marks this topic as ephemeral: sets {@link Retention#none()} on {@link Outcome#SUCCEEDED},
+     * {@link Outcome#FILTERED}, and {@link Outcome#REDUNDANT} so completed, filtered, and
+     * superseded tasks skip the history table entirely. {@link Outcome#FAILED} and
+     * {@link Outcome#CANCELLED} keep their configured retention.
+     */
+    TopicOptions ephemeral();
 
     /**
      * Whether to keep each identifier's latest non-null success output across tasks and pass it to
      * the next claimed task as {@link io.github.khopland.pgtasks.Task#findPreviousOutput()};
      * {@code false} by default.
      */
-    default TopicOptions keepLastOutput(boolean keep) {
-        throw new UnsupportedOperationException("keepLastOutput is not supported by " + getClass().getName());
-    }
+    TopicOptions keepLastOutput(boolean keep);
 }

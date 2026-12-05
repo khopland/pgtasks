@@ -265,16 +265,16 @@ Each layer overrides the one before it:
 
 1. Built-in defaults: 100 tasks per batch, 2 batches per topic per node, FIFO, the standard
    retry, a 30 minute batch deadline, a 30 s poll as a fallback for notifications. Succeeded
-   and cancelled tasks are kept for 30 days; filtered, redundant and recreated for 7; failed forever.
+   and cancelled tasks are kept for 30 days; filtered and redundant for 7; failed forever.
 2. `TaskGlobals.defaults(...)`, for every topic.
 3. A configurer's `defaults(...)`, for its own topics.
 4. The topic's own options.
 5. Overrides: `pgtasks.topics.<topic>.<setting>` in Spring, or `builder.overrides(map)`. The keys
    are `concurrency`, `batch-size`, `ordering`, `poll-interval`, `batch-deadline`,
-   `keep-last-output`, `retry.max-attempts`, `retry.give-up-after`, `retry.first-backoff`,
-   `retry.max-backoff` and `retain.<outcome>`. Each `retry.*` key changes one part of the
-   topic's policy. Keys that contradict each other fail the build: `retry.max-attempts` with
-   `retry.give-up-after`, or a first backoff above the max backoff.
+   `keep-last-output`, `ephemeral`, `retry.max-attempts`, `retry.give-up-after`,
+   `retry.first-backoff`, `retry.max-backoff` and `retain.<outcome>`. Each `retry.*` key changes
+   one part of the topic's policy. Keys that contradict each other fail the build:
+   `retry.max-attempts` with `retry.give-up-after`, or a first backoff above the max backoff.
 
 `engine.effectiveSettings()`, and the endpoint, show each topic's values and the layer each one
 came from.

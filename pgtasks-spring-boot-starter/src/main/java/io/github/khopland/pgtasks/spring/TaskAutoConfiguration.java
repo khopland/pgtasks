@@ -89,6 +89,22 @@ public class TaskAutoConfiguration {
                 throw new IllegalStateException(NO_DATA_SOURCE);
             }
             builder.dataSource(dataSource).schemaMode(properties.schemaMode()).schema(properties.schema()).transactions(new SpringTransactions(dataSource));
+            TaskProperties.History history = properties.history();
+            if (history.mode() == TaskProperties.HistoryMode.PARTITIONED) {
+                builder.storeOption("history", "partitioned");
+                if (history.partitionDuration() != null) {
+                    builder.storeOption("partition-duration", history.partitionDuration().toString());
+                }
+                if (history.partitionsAhead() != null) {
+                    builder.storeOption("partitions-ahead", String.valueOf(history.partitionsAhead()));
+                }
+                if (history.evacuateToArchive() != null) {
+                    builder.storeOption("evacuate-to-archive", String.valueOf(history.evacuateToArchive()));
+                }
+                if (!history.archiveTopics().isEmpty()) {
+                    builder.storeOption("archive-topics", String.join(",", history.archiveTopics()));
+                }
+            }
         }
         // Each configurer's module is its bean name.
         beansOfType(beans, TaskConfigurer.class).forEach(builder::configure);

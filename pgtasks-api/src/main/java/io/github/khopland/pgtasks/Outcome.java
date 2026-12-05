@@ -16,8 +16,6 @@ public enum Outcome {
      * outcome it had as {@code previous_outcome}.
      */
     REDUNDANT,
-    /** Only on tasks moved from 1.x with {@code LegacyImport}: a 1.x task that was recreated. pgtasks never ends a task so. */
-    RECREATED,
 
     /** Taken out of the queue by an operator before it ran to an end; see {@code TaskAdmin.cancel}. */
     CANCELLED;

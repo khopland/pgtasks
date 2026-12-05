@@ -8,6 +8,27 @@ break the API; the schema only ever moves forward, with migrations the store app
 
 ### Added
 
+- Unified `Retention` value type (`Retention.none()`, `Retention.of(Duration)`, `Retention.ofDays(long)`,
+  `Retention.forever()`, `Retention.parse(String)`) supporting sub-day retention durations (e.g.
+  `1h`, `30m`, `PT2H`) and zero-history retention (`Retention.none()`).
+- Ephemeral topics (`TopicOptions.ephemeral()`, `GlobalOptions.HousekeepingOptions.ephemeral()`,
+  override `pgtasks.topics.<name>.ephemeral: true`): sets `Retention.none()` on `SUCCEEDED`,
+  `FILTERED`, and `REDUNDANT` so normal completions, filters, and supersedes delete from `queue`
+  without writing to `task`, while `FAILED` and `CANCELLED` keep their configured history. Combines
+  cleanly with `keepLastOutput(true)` via `pgtasks.identifier_state`.
+- First-class opt-in `RANGE (completed_at)` partitioned history in `pgtasks-postgres`:
+  `PostgresHistory.partitioned()` (or Spring `pgtasks.history.mode=partitioned` with
+  `partition-duration`, `partitions-ahead`, `evacuate-to-archive`, `archive-topics`) provisions
+  `pgtasks.task` as `PARTITION BY RANGE (completed_at)` with automated partition pre-creation,
+  archive evacuation of `Retention.forever()` outcomes and configured archive topics into
+  `pgtasks.task_archive`, and O(1) non-blocking drops via `DETACH PARTITION CONCURRENTLY`. Because
+  unfinished rows live solely in `pgtasks.queue` with no FK to `task`, stuck or dead-lettered tasks
+  never pin expired history partitions.
+- `Insertion.COALESCE` and `Work.coalesce(...)` so handlers can stage coalesced downstream work
+  atomically with batch completion, and `PushHook` / push observers receive `Insertion.COALESCE`
+  accurately instead of `Insertion.SUPERSEDE`.
+- `TaskEngineBuilder.storeOption(String, String)` for forwarding store-provider-specific options
+  such as Postgres history layout settings.
 - Strict rolling-window mode, live runtime overrides, and an operator view in `pgtasks-rate-limit`:
   `ClusterRateLimit.MODE` (`cluster.mode`, defaulting to `SLIDING`) adds an opt-in `STRICT` mode
   that tracks exact rolling-window admissions in `extension_data` so admitted claims across all
@@ -30,6 +51,27 @@ break the API; the schema only ever moves forward, with migrations the store app
 
 ### Changed
 
+- **Breaking (pre-1.0) — Schema reset to `V001__tasks_schema.sql`:** Split `pgtasks.queue` and
+  `pgtasks.task` cleanly into a hot, self-contained unfinished `queue` table (carrying `payload`,
+  `payload_type`, `reference`, `parent_id`, `root_id`, `headers`, `error`, `created_at`, with no FK
+  to `task` and a partial `queue_reference_idx`) and an append-only finished-history `task` table
+  (`outcome NOT NULL`, `completed_at NOT NULL`, written once on completion/cancel/discard/supersede).
+  `R__task_view.sql` is now a `UNION ALL` over `queue` and `task`, and `R__notify_ready.sql` also
+  supports `WakeUp.BY_CALLER` on `UPDATE` (used by coalescing). Consolidated prior migrations into
+  `V001__tasks_schema.sql` (`TaskSchema.VERSION = 1`).
+- **Breaking (pre-1.0) — `TaskStore` SPI redesign:** Introduced extensible request/report value
+  types (`PushRequest`, `CompleteRequest`, `WaitingUpdate`, `MaintenanceReport`), replaced
+  per-identifier `lockWaiting`/`updateWaiting` calls with batched `Map<String, WaitingTask>` /
+  `Set<Long>` operations (reducing N-identifier coalescing from `1 + 2N` to 2–3 DB round trips),
+  moved history maintenance behind `TaskStore.maintainHistory(now, budget, stillLeading)`, added
+  `Resolution.Finished.keepHistory()` / `.withoutHistory()`, switched `setRetention`/`retention`
+  from `Period` to `Retention`, dropped redundant SPI overloads, and converted `QueueCounts`,
+  `TaskStore.TopicInfo`, `TaskStore.WaitingTask`, and `TaskStore.Completion` from records to
+  `public final class`.
+- **Breaking (pre-1.0) — `Retention` replaces `Period`:** `TopicOptions.retain(Outcome, Retention)`
+  and `GlobalOptions.HousekeepingOptions.retain(Outcome, Retention)` now take `Retention`. Made
+  `TaskWriter.coalesce`, `TaskWriter.merge`, and `TopicOptions.keepLastOutput` abstract instead of
+  throwing `UnsupportedOperationException` by default.
 - **Breaking (pre-1.0):** Replaced extensible public `record` types with `public final class` value
   types (`Creation`, `Task`, `TaskView`, `TopicStatus`, `NodeView`, `TaskQuery`,
   `TaskStore.NewTask`, `TaskStore.ClaimRequest`, `TaskStore.ClaimedTask`,
@@ -49,6 +91,8 @@ break the API; the schema only ever moves forward, with migrations the store app
 
 ### Removed
 
+- **Breaking (pre-1.0):** Removed `Outcome.RECREATED` (legacy 1.x state 7 is imported as
+  `Outcome.REDUNDANT`).
 - **Breaking (pre-1.0):** Removed `DeadLetterQuery` (replaced by `TaskQuery`).
 - **Breaking (pre-1.0):** Removed `ExtensionContext.store()`; extensions access storage through
   `data()`, `transact()`, `tasks(transaction)`, `channel()`, `admin()`, or a `StoreCapability`

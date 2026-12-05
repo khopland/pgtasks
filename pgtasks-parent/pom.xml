@@ -448,6 +448,18 @@
               <exclude>io.github.khopland.pgtasks.engine.TaskAdmin#discard(java.lang.String,io.github.khopland.pgtasks.admin.DeadLetterQuery)</exclude>
               <!-- #89: ExtensionContext no longer exposes raw TaskStore SPI -->
               <exclude>io.github.khopland.pgtasks.engine.extension.ExtensionContext#store()</exclude>
+              <!-- Pre-1.0 schema, SPI, Retention, ephemeral & partitioned history redesign -->
+              <exclude>io.github.khopland.pgtasks.Outcome</exclude>
+              <exclude>io.github.khopland.pgtasks.TaskWriter</exclude>
+              <exclude>io.github.khopland.pgtasks.admin.QueueCounts</exclude>
+              <exclude>io.github.khopland.pgtasks.spi.TaskStore</exclude>
+              <exclude>io.github.khopland.pgtasks.spi.TaskStore$TopicInfo</exclude>
+              <exclude>io.github.khopland.pgtasks.spi.TaskStore$WaitingTask</exclude>
+              <exclude>io.github.khopland.pgtasks.spi.TaskStore$Completion</exclude>
+              <exclude>io.github.khopland.pgtasks.postgres.PostgresTaskStore</exclude>
+              <exclude>io.github.khopland.pgtasks.memory.InMemoryTaskStore</exclude>
+              <exclude>io.github.khopland.pgtasks.engine.TopicOptions</exclude>
+              <exclude>io.github.khopland.pgtasks.engine.GlobalOptions$HousekeepingOptions</exclude>
             </excludes>
             <!-- Methods added to interfaces only the engine implements aren't breaks; see the script. -->
             <postAnalysisScript>${maven.multiModuleProjectDirectory}/pgtasks-parent/japicmp-engine-implemented.groovy</postAnalysisScript>

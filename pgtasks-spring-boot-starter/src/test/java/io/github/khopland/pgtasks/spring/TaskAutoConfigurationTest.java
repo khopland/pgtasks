@@ -1,7 +1,6 @@
 package io.github.khopland.pgtasks.spring;
 
 import java.time.Duration;
-import java.time.Period;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -10,6 +9,7 @@ import io.github.khopland.pgtasks.Decision;
 import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.Push;
+import io.github.khopland.pgtasks.Retention;
 import io.github.khopland.pgtasks.Tasks;
 import io.github.khopland.pgtasks.TopicRef;
 import io.github.khopland.pgtasks.admin.TaskView;
@@ -100,7 +100,7 @@ class TaskAutoConfigurationTest {
 
         @Bean
         TaskGlobals taskSettings() {
-            return globals -> globals.housekeeping(housekeeping -> housekeeping.retain(Outcome.SUCCEEDED, Period.ofDays(90)));
+            return globals -> globals.housekeeping(housekeeping -> housekeeping.retain(Outcome.SUCCEEDED, Retention.ofDays(90)));
         }
     }
 
@@ -241,13 +241,13 @@ class TaskAutoConfigurationTest {
 
             assertThatThrownBy(() -> transaction.executeWithoutResult(status -> {
                 tasks.push(NOTIFY, "anna", "rolled back");
-                assertThat(database.count("SELECT count(*) FROM pgtasks.task")).as("not visible before the commit").isZero();
+                assertThat(database.count("SELECT count(*) FROM pgtasks.task_view")).as("not visible before the commit").isZero();
                 throw new IllegalStateException("the application's work failed");
             })).hasMessage("the application's work failed");
-            assertThat(database.count("SELECT count(*) FROM pgtasks.task")).isZero();
+            assertThat(database.count("SELECT count(*) FROM pgtasks.task_view")).isZero();
 
             transaction.executeWithoutResult(status -> tasks.push(NOTIFY, "anna", "committed"));
-            assertThat(database.rows("SELECT payload FROM pgtasks.task")).containsExactly(List.of("committed"));
+            assertThat(database.rows("SELECT payload FROM pgtasks.task_view")).containsExactly(List.of("committed"));
 
             assertThatThrownBy(() -> tasks.push(NOTIFY, "anna", "no transaction")).hasMessageContaining("there is none");
         });
@@ -518,6 +518,27 @@ class TaskAutoConfigurationTest {
                 transaction.executeWithoutResult(status -> tasks.merge(NOTIFY, "anna", "v2", (a, b) -> a + "+" + b));
                 EngineFixture.await("second task ran", Duration.ofSeconds(5), () -> seen.size() == 2);
                 assertThat(seen).containsExactly("v1|prev=none", "v2|prev=v1");
+            });
+    }
+
+    @Test
+    void partitioned_history_and_ephemeral_properties_bind_and_provision_postgres() {
+        postgres().withUserConfiguration(Modules.class)
+            .withPropertyValues(
+                "pgtasks.history.mode=partitioned",
+                "pgtasks.history.partition-duration=2h",
+                "pgtasks.history.partitions-ahead=3",
+                "pgtasks.history.evacuate-to-archive=true",
+                "pgtasks.history.archive-topics=assessment",
+                "pgtasks.topics.notify.ephemeral=true")
+            .run(context -> {
+                assertThat(context).hasNotFailed();
+                TaskEngine engine = context.getBean(TaskEngine.class);
+                assertThat(setting(engine, "notify", "retain.succeeded"))
+                    .isEqualTo(new EffectiveSettings.Setting("PT0S", EffectiveSettings.Source.OVERRIDE));
+                assertThat(database.rows("SELECT relkind::text FROM pg_class WHERE oid = 'pgtasks.task'::regclass"))
+                    .extracting(row -> row.getFirst())
+                    .containsExactly("p");
             });
     }
 

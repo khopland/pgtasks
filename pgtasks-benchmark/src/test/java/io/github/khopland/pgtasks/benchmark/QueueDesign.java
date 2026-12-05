@@ -40,7 +40,7 @@ final class QueueDesign implements Design {
         TaskSchema.migrate(dataSource, SCHEMA);
         try (StoreTransaction transaction = store.begin()) {
             topic = store.createTopic(transaction, "bench");
-            node = store.registerNode(transaction, "bench", "bench");
+            node = store.registerNode(transaction, "bench", "bench", null);
             transaction.commit();
         }
     }
@@ -64,29 +64,19 @@ final class QueueDesign implements Design {
     @Override
     public void deadLetters(int rows) throws SQLException {
         sql("""
-            WITH stored AS (
-                INSERT INTO tasks.task (topic_id, id, identifier, payload, error, attempts)
-                SELECT :topic, nextval('tasks.task_id_seq'), 'd' || g, repeat('x', 120), '{"message":"gave up"}', 5
-                FROM generate_series(1, %d) g
-                RETURNING id, identifier
-            )
-            INSERT INTO tasks.queue (task_id, topic_id, identifier, state, attempt)
-            SELECT id, :topic, identifier, 'dead_letter', 5 FROM stored
+            INSERT INTO tasks.queue (task_id, topic_id, identifier, state, attempt, payload, error)
+            SELECT nextval('tasks.task_id_seq'), :topic, 'd' || g, 'dead_letter', 5, repeat('x', 120), '{"message":"gave up"}'::jsonb
+            FROM generate_series(1, %d) g
             """.formatted(rows));
     }
 
     @Override
     public void ready(int rows, String prefix, long first, int identifiers) throws SQLException {
         sql("""
-            WITH stored AS (
-                INSERT INTO tasks.task (topic_id, id, identifier, payload)
-                SELECT :topic, nextval('tasks.task_id_seq'), '%s' || ((%d + g) %% %d), repeat('x', 120)
-                FROM generate_series(1, %d) g
-                ORDER BY g
-                RETURNING id, identifier
-            )
-            INSERT INTO tasks.queue (task_id, topic_id, identifier, state)
-            SELECT id, :topic, identifier, 'ready' FROM stored
+            INSERT INTO tasks.queue (task_id, topic_id, identifier, state, payload)
+            SELECT nextval('tasks.task_id_seq'), :topic, '%s' || ((%d + g) %% %d), 'ready', repeat('x', 120)
+            FROM generate_series(1, %d) g
+            ORDER BY g
             """.formatted(prefix, first, identifiers, rows));
     }
 
@@ -102,9 +92,9 @@ final class QueueDesign implements Design {
     @Override
     public void complete(int ignored, List<Claimed> claimed) throws SQLException {
         try (StoreTransaction transaction = store.begin()) {
-            store.complete(transaction, topic, node, claimed.stream()
-                .map(each -> new TaskStore.Completion(each.id(), each.attempt(), null, TaskStore.Resolution.Finished.of(Outcome.SUCCEEDED, null)))
-                .toList());
+            store.complete(transaction, TaskStore.CompleteRequest.of(topic, node, claimed.stream()
+                .map(each -> TaskStore.Completion.of(each.id(), each.attempt(), null, TaskStore.Resolution.Finished.of(Outcome.SUCCEEDED, null)))
+                .toList()));
             transaction.commit();
         }
     }

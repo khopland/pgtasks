@@ -92,7 +92,7 @@ class CoalesceAndMergeTest {
                 assertThat(result.id()).isEqualTo(id);
             }
             assertThat(fixture.count("SELECT count(*) FROM pgtasks.task WHERE outcome = 'redundant'")).isZero();
-            assertThat(fixture.count("SELECT count(*) FROM pgtasks.task")).isEqualTo(1);
+            assertThat(fixture.count("SELECT count(*) FROM pgtasks.queue")).isEqualTo(1);
             TaskView view = engine.admin().find(id).orElseThrow();
             assertThat(view.payload()).isEqualTo("v20");
             assertThat(view.priority()).isEqualTo(20);

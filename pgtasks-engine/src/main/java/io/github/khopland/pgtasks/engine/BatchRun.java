@@ -244,11 +244,12 @@ final class BatchRun<T> {
         }
         String error = ErrorJson.of("The batch failed unexpectedly", e);
         List<Completion> failures = claims.values().stream()
-            .map(claim -> new Completion(claim.id(), claim.attempt(), claim.claimedAt(),
+            .map(claim -> Completion.of(claim.id(), claim.attempt(), claim.claimedAt(),
                 Resolution.Waiting.of(WaitState.RETRYING, UNEXPECTED_BACKOFF, true, error)))
             .toList();
         try {
-            core.transactRetrying("Recording a failed batch in " + topic.ref(), transaction -> core.store().completeMatching(transaction, worker.topicId(), core.nodeId(), failures));
+            core.transactRetrying("Recording a failed batch in " + topic.ref(),
+                transaction -> core.store().completeMatching(transaction, TaskStore.CompleteRequest.of(worker.topicId(), core.nodeId(), failures)));
         } catch (Exception recording) {
             LOGGER.error("Could not record the failure; the tasks stay active until this node's claims expire", recording);
         }
@@ -499,7 +500,7 @@ final class BatchRun<T> {
         taskFaults.addAll(notRun);
         unstarted.forEach(id -> {
             ClaimedTask claim = claimOf(claims, id);
-            completions.add(new Completion(claim.id(), claim.attempt(), claim.claimedAt(), RELEASE));
+            completions.add(Completion.of(claim.id(), claim.attempt(), claim.claimedAt(), RELEASE));
         });
         Map<Long, Throwable> errors = new LinkedHashMap<>();
         for (Decisions each : List.of(decisions, early)) {
@@ -520,7 +521,8 @@ final class BatchRun<T> {
                 observations.clear();
                 targets.clear();
                 ready.clear();
-                core.store().complete(transaction, worker.topicId(), core.nodeId(), completions, topic.settings().keepLastOutput());
+                core.store().complete(transaction, TaskStore.CompleteRequest.of(worker.topicId(), core.nodeId(), completions)
+                    .withKeepLastOutput(topic.settings().keepLastOutput()));
                 targets.addAll(pushDownstream(transaction, decisions, observations, ready, encoded));
                 for (Map.Entry<BatchResource<?>, Object> resource : opened.entrySet()) {
                     beforeCommit(resource.getKey(), resource.getValue(), decisions, transaction.connection());
@@ -569,7 +571,8 @@ final class BatchRun<T> {
             List<Completion> failures = claims.values().stream()
                 .map(claim -> completion(claim, Decision.failed(e), probe && !notRun.contains(claim.id()))).toList();
             try {
-                core.transactRetrying("Recording a failed batch in " + topic.ref(), transaction -> core.store().completeMatching(transaction, worker.topicId(), core.nodeId(), failures));
+                core.transactRetrying("Recording a failed batch in " + topic.ref(),
+                    transaction -> core.store().completeMatching(transaction, TaskStore.CompleteRequest.of(worker.topicId(), core.nodeId(), failures)));
                 observation.completed(results(failures));
                 if (!core.listeners().isEmpty()) {
                     tell(topic, completed(failures, claims, id -> e));
@@ -682,10 +685,11 @@ final class BatchRun<T> {
         }
         List<Completion> releases = ids.stream().map(id -> {
             ClaimedTask claim = Objects.requireNonNull(claims.get(id));
-            return new Completion(claim.id(), claim.attempt(), claim.claimedAt(), RELEASE);
+            return Completion.of(claim.id(), claim.attempt(), claim.claimedAt(), RELEASE);
         }).toList();
         try {
-            core.transactRetrying("Releasing tasks in " + worker.topic().ref(), transaction -> core.store().completeMatching(transaction, worker.topicId(), core.nodeId(), releases));
+            core.transactRetrying("Releasing tasks in " + worker.topic().ref(),
+                transaction -> core.store().completeMatching(transaction, TaskStore.CompleteRequest.of(worker.topicId(), core.nodeId(), releases)));
         } catch (Exception e) {
             LOGGER.warn("Could not release tasks {}; they stay active until this node's claims expire", ids, e);
         }
@@ -693,10 +697,13 @@ final class BatchRun<T> {
 
     /** @param asProbe whether the task ran on a probe's claim, so a counted failure isn't counted */
     private Completion completion(ClaimedTask claim, Decision decision, boolean asProbe) {
-        Retry retry = worker.topic().settings().retry();
+        TopicSettings topicSettings = worker.topic().settings();
+        Retry retry = topicSettings.retry();
         Resolution resolution = switch (decision) {
-            case Decision.Success success -> Resolution.Finished.of(Outcome.SUCCEEDED, capped(success.output()));
-            case Decision.Filtered filtered -> Resolution.Finished.of(Outcome.FILTERED, capped(filtered.reason()));
+            case Decision.Success success -> Resolution.Finished.of(Outcome.SUCCEEDED, capped(success.output()))
+                .withKeepHistory(topicSettings.keepsHistory(Outcome.SUCCEEDED));
+            case Decision.Filtered filtered -> Resolution.Finished.of(Outcome.FILTERED, capped(filtered.reason()))
+                .withKeepHistory(topicSettings.keepsHistory(Outcome.FILTERED));
             case Decision.Suspended ignored -> Resolution.Waiting.of(WaitState.SUSPENDED, null, false, null);
             case Decision.Later later -> Resolution.Waiting.of(WaitState.SCHEDULED, later.delay(), false, null);
             case Decision.Failed failed -> {
@@ -721,7 +728,7 @@ final class BatchRun<T> {
                 };
             }
         };
-        return new Completion(claim.id(), claim.attempt(), claim.claimedAt(), resolution);
+        return Completion.of(claim.id(), claim.attempt(), claim.claimedAt(), resolution);
     }
 
     /**

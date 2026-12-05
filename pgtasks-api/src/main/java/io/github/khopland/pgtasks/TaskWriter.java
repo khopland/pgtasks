@@ -51,9 +51,7 @@ public interface TaskWriter {
      * creations with the same identifier in one call are folded in input order without creating
      * redundant rows.
      */
-    default <T> List<Pushed> coalesce(TopicRef<T> topic, List<Creation<T>> creations) {
-        throw new UnsupportedOperationException("coalesce is not supported by " + getClass().getName());
-    }
+    <T> List<Pushed> coalesce(TopicRef<T> topic, List<Creation<T>> creations);
 
     /**
      * Merges {@code payload} into the latest waiting task for {@code identifier} in place, or
@@ -81,7 +79,5 @@ public interface TaskWriter {
      * are folded in input order through {@code merger}. Active, suspended and dead-lettered tasks
      * are never touched. If {@code merger} throws, nothing is written and the exception propagates.
      */
-    default <T> List<Pushed> merge(TopicRef<T> topic, List<Creation<T>> creations, BinaryOperator<T> merger) {
-        throw new UnsupportedOperationException("merge is not supported by " + getClass().getName());
-    }
+    <T> List<Pushed> merge(TopicRef<T> topic, List<Creation<T>> creations, BinaryOperator<T> merger);
 }

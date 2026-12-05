@@ -1,7 +1,6 @@
 package io.github.khopland.pgtasks.engine;
 
 import java.time.Duration;
-import java.time.Period;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -18,8 +17,6 @@ import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Consumer;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import javax.sql.DataSource;
 
 import io.github.khopland.pgtasks.BatchHandler;
@@ -27,6 +24,7 @@ import io.github.khopland.pgtasks.BatchResource;
 import io.github.khopland.pgtasks.Ordering;
 import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.PayloadCodec;
+import io.github.khopland.pgtasks.Retention;
 import io.github.khopland.pgtasks.SchemaMode;
 import io.github.khopland.pgtasks.TopicRef;
 import io.github.khopland.pgtasks.engine.EffectiveSettings.Setting;
@@ -127,6 +125,20 @@ public final class TaskEngineBuilder {
      */
     public TaskEngineBuilder schema(String schema) {
         storeOptions.put("schema", Objects.requireNonNull(schema, "schema"));
+        return this;
+    }
+
+    /**
+     * Store-provider-specific option forwarded to {@link StoreProvider#create(DataSource, Map)}
+     * (for example Postgres history layout options such as {@code history=partitioned},
+     * {@code partition-duration=P1D}, {@code partitions-ahead=7}, {@code evacuate-to-archive=true},
+     * {@code archive-topics=audit}). Like {@link #schemaMode} and {@link #schema}, only for a store
+     * created from {@link #dataSource}.
+     */
+    public TaskEngineBuilder storeOption(String key, String value) {
+        Objects.requireNonNull(key, "key");
+        Objects.requireNonNull(value, "value");
+        storeOptions.put(key, value);
         return this;
     }
 
@@ -370,13 +382,21 @@ public final class TaskEngineBuilder {
         }
 
         @Override
-        public TopicOptions retain(Outcome outcome, Period period) {
-            return set("retain." + outcome.label(), TopicSettings.checkRetention(outcome, period));
+        public TopicOptions retain(Outcome outcome, Retention retention) {
+            return set("retain." + outcome.label(), TopicSettings.checkRetention(outcome, retention));
         }
 
         @Override
         public TopicOptions retainForever(Outcome outcome) {
-            return set("retain." + outcome.label(), "forever");
+            return retain(outcome, Retention.forever());
+        }
+
+        @Override
+        public TopicOptions ephemeral() {
+            retain(Outcome.SUCCEEDED, Retention.none());
+            retain(Outcome.FILTERED, Retention.none());
+            retain(Outcome.REDUNDANT, Retention.none());
+            return this;
         }
 
         @Override
@@ -425,14 +445,21 @@ public final class TaskEngineBuilder {
         }
 
         @Override
-        public HousekeepingOptions retain(Outcome outcome, Period period) {
-            defaults.set("retain." + outcome.label(), TopicSettings.checkRetention(outcome, period));
+        public HousekeepingOptions retain(Outcome outcome, Retention retention) {
+            defaults.set("retain." + outcome.label(), TopicSettings.checkRetention(outcome, retention));
             return this;
         }
 
         @Override
         public HousekeepingOptions retainForever(Outcome outcome) {
-            defaults.set("retain." + outcome.label(), "forever");
+            return retain(outcome, Retention.forever());
+        }
+
+        @Override
+        public HousekeepingOptions ephemeral() {
+            retain(Outcome.SUCCEEDED, Retention.none());
+            retain(Outcome.FILTERED, Retention.none());
+            retain(Outcome.REDUNDANT, Retention.none());
             return this;
         }
 
@@ -584,7 +611,25 @@ public final class TaskEngineBuilder {
             if (conflict != null) {
                 problems.add("topics." + topic.name + ": " + conflict);
             }
+            if (own.containsKey("ephemeral")) {
+                try {
+                    boolean ephemeral = parseBoolean(Objects.requireNonNull(own.get("ephemeral")));
+                    for (Outcome outcome : List.of(Outcome.SUCCEEDED, Outcome.FILTERED, Outcome.REDUNDANT)) {
+                        String key = "retain." + outcome.label();
+                        Retention policy = ephemeral
+                            ? Retention.none()
+                            : TopicSettings.DEFAULT_RETENTION.getOrDefault(outcome, Retention.forever());
+                        values.put(key, policy);
+                        sources.put(key, Source.OVERRIDE);
+                    }
+                } catch (IllegalArgumentException e) {
+                    problems.add("topics." + topic.name + ".ephemeral: " + e.getMessage());
+                }
+            }
             own.forEach((key, value) -> {
+                if (key.equals("ephemeral")) {
+                    return;
+                }
                 try {
                     SettingKey<?> extensionKey = keys.get(key);
                     Object parsed = extensionKey != null ? extensionKey.parse(value) : parseOverride(key, value, setting(values, "retry", Retry.class));
@@ -722,8 +767,7 @@ public final class TaskEngineBuilder {
         values.put("poll-interval", defaults.pollInterval());
         values.put("keep-last-output", defaults.keepLastOutput());
         for (Outcome outcome : Outcome.values()) {
-            Period period = defaults.retention().get(outcome);
-            values.put("retain." + outcome.label(), period == null ? "forever" : period);
+            values.put("retain." + outcome.label(), defaults.retentionOf(outcome));
         }
         return values;
     }
@@ -748,10 +792,10 @@ public final class TaskEngineBuilder {
         if (codec == null) {
             throw new IllegalArgumentException("no payload codec for " + topic.type.getName() + "; register one with codec(...), or give the builder codecs(...)");
         }
-        Map<Outcome, Period> retention = new EnumMap<>(Outcome.class);
+        Map<Outcome, Retention> retention = new EnumMap<>(Outcome.class);
         for (Outcome outcome : Outcome.values()) {
-            if (values.get("retain." + outcome.label()) instanceof Period period) {
-                retention.put(outcome, period);
+            if (values.get("retain." + outcome.label()) instanceof Retention policy && !policy.isForever()) {
+                retention.put(outcome, policy);
             }
         }
         TopicSettings settings = new TopicSettings(
@@ -921,10 +965,10 @@ public final class TaskEngineBuilder {
             default -> {
                 Outcome outcome = key.startsWith("retain.") ? outcome(key.substring("retain.".length())) : null;
                 if (outcome != null) {
-                    yield value.trim().equalsIgnoreCase("forever") ? "forever" : TopicSettings.checkRetention(outcome, period(value));
+                    yield TopicSettings.checkRetention(outcome, Retention.parse(value));
                 }
                 throw new IllegalArgumentException("unknown setting; known: batch-size, concurrency, ordering, batch-deadline, "
-                    + "poll-interval, keep-last-output, retry.max-attempts, retry.give-up-after, retry.first-backoff, retry.max-backoff, retain.<outcome>");
+                    + "poll-interval, keep-last-output, ephemeral, retry.max-attempts, retry.give-up-after, retry.first-backoff, retry.max-backoff, retain.<outcome>");
             }
         };
     }
@@ -949,21 +993,11 @@ public final class TaskEngineBuilder {
         return null;
     }
 
-    private static final Pattern SHORT = Pattern.compile("\\s*(\\d+)\\s*(ms|s|m|h|d)\\s*");
-
     /** Parses as {@link SettingKey#duration} does, so the engine's settings and the extensions' take one syntax. */
     private static final SettingKey<Duration> DURATION = SettingKey.duration("pgtasks.duration", Duration.ZERO);
 
     static Duration duration(String text) {
         return DURATION.parse(text);
-    }
-
-    static Period period(String text) {
-        Matcher matcher = SHORT.matcher(text.toLowerCase(Locale.ROOT));
-        if (matcher.matches() && matcher.group(2).equals("d")) {
-            return Period.ofDays(Integer.parseInt(matcher.group(1)));
-        }
-        return Period.parse(text.trim());
     }
 
     private static String describe(Object value) {

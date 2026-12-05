@@ -48,7 +48,7 @@ class TasksTest {
     }
 
     private long stored() {
-        return fixture.count("SELECT count(*) FROM pgtasks.task");
+        return fixture.count("SELECT count(*) FROM pgtasks.queue");
     }
 
     @Test

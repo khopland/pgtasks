@@ -557,24 +557,43 @@ admin.tasks("assessment", stuck, 50);            // a page, lowest id first; nex
 - The search shows payloads, outputs, errors and header values under the same `show-values` rules
   as dead letters. Filtering by a header's value still works when values are hidden.
 
-## Retention
+## Retention, ephemeral topics, and partitioned history
 
-Finished tasks are deleted by the housekeeping leader, per topic and outcome, counted from
-completion: succeeded and cancelled after 30 days, filtered, redundant and recreated after 7,
-failed (discarded dead letters) never. Change it per topic with `options.retain(Outcome.SUCCEEDED, Period.ofDays(90))`,
-for every topic in `TaskGlobals`, or per environment with `pgtasks.topics.<t>.retain.succeeded: 90d`.
-A retention is from zero to a thousand years; `retainForever` (or `forever`) keeps an outcome
-for good, and anything else fails the build. Each run deletes for at most 30 s and the next one
-goes on from where it stopped, so a large backlog after downtime can't hold up housekeeping. A
-topic whose retention fails is logged and passed over, and the run goes on with the next.
+Unfinished tasks live in `pgtasks.queue` (self-contained, with no foreign key to history). Finished
+tasks are written once (append-only) to `pgtasks.task` on completion, cancellation, discard, or
+supersede.
 
-If retention empties `pgtasks.task` and Postgres analyzes it before vacuum gives its pages back,
-the statistics say the table has pages but no rows. Until the next analyze, the planner can then
-read every task for a claim or a completion. So the engine checks at start and with each count
-snapshot (every minute on the leader), and runs `ANALYZE pgtasks.task` when the statistics say
-empty and a row exists. The role the application connects as needs to own the table for that;
-otherwise Postgres skips it with a warning and autovacuum repairs the statistics after about 50
-new tasks.
+Finished tasks are maintained by the housekeeping leader, per topic and outcome, counted from
+completion: succeeded and cancelled after 30 days, filtered and redundant after 7, failed (discarded
+dead letters) never. Change it per topic with `options.retain(Outcome.SUCCEEDED, Retention.ofDays(90))`
+or sub-day durations like `Retention.of(Duration.ofHours(6))`, for every topic in `TaskGlobals`, or
+per environment with `pgtasks.topics.<t>.retain.succeeded: 90d` (or `6h`, `none`, `forever`).
+A retention is from zero (`Retention.none()`) to a thousand years; `retainForever` (or `forever`)
+keeps an outcome for good, and anything else fails the build.
+
+- **Ephemeral topics:** `options.ephemeral()` (or `pgtasks.topics.<t>.ephemeral: true`) sets
+  `Retention.none()` on `SUCCEEDED`, `FILTERED`, and `REDUNDANT`, so normal completions, filters,
+  and supersedes delete from `pgtasks.queue` without writing any row to `pgtasks.task`. `FAILED`
+  and `CANCELLED` keep their configured retention. Combining `ephemeral()` with
+  `keepLastOutput(true)` still carries `previousOutput` across tasks via `pgtasks.identifier_state`
+  with zero history rows.
+- **Unpartitioned history (default):** `pgtasks.task` is a single table cleaned by batched retention
+  deletes (up to 30 s per run, rotating across topics; a failing topic is logged and passed over).
+  Requires no runtime DDL privileges.
+- **Partitioned history (opt-in):** `PostgresHistory.partitioned()` (or Spring
+  `pgtasks.history.mode=partitioned`) provisions `pgtasks.task` as `PARTITION BY RANGE (completed_at)`
+  on a fresh schema. During housekeeping, the leader pre-creates upcoming partitions, optionally
+  evacuates `Retention.forever()` outcomes and configured `archive-topics` into
+  `pgtasks.task_archive`, and drops expired partitions in O(1) via `DETACH PARTITION CONCURRENTLY` +
+  `DROP TABLE`. Because `pgtasks.queue` holds unfinished tasks independently with no foreign key to
+  `pgtasks.task`, stuck or dead-lettered tasks never pin old history partitions.
+
+If retention empties `pgtasks.task` (or a partition) and Postgres analyzes it before vacuum gives
+its pages back, the statistics say the table has pages but no rows. Until the next analyze, the
+planner can then read every task for a lookup. So the engine checks at start and with each count
+snapshot (every minute on the leader), and runs `ANALYZE` when the statistics say empty and a row
+exists. The role the application connects as needs to own the table for that; otherwise Postgres
+skips it with a warning and autovacuum repairs the statistics after about 50 new tasks.
 
 ## Connections
 
@@ -702,7 +721,12 @@ them from the starter's metadata.
 | `pgtasks.node-expiry` | `10m` | How long a node may stay silent before another requeues its tasks; see [deploys and shutdown](#deploys-and-shutdown). |
 | `pgtasks.notifications` | `true` | Wake workers through `LISTEN`/`NOTIFY`; `false` relies on polling alone. |
 | `pgtasks.shutdown-timeout` | `20s` | How long running batches may finish when the application stops. |
-| `pgtasks.topics.<topic>.<setting>` | | A topic's settings per environment: `concurrency`, `batch-size`, `ordering`, `poll-interval`, `batch-deadline`, `keep-last-output`, `retry.*`, `retain.<outcome>` ([where settings come from](concepts.md#where-settings-come-from)), and extensions' per-topic settings. |
+| `pgtasks.topics.<topic>.<setting>` | | A topic's settings per environment: `concurrency`, `batch-size`, `ordering`, `poll-interval`, `batch-deadline`, `keep-last-output`, `ephemeral`, `retry.*`, `retain.<outcome>` ([where settings come from](concepts.md#where-settings-come-from)), and extensions' per-topic settings. |
+| `pgtasks.history.mode` | `unpartitioned` | `unpartitioned` or `partitioned` (`PARTITION BY RANGE (completed_at)` on a fresh schema). |
+| `pgtasks.history.partition-duration` | `1d` | Span of each range partition when `pgtasks.history.mode=partitioned`. |
+| `pgtasks.history.partitions-ahead` | `7` | Number of upcoming partitions kept pre-created ahead of now. |
+| `pgtasks.history.evacuate-to-archive` | `true` | Evacuate `Retention.forever()` outcomes and `archive-topics` into `pgtasks.task_archive` before dropping an expired partition. |
+| `pgtasks.history.archive-topics` | none | Topic names whose finished rows are always evacuated to `pgtasks.task_archive` before their partition is dropped. |
 | `pgtasks.extensions.<name>` | | An extension's engine-wide setting, such as `recurring.interval`. |
 | `pgtasks.mdc-headers` | none | MDC keys that follow the work; see [tracing and correlation](#tracing-and-correlation). |
 | `pgtasks.testing` | `false` | Adds a `TaskTester` bean, for tests. |

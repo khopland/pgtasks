@@ -23,6 +23,7 @@ import java.util.random.RandomGenerator;
 import java.util.stream.Collectors;
 
 import io.github.khopland.pgtasks.BatchHandler;
+import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.PayloadCodec;
 import io.github.khopland.pgtasks.TaskStorageException;
 import io.github.khopland.pgtasks.TaskWriter;
@@ -127,7 +128,11 @@ public final class TaskEngine implements AutoCloseable {
         this.directory = new TopicDirectory(store);
         this.admin = new TaskAdmin(this, store);
         this.observer = settings.observer();
-        this.tasks = new DefaultTasks(store, directory, codecs, settings.codecs(), settings.transactions(), this::wakeById, observer);
+        this.tasks = new DefaultTasks(store, directory, codecs, settings.codecs(), settings.transactions(), this::wakeById, observer,
+            topicName -> {
+                Topic<?> topic = topicsByName.get(topicName);
+                return topic == null || topic.settings().keepsHistory(Outcome.REDUNDANT);
+            });
     }
 
     /** Builds an engine from configurers, with defaults for everything they don't set. */
@@ -460,7 +465,7 @@ public final class TaskEngine implements AutoCloseable {
         EngineHealth.Notifications notifications = wakeUps == null ? EngineHealth.Notifications.NONE
             : wakeUps.connected() ? EngineHealth.Notifications.CONNECTED : EngineHealth.Notifications.DISCONNECTED;
         List<EngineHealth.StuckClaim> stuck = new ArrayList<>();
-        for (TaskStore.ActiveClaim claim : EngineCore.transact(store, transaction -> store.activeClaims(transaction, nodeId))) {
+        for (TaskStore.ActiveClaim claim : EngineCore.transact(store, transaction -> store.activeClaims(transaction, nodeId, Duration.ZERO))) {
             TopicWorker<?> worker = workersById.get(claim.topicId());
             Duration allowed = (worker == null ? term : worker.topic().settings().batchDeadline()).plus(settings.heartbeat());
             Duration running = Duration.between(claim.claimedAt(), now);
@@ -583,11 +588,12 @@ public final class TaskEngine implements AutoCloseable {
         for (TaskStore.ActiveClaim claim : EngineCore.transact(store, transaction -> store.activeClaims(transaction, node, grace))) {
             if (!held.containsKey(claim.taskId())) {
                 orphans.computeIfAbsent(claim.topicId(), ignored -> new ArrayList<>())
-                    .add(new TaskStore.Completion(claim.taskId(), claim.attempt(), claim.claimedAt(), BatchRun.RELEASE));
+                    .add(TaskStore.Completion.of(claim.taskId(), claim.attempt(), claim.claimedAt(), BatchRun.RELEASE));
             }
         }
         for (Map.Entry<Integer, List<TaskStore.Completion>> entry : orphans.entrySet()) {
-            int released = EngineCore.transact(store, transaction -> store.completeMatching(transaction, entry.getKey(), node, entry.getValue()));
+            int released = EngineCore.transact(store,
+                transaction -> store.completeMatching(transaction, TaskStore.CompleteRequest.of(entry.getKey(), node, entry.getValue())));
             if (released > 0) {
                 LOGGER.warn("Released {} task(s) this node held but wasn't processing", released);
                 wakeById(entry.getKey());

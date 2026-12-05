@@ -25,7 +25,7 @@ class EmptiedTaskStatisticsTest {
         try (DrainedQueue emptied = DrainedQueue.create(TaskSchema.DEFAULT_SCHEMA, true)) {
             PostgresTaskStore store = new PostgresTaskStore(emptied.database().dataSource(), SchemaMode.VALIDATE);
             snapshot(store);
-            assertThat(emptied.database().count(TASK_ROWS)).as("the task table's estimate after the snapshot").isGreaterThan(30_000);
+            assertThat(emptied.database().count(TASK_ROWS)).as("the task table's estimate after the snapshot").isGreaterThan(15_000);
 
             long analyzed = emptied.database().count("SELECT analyze_count FROM pg_stat_user_tables WHERE relid = 'pgtasks.task'::regclass");
             assertThat(analyzed).as("the snapshot's analyze, counted (a copied database starts without statistics)").isOne();

@@ -90,10 +90,6 @@ public final class TaskSchema {
     /** The files, in the order a DBA pipeline runs them: versioned by version, then repeatable by name. */
     static final List<String> FILES = List.of(
         "V001__tasks_schema.sql",
-        "V002__cancelled_outcome.sql",
-        "V003__extension_data.sql",
-        "V004__topic_pause.sql",
-        "V005__identifier_state.sql",
         "R__create_topic.sql",
         "R__notify_ready.sql",
         "R__notify_topic.sql",
@@ -101,7 +97,7 @@ public final class TaskSchema {
     );
 
     /** The schema version this library is built for. */
-    public static final int VERSION = 5;
+    public static final int VERSION = 1;
 
     /**
      * The oldest Postgres major version the store runs on. Its statements are written against the
@@ -184,10 +180,23 @@ public final class TaskSchema {
      * {@link TaskSchemaException} naming the transactions that hold locks on the schema's tables.
      */
     public static Status migrate(DataSource dataSource, String schema, Duration lockTimeout) throws SQLException {
+        return migrate(dataSource, schema, lockTimeout, PostgresHistory.unpartitioned());
+    }
+
+    /** Applies whatever is missing to the given schema, provisioning partitioned history when requested. */
+    public static Status migrate(DataSource dataSource, String schema, PostgresHistory history) throws SQLException {
+        return migrate(dataSource, schema, SchemaMigrator.LOCK_TIMEOUT, history);
+    }
+
+    /** Applies whatever is missing to the given schema, provisioning partitioned history when requested. */
+    public static Status migrate(DataSource dataSource, String schema, Duration lockTimeout, PostgresHistory history) throws SQLException {
         validName(schema);
         try (Connection connection = dataSource.getConnection()) {
             refuseOldServer(connection);
             refuseKeyword(connection, schema);
+            if (history.isPartitioned()) {
+                PartitionedHistoryManager.installIfNeeded(connection, schema, history);
+            }
             return new SchemaMigrator(scripts(), schema, lockTimeout, SchemaMigrator.ATTEMPTS, SchemaMigrator.BACKOFF).migrate(connection);
         }
     }
@@ -218,8 +227,13 @@ public final class TaskSchema {
      * @return the schema's status, or empty for {@link SchemaMode#NONE}
      */
     public static Optional<Status> prepare(DataSource dataSource, SchemaMode mode, String schema) throws SQLException {
+        return prepare(dataSource, mode, schema, PostgresHistory.unpartitioned());
+    }
+
+    /** Migrates the schema (with the requested history layout), validates it, or leaves it alone. */
+    public static Optional<Status> prepare(DataSource dataSource, SchemaMode mode, String schema, PostgresHistory history) throws SQLException {
         return switch (mode) {
-            case MIGRATE -> Optional.of(migrate(dataSource, schema));
+            case MIGRATE -> Optional.of(migrate(dataSource, schema, SchemaMigrator.LOCK_TIMEOUT, history));
             case VALIDATE -> Optional.of(validate(dataSource, schema));
             case NONE -> Optional.empty();
         };

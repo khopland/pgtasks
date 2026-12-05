@@ -5,19 +5,23 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
-import java.time.Period;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.Ordering;
 import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.Pushed;
+import io.github.khopland.pgtasks.Retention;
 import io.github.khopland.pgtasks.admin.NodeView;
 import io.github.khopland.pgtasks.admin.QueueCounts;
 import io.github.khopland.pgtasks.admin.TaskQuery;
@@ -27,9 +31,9 @@ import io.github.khopland.pgtasks.admin.TopicSnapshot;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Storage for tasks. Every operation runs in a {@link StoreTransaction} and never commits it.
- * Two implementations pass the same TCK: Postgres, and the in-memory store for local runs and
- * fast tests.
+ * Storage for tasks. Every transactional operation runs in a {@link StoreTransaction} and never
+ * commits it. Two implementations pass the same TCK: Postgres, and the in-memory store for local
+ * runs and fast tests.
  */
 public interface TaskStore {
 
@@ -99,15 +103,9 @@ public interface TaskStore {
      */
     boolean resumeTopic(StoreTransaction transaction, int topicId) throws SQLException;
 
-    /**
-     * Pushes all tasks in one step, in order, applying the insertion policy. Other nodes are woken
-     * when the transaction commits, whoever commits it.
-     */
-    List<Pushed> push(StoreTransaction transaction, int topicId, Insertion insertion, List<NewTask> tasks) throws SQLException;
-
-    /** Who tells the other nodes about tasks a push made ready. */
+    /** Who tells the other nodes about tasks a push or waiting update made ready. */
     enum WakeUp {
-        /** The store, when the transaction commits; see {@link #push(StoreTransaction, int, Insertion, List)}. */
+        /** The store, when the transaction commits. */
         AT_COMMIT,
         /**
          * The caller, who sees the transaction commit and then calls {@link #notifyReady}. A store
@@ -117,42 +115,34 @@ public interface TaskStore {
     }
 
     /**
-     * Pushes like {@link #push(StoreTransaction, int, Insertion, List)}, leaving the wake-up to the
-     * caller if asked. Postgres serializes the commits of all transactions that notify, so a
-     * wake-up sent inside a busy application's transactions caps its commit rate; the engine
-     * sends its own after the commit instead.
+     * Pushes all tasks in one step, in order, applying the insertion policy and wake-up mode.
+     * Postgres serializes the commits of all transactions that notify, so {@link WakeUp#BY_CALLER}
+     * lets the engine notify after commit instead.
      */
-    default List<Pushed> push(StoreTransaction transaction, int topicId, Insertion insertion, List<NewTask> tasks, WakeUp wakeUp) throws SQLException {
-        return push(transaction, topicId, insertion, tasks);
-    }
+    List<Pushed> push(StoreTransaction transaction, PushRequest request) throws SQLException;
 
     /**
      * Acquires transaction-scoped locks on these identifiers in the topic, in a fixed order so
      * concurrent coalescing, merging, superseding or replacing writes for overlapping identifiers
      * serialize without deadlocking. Must be called before {@link #lockWaiting}.
      */
-    default void lockIdentifiers(StoreTransaction transaction, int topicId, Collection<String> identifiers) throws SQLException {
-        throw new UnsupportedOperationException("lockIdentifiers is not supported by " + getClass().getName());
-    }
+    void lockIdentifiers(StoreTransaction transaction, int topicId, Collection<String> identifiers) throws SQLException;
 
     /**
      * Finds and row-locks the latest waiting ({@code ready}, {@code scheduled}, or {@code retrying})
-     * task for this identifier in the topic, if any. Callers must call {@link #lockIdentifiers}
-     * first. Active, suspended and dead-lettered tasks are never returned or locked.
+     * task for each identifier in the topic, in one batched call. Callers must call
+     * {@link #lockIdentifiers} first. Active, suspended and dead-lettered tasks are never returned
+     * or locked. Identifiers with no waiting task are absent from the returned map.
      */
-    default Optional<WaitingTask> lockWaiting(StoreTransaction transaction, int topicId, String identifier) throws SQLException {
-        throw new UnsupportedOperationException("lockWaiting is not supported by " + getClass().getName());
-    }
+    Map<String, WaitingTask> lockWaiting(StoreTransaction transaction, int topicId, Collection<String> identifiers) throws SQLException;
 
     /**
-     * Updates a locked waiting task in place (both its queue and task rows), replacing its payload,
-     * payload type, reference, headers, state, run time and priority, and resetting error backoff
-     * ({@code failures = 0, first_failed_at = NULL}) without touching its {@code attempt} or
-     * {@code dedup_key}. Returns {@code false} if the task is no longer waiting.
+     * Updates locked waiting tasks in place in one batched call, replacing payload, payload type,
+     * reference, headers, state, run time and priority, and resetting error backoff
+     * ({@code failures = 0, first_failed_at = NULL}) without touching {@code attempt} or
+     * {@code dedup_key}. Returns the task ids that were still waiting and updated.
      */
-    default boolean updateWaiting(StoreTransaction transaction, int topicId, long taskId, NewTask replacement, WakeUp wakeUp) throws SQLException {
-        throw new UnsupportedOperationException("updateWaiting is not supported by " + getClass().getName());
-    }
+    Set<Long> updateWaiting(StoreTransaction transaction, int topicId, List<WaitingUpdate> updates, WakeUp wakeUp) throws SQLException;
 
     /**
      * Tells every node that these topics got ready work, in a transaction of the caller's own
@@ -182,28 +172,19 @@ public interface TaskStore {
      * under this node with the same attempt. If any doesn't match, throws
      * {@link StaleClaimException} and the caller must roll back.
      */
-    void complete(StoreTransaction transaction, int topicId, int nodeId, List<Completion> completions) throws SQLException;
-
-    /**
-     * Like {@link #complete(StoreTransaction, int, int, List)}, optionally recording each
-     * {@link Outcome#SUCCEEDED succeeded} task's non-null output as its identifier's latest output
-     * in the same transaction when {@code keepLastOutput} is {@code true}.
-     */
-    default void complete(StoreTransaction transaction, int topicId, int nodeId, List<Completion> completions, boolean keepLastOutput) throws SQLException {
-        complete(transaction, topicId, nodeId, completions);
-    }
+    void complete(StoreTransaction transaction, CompleteRequest request) throws SQLException;
 
     /**
      * Like {@link #complete}, but applies whatever still matches and skips the rest. For
      * recording failures after a completion transaction rolled back. Returns how many matched.
      */
-    int completeMatching(StoreTransaction transaction, int topicId, int nodeId, List<Completion> completions) throws SQLException;
+    int completeMatching(StoreTransaction transaction, CompleteRequest request) throws SQLException;
 
     /**
      * Leaves an error on tasks this node still holds active, and changes nothing else, so
      * operators can see why a task stays active: its handler ignored cancellation and still runs.
-     * Only claims that still match, by node and attempt as in {@link #completeMatching}. Returns how many
-     * it marked.
+     * Only claims that still match, by node and attempt as in {@link #completeMatching}. Returns
+     * how many it marked.
      */
     int noteError(StoreTransaction transaction, int topicId, int nodeId, List<ActiveClaim> claims, String error) throws SQLException;
 
@@ -232,11 +213,6 @@ public interface TaskStore {
      * Requeues the active tasks of other nodes whose heartbeat is older than their own expiry, the
      * one they registered with, or {@code expiry} for a node registered without one. The attempt
      * is kept, so the expired run counts. Returns the affected topics.
-     *
-     * <p>Each node is judged by its own expiry because it fences itself by it (stops claiming and
-     * cancels its handlers shortly before it runs out). Judged by the leader's, a node configured
-     * with a longer expiry, during a rolling deploy that changes it or in another service sharing
-     * the schema, would have its tasks requeued while it still ran them.
      */
     List<Integer> requeueExpired(StoreTransaction transaction, int nodeId, Duration expiry, Expiries expiries) throws SQLException;
 
@@ -265,27 +241,10 @@ public interface TaskStore {
     }
 
     /**
-     * The tasks this node holds active. A node compares them with what it is actually processing,
-     * to release claims it lost track of, such as one whose commit succeeded but whose reply never
-     * arrived.
+     * The tasks this node holds active whose claim is at least {@code claimedFor} old, by the
+     * clock the store stamps claims with. {@link Duration#ZERO} returns every active claim.
      */
-    List<ActiveClaim> activeClaims(StoreTransaction transaction, int nodeId) throws SQLException;
-
-    /**
-     * Like {@link #activeClaims(StoreTransaction, int)}, but only the claims made at least
-     * {@code claimedFor} ago, by the clock the store stamps claims with: a claim's time and the
-     * cutoff must come from one clock, or a node whose clock runs ahead of the database's would
-     * take a claim still on its way to its worker for one it lost track of. Zero means every claim.
-     */
-    default List<ActiveClaim> activeClaims(StoreTransaction transaction, int nodeId, Duration claimedFor) throws SQLException {
-        Instant cutoff = clock().instant().minus(claimedFor);
-        return activeClaims(transaction, nodeId).stream().filter(claim -> claimedFor.isZero() || !claim.claimedAt().isAfter(cutoff)).toList();
-    }
-
-    /** Registers a node without an expiry of its own; see {@link #registerNode(StoreTransaction, String, String, Duration)}. */
-    default int registerNode(StoreTransaction transaction, String name, @Nullable String version) throws SQLException {
-        return registerNode(transaction, name, version, null);
-    }
+    List<ActiveClaim> activeClaims(StoreTransaction transaction, int nodeId, Duration claimedFor) throws SQLException;
 
     /**
      * Registers a node, alive as of now.
@@ -350,33 +309,91 @@ public interface TaskStore {
     boolean deleteExtensionEntry(StoreTransaction transaction, String extension, String key, @Nullable Long version) throws SQLException;
 
     /**
+     * Runs one bounded retention and history maintenance pass on the housekeeping leader, managing
+     * its own transactions (and non-transactional partition DDL where applicable). Unpartitioned
+     * stores delete expired finished rows in batches up to {@code budget}; partitioned stores
+     * pre-create upcoming partitions, evacuate forever/archived rows, and detach/drop expired
+     * partitions in O(1).
+     */
+    default MaintenanceReport maintainHistory(Instant now, Duration budget, BooleanSupplier stillLeading) throws SQLException {
+        Objects.requireNonNull(now, "now");
+        Objects.requireNonNull(budget, "budget");
+        Objects.requireNonNull(stillLeading, "stillLeading");
+        int batch = 1_000;
+        long deadline = System.nanoTime() + budget.toNanos();
+        Map<Integer, Map<Outcome, Retention>> policies;
+        try (StoreTransaction tx = begin()) {
+            policies = new TreeMap<>(retention(tx));
+            tx.commit();
+        }
+        List<Integer> order = new ArrayList<>(policies.keySet());
+        long totalDeleted = 0L;
+        for (int topicId : order) {
+            for (Map.Entry<Outcome, Retention> kept : Objects.requireNonNull(policies.get(topicId)).entrySet()) {
+                Retention policy = kept.getValue();
+                if (policy.isForever()) {
+                    continue;
+                }
+                Instant cutoff = now.minus(Objects.requireNonNull(policy.duration()));
+                try {
+                    int deleted;
+                    do {
+                        try (StoreTransaction tx = begin()) {
+                            deleted = purge(tx, topicId, kept.getKey(), cutoff, batch);
+                            tx.commit();
+                        }
+                        totalDeleted += deleted;
+                        if (System.nanoTime() > deadline) {
+                            return MaintenanceReport.builder()
+                                .deletedRows(totalDeleted)
+                                .completedWithinBudget(false)
+                                .build();
+                        }
+                    } while (deleted == batch && stillLeading.getAsBoolean());
+                } catch (SQLException e) {
+                    String state = e.getSQLState();
+                    if (state != null && (state.startsWith("08") || state.startsWith("40") || state.startsWith("53") || state.startsWith("57"))) {
+                        throw e;
+                    }
+                    // Skip this topic/outcome on non-transient errors so other topics still run.
+                }
+            }
+        }
+        return MaintenanceReport.builder()
+            .deletedRows(totalDeleted)
+            .completedWithinBudget(true)
+            .build();
+    }
+
+    /**
      * Deletes up to {@code limit} finished tasks with this outcome that completed before the cutoff.
      * Unfinished tasks are never touched. Returns how many were deleted.
      */
     int purge(StoreTransaction transaction, int topicId, Outcome outcome, Instant completedBefore, int limit) throws SQLException;
 
     /**
-     * Deletes up to {@code limit} of a topic's finished tasks, whatever their outcome, with their
-     * attempts: the history of a topic about to be deleted. Returns how many.
+     * Deletes up to {@code limit} of a topic's finished tasks, whatever their outcome: the history
+     * of a topic about to be deleted. Returns how many.
      */
     int purgeAll(StoreTransaction transaction, int topicId, int limit) throws SQLException;
 
     /**
-     * Deletes a topic that has no tasks left, finished or not, with its counts, and tells every node, as for a new topic. Locks the topic first, so a push can't
-     * add a task meanwhile. False, and nothing deleted, if it still has tasks.
+     * Deletes a topic that has no tasks left, finished or not, with its counts, and tells every
+     * node, as for a new topic. Locks the topic first, so a push can't add a task meanwhile.
+     * False, and nothing deleted, if it still has tasks.
      */
     boolean deleteTopic(StoreTransaction transaction, int topicId) throws SQLException;
 
     /**
      * Records how long a topic's finished tasks are kept per outcome, so that whichever node leads
      * housekeeping applies it, also to topics that node doesn't run. Every node sets it when it
-     * starts with the topic, so the last one to start wins; a topic nobody set it for keeps its
-     * tasks forever. An outcome that isn't listed is kept forever.
+     * starts with the topic, so the last one to start wins; an outcome not listed (or set to
+     * {@link Retention#forever()}) is kept forever.
      */
-    void setRetention(StoreTransaction transaction, int topicId, Map<Outcome, Period> retention) throws SQLException;
+    void setRetention(StoreTransaction transaction, int topicId, Map<Outcome, Retention> retention) throws SQLException;
 
-    /** The recorded retention of every topic that has one, by topic id. */
-    Map<Integer, Map<Outcome, Period>> retention(StoreTransaction transaction) throws SQLException;
+    /** The recorded finite or zero retentions of every topic that has one, by topic id. */
+    Map<Integer, Map<Outcome, Retention>> retention(StoreTransaction transaction) throws SQLException;
 
     /** Records every topic's queue counts now. */
     void snapshotCounts(StoreTransaction transaction) throws SQLException;
@@ -416,11 +433,6 @@ public interface TaskStore {
     /** A topic's dead letters that match the query, lowest id first, each with its last error. */
     List<TaskView> deadLetters(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException;
 
-    /** All of a topic's dead letters after an id: see {@link #deadLetters(StoreTransaction, int, TaskQuery, int)}. */
-    default List<TaskView> deadLetters(StoreTransaction transaction, int topicId, long afterId, int limit) throws SQLException {
-        return deadLetters(transaction, topicId, TaskQuery.ALL.after(afterId), limit);
-    }
-
     /**
      * Gives the matching dead letters, the lowest ids first, another round of attempts: they become
      * ready, their attempts and failures back at zero, so the topic's whole retry policy applies
@@ -430,11 +442,6 @@ public interface TaskStore {
      */
     List<Long> revive(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException;
 
-    /** Revives these dead letters, or the topic's oldest {@code limit} if null; others are skipped. */
-    default List<Long> revive(StoreTransaction transaction, int topicId, @Nullable Collection<Long> taskIds, int limit) throws SQLException {
-        return revive(transaction, topicId, taskIds == null ? TaskQuery.ALL : TaskQuery.ids(taskIds), limit);
-    }
-
     /**
      * Gives up on the matching dead letters: they leave the queue and finish as failed, kept as
      * long as the topic's retention for failed tasks says. Tasks they held back under an ordering
@@ -443,11 +450,6 @@ public interface TaskStore {
      * @return the discarded ids
      */
     List<Long> discard(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException;
-
-    /** Discards these dead letters, or all of the topic's for null; see {@link #discard(StoreTransaction, int, TaskQuery, int)}. */
-    default List<Long> discard(StoreTransaction transaction, int topicId, @Nullable Collection<Long> taskIds, int limit) throws SQLException {
-        return discard(transaction, topicId, taskIds == null ? TaskQuery.ALL : TaskQuery.ids(taskIds), limit);
-    }
 
     /** A topic's unfinished tasks that match the query, in any state, lowest id first. */
     List<TaskView> tasks(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException;
@@ -464,12 +466,12 @@ public interface TaskStore {
 
     /**
      * Takes the matching unfinished tasks out of the queue, the lowest ids first: they finish as
-     * {@link Outcome#CANCELLED cancelled}, with the attempts they took,
-     * and never run. Ready, delayed, retrying, suspended and dead-lettered tasks are taken, in the
-     * states the query names if it names any; active ones never are, since a node runs them and its
-     * completion must still find them. Like {@link #revive}, it skips rows another transaction
-     * holds locked. Tasks they held back under an ordering run next: the store wakes the topic's
-     * workers once it commits.
+     * {@link Outcome#CANCELLED cancelled}, with the attempts they took, and never run. Ready,
+     * delayed, retrying, suspended and dead-lettered tasks are taken, in the states the query
+     * names if it names any; active ones never are, since a node runs them and its completion must
+     * still find them. Like {@link #revive}, it skips rows another transaction holds locked. Tasks
+     * they held back under an ordering run next: the store wakes the topic's workers once it
+     * commits.
      *
      * @return the cancelled ids
      */
@@ -485,6 +487,321 @@ public interface TaskStore {
      * @return the ids made ready
      */
     List<Long> runNow(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException;
+
+    // --- Value types ---------------------------------------------------------------------------
+
+    /** What a {@link #push} writes. */
+    final class PushRequest {
+
+        private final int topicId;
+        private final Insertion insertion;
+        private final List<NewTask> tasks;
+        private final WakeUp wakeUp;
+        private final boolean keepRedundantHistory;
+
+        private PushRequest(int topicId, Insertion insertion, List<NewTask> tasks, WakeUp wakeUp, boolean keepRedundantHistory) {
+            this.topicId = topicId;
+            this.insertion = Objects.requireNonNull(insertion, "insertion");
+            if (insertion == Insertion.COALESCE) {
+                throw new IllegalArgumentException("COALESCE uses lockIdentifiers / lockWaiting / updateWaiting, not push()");
+            }
+            this.tasks = List.copyOf(Objects.requireNonNull(tasks, "tasks"));
+            this.wakeUp = Objects.requireNonNull(wakeUp, "wakeUp");
+            this.keepRedundantHistory = keepRedundantHistory;
+        }
+
+        /** A push request waking at commit and recording redundant history for superseded tasks. */
+        public static PushRequest of(int topicId, Insertion insertion, List<NewTask> tasks) {
+            return new PushRequest(topicId, insertion, tasks, WakeUp.AT_COMMIT, true);
+        }
+
+        /** The target topic id. */
+        public int topicId() {
+            return topicId;
+        }
+
+        /** The insertion policy ({@link Insertion#APPEND}, {@link Insertion#SUPERSEDE}, or {@link Insertion#REPLACE}). */
+        public Insertion insertion() {
+            return insertion;
+        }
+
+        /** The tasks to store, in order. */
+        public List<NewTask> tasks() {
+            return tasks;
+        }
+
+        /** Who wakes workers when tasks become ready. */
+        public WakeUp wakeUp() {
+            return wakeUp;
+        }
+
+        /** Whether tasks made redundant by {@code SUPERSEDE}/{@code REPLACE} are recorded in history. */
+        public boolean keepRedundantHistory() {
+            return keepRedundantHistory;
+        }
+
+        /** Returns a copy with the given wake-up mode. */
+        public PushRequest withWakeUp(WakeUp wakeUp) {
+            return new PushRequest(topicId, insertion, tasks, wakeUp, keepRedundantHistory);
+        }
+
+        /** Returns a copy controlling whether superseded/redundant rows are written to history. */
+        public PushRequest withKeepRedundantHistory(boolean keepRedundantHistory) {
+            return new PushRequest(topicId, insertion, tasks, wakeUp, keepRedundantHistory);
+        }
+
+        @Override
+        public boolean equals(@Nullable Object other) {
+            return other instanceof PushRequest that
+                && topicId == that.topicId
+                && insertion == that.insertion
+                && tasks.equals(that.tasks)
+                && wakeUp == that.wakeUp
+                && keepRedundantHistory == that.keepRedundantHistory;
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(topicId, insertion, tasks, wakeUp, keepRedundantHistory);
+        }
+
+        @Override
+        public String toString() {
+            return "PushRequest[topicId=" + topicId + ", insertion=" + insertion + ", tasks=" + tasks.size()
+                + ", wakeUp=" + wakeUp + ", keepRedundantHistory=" + keepRedundantHistory + "]";
+        }
+    }
+
+    /** What a {@link #complete} or {@link #completeMatching} call writes. */
+    final class CompleteRequest {
+
+        private final int topicId;
+        private final int nodeId;
+        private final List<Completion> completions;
+        private final boolean keepLastOutput;
+
+        private CompleteRequest(int topicId, int nodeId, List<Completion> completions, boolean keepLastOutput) {
+            this.topicId = topicId;
+            this.nodeId = nodeId;
+            this.completions = List.copyOf(Objects.requireNonNull(completions, "completions"));
+            this.keepLastOutput = keepLastOutput;
+        }
+
+        /** A completion request without {@code keepLastOutput}. */
+        public static CompleteRequest of(int topicId, int nodeId, List<Completion> completions) {
+            return new CompleteRequest(topicId, nodeId, completions, false);
+        }
+
+        /** The topic being completed. */
+        public int topicId() {
+            return topicId;
+        }
+
+        /** The node completing its claims. */
+        public int nodeId() {
+            return nodeId;
+        }
+
+        /** The per-task completions to apply. */
+        public List<Completion> completions() {
+            return completions;
+        }
+
+        /** Whether to record each succeeded task's non-null output as its identifier's latest output. */
+        public boolean keepLastOutput() {
+            return keepLastOutput;
+        }
+
+        /** Returns a copy specifying whether to update per-identifier last output state. */
+        public CompleteRequest withKeepLastOutput(boolean keepLastOutput) {
+            return new CompleteRequest(topicId, nodeId, completions, keepLastOutput);
+        }
+
+        @Override
+        public boolean equals(@Nullable Object other) {
+            return other instanceof CompleteRequest that
+                && topicId == that.topicId
+                && nodeId == that.nodeId
+                && completions.equals(that.completions)
+                && keepLastOutput == that.keepLastOutput;
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(topicId, nodeId, completions, keepLastOutput);
+        }
+
+        @Override
+        public String toString() {
+            return "CompleteRequest[topicId=" + topicId + ", nodeId=" + nodeId + ", completions=" + completions.size()
+                + ", keepLastOutput=" + keepLastOutput + "]";
+        }
+    }
+
+    /** One in-place replacement of a locked waiting task; see {@link #updateWaiting}. */
+    final class WaitingUpdate {
+
+        private final long taskId;
+        private final NewTask replacement;
+
+        private WaitingUpdate(long taskId, NewTask replacement) {
+            this.taskId = taskId;
+            this.replacement = Objects.requireNonNull(replacement, "replacement");
+        }
+
+        /** An in-place update for {@code taskId} with {@code replacement}. */
+        public static WaitingUpdate of(long taskId, NewTask replacement) {
+            return new WaitingUpdate(taskId, replacement);
+        }
+
+        /** The locked waiting task id. */
+        public long taskId() {
+            return taskId;
+        }
+
+        /** The replacement task fields. */
+        public NewTask replacement() {
+            return replacement;
+        }
+
+        @Override
+        public boolean equals(@Nullable Object other) {
+            return other instanceof WaitingUpdate that
+                && taskId == that.taskId
+                && replacement.equals(that.replacement);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(taskId, replacement);
+        }
+
+        @Override
+        public String toString() {
+            return "WaitingUpdate[taskId=" + taskId + ", replacement=" + replacement + "]";
+        }
+    }
+
+    /** Outcome of one {@link #maintainHistory} pass. */
+    final class MaintenanceReport {
+
+        /** A pass that did nothing and completed within budget. */
+        public static final MaintenanceReport EMPTY = builder().build();
+
+        private final long deletedRows;
+        private final long archivedRows;
+        private final int partitionsCreated;
+        private final int partitionsDropped;
+        private final boolean completedWithinBudget;
+
+        private MaintenanceReport(Builder builder) {
+            this.deletedRows = builder.deletedRows;
+            this.archivedRows = builder.archivedRows;
+            this.partitionsCreated = builder.partitionsCreated;
+            this.partitionsDropped = builder.partitionsDropped;
+            this.completedWithinBudget = builder.completedWithinBudget;
+        }
+
+        /** Starts building a {@link MaintenanceReport}. */
+        public static Builder builder() {
+            return new Builder();
+        }
+
+        /** Finished rows deleted by batched retention purges. */
+        public long deletedRows() {
+            return deletedRows;
+        }
+
+        /** Rows evacuated into an archive table before dropping a partition. */
+        public long archivedRows() {
+            return archivedRows;
+        }
+
+        /** Upcoming history partitions created. */
+        public int partitionsCreated() {
+            return partitionsCreated;
+        }
+
+        /** Expired history partitions detached and dropped. */
+        public int partitionsDropped() {
+            return partitionsDropped;
+        }
+
+        /** False if the maintenance pass stopped early because its time budget ran out. */
+        public boolean completedWithinBudget() {
+            return completedWithinBudget;
+        }
+
+        @Override
+        public boolean equals(@Nullable Object other) {
+            return other instanceof MaintenanceReport that
+                && deletedRows == that.deletedRows
+                && archivedRows == that.archivedRows
+                && partitionsCreated == that.partitionsCreated
+                && partitionsDropped == that.partitionsDropped
+                && completedWithinBudget == that.completedWithinBudget;
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(deletedRows, archivedRows, partitionsCreated, partitionsDropped, completedWithinBudget);
+        }
+
+        @Override
+        public String toString() {
+            return "MaintenanceReport[deletedRows=" + deletedRows + ", archivedRows=" + archivedRows
+                + ", partitionsCreated=" + partitionsCreated + ", partitionsDropped=" + partitionsDropped
+                + ", completedWithinBudget=" + completedWithinBudget + "]";
+        }
+
+        /** Builds a {@link MaintenanceReport}. */
+        public static final class Builder {
+
+            private long deletedRows;
+            private long archivedRows;
+            private int partitionsCreated;
+            private int partitionsDropped;
+            private boolean completedWithinBudget = true;
+
+            private Builder() {
+            }
+
+            /** Sets the deleted row count. */
+            public Builder deletedRows(long deletedRows) {
+                this.deletedRows = deletedRows;
+                return this;
+            }
+
+            /** Sets the archived row count. */
+            public Builder archivedRows(long archivedRows) {
+                this.archivedRows = archivedRows;
+                return this;
+            }
+
+            /** Sets the count of created partitions. */
+            public Builder partitionsCreated(int partitionsCreated) {
+                this.partitionsCreated = partitionsCreated;
+                return this;
+            }
+
+            /** Sets the count of dropped partitions. */
+            public Builder partitionsDropped(int partitionsDropped) {
+                this.partitionsDropped = partitionsDropped;
+                return this;
+            }
+
+            /** Sets whether the run completed within its time budget. */
+            public Builder completedWithinBudget(boolean completedWithinBudget) {
+                this.completedWithinBudget = completedWithinBudget;
+                return this;
+            }
+
+            /** Builds the immutable {@link MaintenanceReport}. */
+            public MaintenanceReport build() {
+                return new MaintenanceReport(this);
+            }
+        }
+    }
 
     /**
      * A task to store. Payload and type are already encoded. {@code headers} are stored as they
@@ -713,12 +1030,65 @@ public interface TaskStore {
         }
     }
 
-    /** @param pausedAt when the topic was paused, or null while it isn't; see {@link #pauseTopic} */
-    record TopicInfo(int id, String name, @Nullable Instant pausedAt) {
+    /** A registered topic's metadata. */
+    final class TopicInfo {
+
+        private final int id;
+        private final String name;
+        private final @Nullable Instant pausedAt;
+
+        private TopicInfo(int id, String name, @Nullable Instant pausedAt) {
+            this.id = id;
+            this.name = Objects.requireNonNull(name, "name");
+            this.pausedAt = pausedAt;
+        }
+
+        /** An unpaused topic with this id and name. */
+        public static TopicInfo of(int id, String name) {
+            return new TopicInfo(id, name, null);
+        }
+
+        /** The topic's id in the store. */
+        public int id() {
+            return id;
+        }
+
+        /** The topic's name. */
+        public String name() {
+            return name;
+        }
+
+        /** When the topic was paused, or null while it isn't; see {@link #pauseTopic}. */
+        public @Nullable Instant pausedAt() {
+            return pausedAt;
+        }
 
         /** Whether no node claims from it until it is resumed. */
         public boolean paused() {
             return pausedAt != null;
+        }
+
+        /** Returns a copy with the given paused timestamp. */
+        public TopicInfo withPausedAt(@Nullable Instant pausedAt) {
+            return new TopicInfo(id, name, pausedAt);
+        }
+
+        @Override
+        public boolean equals(@Nullable Object other) {
+            return other instanceof TopicInfo that
+                && id == that.id
+                && name.equals(that.name)
+                && Objects.equals(pausedAt, that.pausedAt);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(id, name, pausedAt);
+        }
+
+        @Override
+        public String toString() {
+            return "TopicInfo[id=" + id + ", name=" + name + ", pausedAt=" + pausedAt + "]";
         }
     }
 
@@ -726,18 +1096,134 @@ public interface TaskStore {
      * A waiting ({@code ready}, {@code scheduled}, or {@code retrying}) task locked for in-place
      * coalescing or merging; see {@link #lockWaiting} and {@link #updateWaiting}.
      */
-    record WaitingTask(
-        long id,
-        String identifier,
-        @Nullable String payload,
-        @Nullable String payloadType,
-        @Nullable String reference,
-        int priority,
-        Map<String, String> headers
-    ) {
-        public WaitingTask {
-            Objects.requireNonNull(identifier, "identifier");
-            headers = Map.copyOf(headers);
+    final class WaitingTask {
+
+        private final long id;
+        private final String identifier;
+        private final @Nullable String payload;
+        private final @Nullable String payloadType;
+        private final @Nullable String reference;
+        private final int priority;
+        private final Map<String, String> headers;
+
+        private WaitingTask(Builder builder) {
+            this.id = builder.id;
+            this.identifier = Objects.requireNonNull(builder.identifier, "identifier");
+            this.payload = builder.payload;
+            this.payloadType = builder.payloadType;
+            this.reference = builder.reference;
+            this.priority = builder.priority;
+            this.headers = Map.copyOf(builder.headers);
+        }
+
+        /** Starts building a {@link WaitingTask}. */
+        public static Builder builder(long id, String identifier) {
+            return new Builder(id, identifier);
+        }
+
+        /** The locked task's id. */
+        public long id() {
+            return id;
+        }
+
+        /** The task's identifier. */
+        public String identifier() {
+            return identifier;
+        }
+
+        /** The encoded payload, or null. */
+        public @Nullable String payload() {
+            return payload;
+        }
+
+        /** The codec's payload type name, or null. */
+        public @Nullable String payloadType() {
+            return payloadType;
+        }
+
+        /** The correlation reference, or null. */
+        public @Nullable String reference() {
+            return reference;
+        }
+
+        /** The task's priority. */
+        public int priority() {
+            return priority;
+        }
+
+        /** Headers stored with the task. */
+        public Map<String, String> headers() {
+            return headers;
+        }
+
+        @Override
+        public boolean equals(@Nullable Object other) {
+            return other instanceof WaitingTask that
+                && id == that.id
+                && identifier.equals(that.identifier)
+                && Objects.equals(payload, that.payload)
+                && Objects.equals(payloadType, that.payloadType)
+                && Objects.equals(reference, that.reference)
+                && priority == that.priority
+                && headers.equals(that.headers);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(id, identifier, payload, payloadType, reference, priority, headers);
+        }
+
+        @Override
+        public String toString() {
+            return "WaitingTask[id=" + id + ", identifier=" + identifier + ", payload=" + payload + ", payloadType=" + payloadType
+                + ", reference=" + reference + ", priority=" + priority + ", headers=" + headers + "]";
+        }
+
+        /** Builds a {@link WaitingTask}. */
+        public static final class Builder {
+
+            private final long id;
+            private final String identifier;
+            private @Nullable String payload;
+            private @Nullable String payloadType;
+            private @Nullable String reference;
+            private int priority;
+            private Map<String, String> headers = Map.of();
+
+            private Builder(long id, String identifier) {
+                this.id = id;
+                this.identifier = Objects.requireNonNull(identifier, "identifier");
+            }
+
+            /** Sets the encoded payload and its codec type. */
+            public Builder payload(@Nullable String payload, @Nullable String payloadType) {
+                this.payload = payload;
+                this.payloadType = payloadType;
+                return this;
+            }
+
+            /** Sets the correlation reference. */
+            public Builder reference(@Nullable String reference) {
+                this.reference = reference;
+                return this;
+            }
+
+            /** Sets the priority. */
+            public Builder priority(int priority) {
+                this.priority = priority;
+                return this;
+            }
+
+            /** Sets the stored headers. */
+            public Builder headers(Map<String, String> headers) {
+                this.headers = Objects.requireNonNull(headers, "headers");
+                return this;
+            }
+
+            /** Builds the immutable {@link WaitingTask}. */
+            public WaitingTask build() {
+                return new WaitingTask(this);
+            }
         }
     }
 
@@ -1054,15 +1540,63 @@ public interface TaskStore {
         public static final Claim EMPTY = new Claim(List.of());
     }
 
-    /**
-     * What becomes of one claimed task; see {@link #complete} for how it is fenced.
-     *
-     * @param attempt   the attempt it was claimed with
-     * @param claimedAt when it was claimed, for the time it ran
-     */
-    record Completion(long taskId, int attempt, Instant claimedAt, Resolution resolution) {
-        public Completion {
-            Objects.requireNonNull(resolution, "resolution");
+    /** What becomes of one claimed task; see {@link #complete} for how it is fenced. */
+    final class Completion {
+
+        private final long taskId;
+        private final int attempt;
+        private final Instant claimedAt;
+        private final Resolution resolution;
+
+        private Completion(long taskId, int attempt, Instant claimedAt, Resolution resolution) {
+            this.taskId = taskId;
+            this.attempt = attempt;
+            this.claimedAt = Objects.requireNonNull(claimedAt, "claimedAt");
+            this.resolution = Objects.requireNonNull(resolution, "resolution");
+        }
+
+        /** Creates a completion for the claimed task. */
+        public static Completion of(long taskId, int attempt, Instant claimedAt, Resolution resolution) {
+            return new Completion(taskId, attempt, claimedAt, resolution);
+        }
+
+        /** The claimed task's id. */
+        public long taskId() {
+            return taskId;
+        }
+
+        /** The attempt it was claimed with. */
+        public int attempt() {
+            return attempt;
+        }
+
+        /** When it was claimed, for the time it ran. */
+        public Instant claimedAt() {
+            return claimedAt;
+        }
+
+        /** Whether it finished or stays waiting in the queue. */
+        public Resolution resolution() {
+            return resolution;
+        }
+
+        @Override
+        public boolean equals(@Nullable Object other) {
+            return other instanceof Completion that
+                && taskId == that.taskId
+                && attempt == that.attempt
+                && claimedAt.equals(that.claimedAt)
+                && resolution.equals(that.resolution);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(taskId, attempt, claimedAt, resolution);
+        }
+
+        @Override
+        public String toString() {
+            return "Completion[taskId=" + taskId + ", attempt=" + attempt + ", claimedAt=" + claimedAt + ", resolution=" + resolution + "]";
         }
     }
 
@@ -1071,24 +1605,27 @@ public interface TaskStore {
 
         /**
          * The task leaves the queue with this outcome, which a completion gives only as
-         * {@link Outcome#SUCCEEDED} or {@link Outcome#FILTERED}.
+         * {@link Outcome#SUCCEEDED} or {@link Outcome#FILTERED}. When {@link #keepHistory()} is
+         * {@code false}, the store deletes the queue row without writing a finished row to history.
          */
         final class Finished implements Resolution {
 
             private final Outcome outcome;
             private final @Nullable String output;
+            private final boolean keepHistory;
 
-            private Finished(Outcome outcome, @Nullable String output) {
+            private Finished(Outcome outcome, @Nullable String output, boolean keepHistory) {
                 if (outcome != Outcome.SUCCEEDED && outcome != Outcome.FILTERED) {
                     throw new IllegalArgumentException("A completion finishes a task as succeeded or filtered, not " + outcome);
                 }
                 this.outcome = outcome;
                 this.output = output;
+                this.keepHistory = keepHistory;
             }
 
-            /** A finished resolution with the given outcome and optional output or filter reason. */
+            /** A finished resolution keeping history with the given outcome and optional output or filter reason. */
             public static Finished of(Outcome outcome, @Nullable String output) {
-                return new Finished(outcome, output);
+                return new Finished(outcome, output, true);
             }
 
             /** The outcome, {@link Outcome#SUCCEEDED} or {@link Outcome#FILTERED}. */
@@ -1101,21 +1638,37 @@ public interface TaskStore {
                 return output;
             }
 
+            /** Whether to record the finished task in history ({@code true} by default). */
+            public boolean keepHistory() {
+                return keepHistory;
+            }
+
+            /** Returns a copy specifying whether to record the finished task in history. */
+            public Finished withKeepHistory(boolean keepHistory) {
+                return new Finished(outcome, output, keepHistory);
+            }
+
+            /** Returns a copy that skips writing finished history (ephemeral completion). */
+            public Finished withoutHistory() {
+                return withKeepHistory(false);
+            }
+
             @Override
             public boolean equals(@Nullable Object other) {
                 return other instanceof Finished that
                     && outcome == that.outcome
-                    && Objects.equals(output, that.output);
+                    && Objects.equals(output, that.output)
+                    && keepHistory == that.keepHistory;
             }
 
             @Override
             public int hashCode() {
-                return Objects.hash(outcome, output);
+                return Objects.hash(outcome, output, keepHistory);
             }
 
             @Override
             public String toString() {
-                return "Finished[outcome=" + outcome + ", output=" + output + "]";
+                return "Finished[outcome=" + outcome + ", output=" + output + ", keepHistory=" + keepHistory + "]";
             }
         }
 
@@ -1201,5 +1754,4 @@ public interface TaskStore {
      */
     record ActiveClaim(int topicId, long taskId, int attempt, Instant claimedAt) {
     }
-
 }

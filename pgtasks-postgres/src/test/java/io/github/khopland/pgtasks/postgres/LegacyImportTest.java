@@ -73,9 +73,9 @@ class LegacyImportTest {
         assertThat(report.unfinished()).containsEntry("assessment", 6L).containsEntry("notify", 1L);
         assertThat(report.finished()).containsEntry("assessment", 0L);
         assertThat(database.rows("""
-            SELECT t.identifier, q.state::text, t.payload, t.reference, q.run_at IS NOT NULL
-            FROM pgtasks.task t JOIN pgtasks.queue q ON q.task_id = t.id JOIN pgtasks.topic tp ON tp.id = t.topic_id
-            WHERE tp.name = 'assessment' ORDER BY t.id
+            SELECT q.identifier, q.state::text, q.payload, q.reference, q.run_at IS NOT NULL
+            FROM pgtasks.queue q JOIN pgtasks.topic tp ON tp.id = q.topic_id
+            WHERE tp.name = 'assessment' ORDER BY q.task_id
             """)).containsExactly(
             row("p1", "ready", "first", "ref-1", false),
             row("p2", "ready", "second", null, false),
@@ -83,13 +83,13 @@ class LegacyImportTest {
             row("p4", "suspended", "waiting", null, false),
             row("p6", "scheduled", "later", null, true),
             row("p7", "ready", "was running", null, false));
-        assertThat(database.rows("SELECT error->>'type' FROM pgtasks.task WHERE identifier = 'p3'")).containsExactly(List.of("task1.failed"));
+        assertThat(database.rows("SELECT error->>'type' FROM pgtasks.queue WHERE identifier = 'p3'")).containsExactly(List.of("task1.failed"));
 
         // The store claims them in the 1.x order.
         PostgresTaskStore store = new PostgresTaskStore(database.dataSource(), SchemaMode.NONE);
         try (StoreTransaction transaction = store.begin()) {
             int topic = store.findTopic(transaction, "assessment").orElseThrow();
-            int node = store.registerNode(transaction, "importer-test", null);
+            int node = store.registerNode(transaction, "importer-test", null, null);
             List<TaskStore.ClaimedTask> claimed = store.claim(transaction, TaskStore.ClaimRequest.of(topic, node, Ordering.FIFO, 10)).tasks();
             assertThat(claimed).extracting(TaskStore.ClaimedTask::identifier).containsExactly("p1", "p2", "p7");
             transaction.rollback();
@@ -117,9 +117,10 @@ class LegacyImportTest {
         LegacyImport.Report report = LegacyImport.run(database.dataSource(), LegacyImport.Options.defaults().withHistory().withSchema("billing_tasks"));
 
         assertThat(report.total()).isEqualTo(8);
-        assertThat(database.count("SELECT count(*) FROM billing_tasks.task")).isEqualTo(8);
+        assertThat(database.count("SELECT count(*) FROM billing_tasks.task")).isEqualTo(1);
         assertThat(database.count("SELECT count(*) FROM billing_tasks.queue")).isEqualTo(7);
         assertThat(database.count("SELECT count(*) FROM pgtasks.task")).as("the default schema is left alone").isZero();
+        assertThat(database.count("SELECT count(*) FROM pgtasks.queue")).as("the default schema is left alone").isZero();
         assertThat(LegacyImport.run(database.dataSource(), LegacyImport.Options.defaults().withSchema("billing_tasks")).skipped())
             .containsExactly("assessment", "notify");
     }
@@ -181,7 +182,8 @@ class LegacyImportTest {
         LegacyImport.Report third = LegacyImport.run(database.dataSource(), LegacyImport.Options.defaults());
         assertThat(third.unfinished()).isEmpty();
         assertThat(third.skipped()).containsExactly("assessment", "notify");
-        assertThat(database.count("SELECT count(*) FROM pgtasks.task")).isEqualTo(7L);
+        assertThat(database.count("SELECT count(*) FROM pgtasks.queue")).isEqualTo(7L);
+        assertThat(database.count("SELECT count(*) FROM pgtasks.task")).isZero();
     }
 
     @Test
@@ -217,9 +219,9 @@ class LegacyImportTest {
         assertThat(((Timestamp) winter.getFirst().get(1)).toInstant()).isEqualTo(Instant.parse("2026-01-15T12:30:00Z"));
 
         List<List<Object>> summer = database.rows("""
-            SELECT t.created_at, q.run_at
-            FROM pgtasks.task t JOIN pgtasks.queue q ON q.task_id = t.id
-            WHERE t.identifier = 'summer'
+            SELECT q.created_at, q.run_at
+            FROM pgtasks.queue q
+            WHERE q.identifier = 'summer'
             """);
         assertThat(((Timestamp) summer.getFirst().get(0)).toInstant()).isEqualTo(Instant.parse("2026-07-15T10:00:00Z"));
         assertThat(((Timestamp) summer.getFirst().get(1)).toInstant()).isEqualTo(Instant.parse("2099-07-15T12:00:00Z"));
@@ -253,9 +255,9 @@ class LegacyImportTest {
         LegacyImport.run(database.dataSource(),
             LegacyImport.Options.defaults().withTable("task_offset").withTopics("WEST"::equals).withLegacyZone(ZoneOffset.ofHours(-5)));
 
-        List<List<Object>> eastRow = database.rows("SELECT created_at FROM pgtasks.task WHERE identifier = 'e1'");
+        List<List<Object>> eastRow = database.rows("SELECT created_at FROM pgtasks.queue WHERE identifier = 'e1'");
         assertThat(((Timestamp) eastRow.getFirst().get(0)).toInstant()).isEqualTo(Instant.parse("2026-06-01T10:00:00Z"));
-        List<List<Object>> westRow = database.rows("SELECT created_at FROM pgtasks.task WHERE identifier = 'w1'");
+        List<List<Object>> westRow = database.rows("SELECT created_at FROM pgtasks.queue WHERE identifier = 'w1'");
         assertThat(((Timestamp) westRow.getFirst().get(0)).toInstant()).isEqualTo(Instant.parse("2026-06-01T17:00:00Z"));
 
         // Columns that are already timestamptz must stay at the exact same instant regardless of legacyZone.
@@ -282,7 +284,7 @@ class LegacyImportTest {
         LegacyImport.run(database.dataSource(),
             LegacyImport.Options.defaults().withTable("task_tz").withLegacyZone(ZoneId.of("Europe/Oslo")));
 
-        List<List<Object>> tzRow = database.rows("SELECT created_at FROM pgtasks.task WHERE identifier = 'tz1'");
+        List<List<Object>> tzRow = database.rows("SELECT created_at FROM pgtasks.queue WHERE identifier = 'tz1'");
         assertThat(((Timestamp) tzRow.getFirst().get(0)).toInstant()).isEqualTo(Instant.parse("2026-06-01T12:00:00Z"));
     }
 
@@ -323,7 +325,7 @@ class LegacyImportTest {
             row("p5", "succeeded", "ok"),
             row("h1", "filtered", "filtered-1"),
             row("h2", "succeeded", "succeeded-2"),
-            row("h3", "recreated", "recreated-3"),
+            row("h3", "redundant", "recreated-3"),
             row("h4", "redundant", "redundant-4"),
             row("h5", "succeeded", "succeeded-5"),
             row("h6", "filtered", "filtered-6"));
@@ -341,7 +343,8 @@ class LegacyImportTest {
         LegacyImport.Report second = LegacyImport.run(database.dataSource(), options);
         assertThat(second.skipped()).containsExactly("assessment", "notify");
         assertThat(second.total()).isZero();
-        assertThat(database.count("SELECT count(*) FROM pgtasks.task")).isEqualTo(20L);
+        assertThat(database.count("SELECT count(*) FROM pgtasks.task")).isEqualTo(13L);
+        assertThat(database.count("SELECT count(*) FROM pgtasks.queue")).isEqualTo(7L);
     }
 
     @Test

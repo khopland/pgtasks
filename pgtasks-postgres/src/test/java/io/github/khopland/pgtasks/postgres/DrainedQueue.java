@@ -97,14 +97,15 @@ final class DrainedQueue implements AutoCloseable {
         execute(database, schema, "SELECT pgtasks.create_topic('" + BALLAST_TOPIC + "')");
         // A burst that came and went: the queue keeps its pages, and the analyze finds no live row.
         execute(database, schema, """
-            WITH t AS (
-                INSERT INTO pgtasks.task (topic_id, identifier, outcome, completed_at)
-                SELECT (SELECT id FROM pgtasks.topic WHERE name = 'ballast'), 'burst-' || g, 'succeeded', now() - interval '1 year'
-                FROM generate_series(1, %d) AS g
-                RETURNING id, topic_id, identifier
-            )
-            INSERT INTO pgtasks.queue (task_id, topic_id, identifier, state)
-            SELECT id, topic_id, identifier, 'ready' FROM t
+            INSERT INTO pgtasks.queue (task_id, topic_id, identifier, state, created_at)
+            SELECT nextval('pgtasks.task_id_seq'), (SELECT id FROM pgtasks.topic WHERE name = 'ballast'), 'burst-' || g, 'ready', now() - interval '1 year'
+            FROM generate_series(1, %d) AS g
+            """.formatted(BURST));
+        execute(database, schema, """
+            INSERT INTO pgtasks.task (id, topic_id, identifier, created_at, outcome, completed_at)
+            SELECT nextval('pgtasks.task_id_seq'), (SELECT id FROM pgtasks.topic WHERE name = 'ballast'), 'burst-' || g,
+                   now() - interval '1 year', 'succeeded', now() - interval '1 year'
+            FROM generate_series(1, %d) AS g
             """.formatted(BURST));
         execute(database, schema, "DELETE FROM pgtasks.queue");
         execute(database, schema, "ANALYZE pgtasks.queue");
@@ -117,17 +118,13 @@ final class DrainedQueue implements AutoCloseable {
         // Live ballast the statistics don't know about. None of it active: TCK tests expire other
         // nodes' claims and would requeue it.
         execute(database, schema, """
-            WITH t AS (
-                INSERT INTO pgtasks.task (topic_id, identifier, payload)
-                SELECT (SELECT id FROM pgtasks.topic WHERE name = 'ballast'), 'ballast-' || (g %% 2000), 'x'
-                FROM generate_series(1, %d) AS g
-                RETURNING id, topic_id, identifier
-            )
-            INSERT INTO pgtasks.queue (task_id, topic_id, identifier, state, run_at)
-            SELECT id, topic_id, identifier,
+            INSERT INTO pgtasks.queue (task_id, topic_id, identifier, state, run_at, payload, created_at)
+            SELECT id, (SELECT id FROM pgtasks.topic WHERE name = 'ballast'), 'ballast-' || (g %% 2000),
                    (ARRAY['ready', 'ready', 'suspended', 'dead_letter', 'scheduled', 'retrying'])[1 + id %% 6]::pgtasks.queue_state,
-                   CASE WHEN id %% 6 >= 4 THEN now() + interval '100 years' END
-            FROM t
+                   CASE WHEN id %% 6 >= 4 THEN now() + interval '100 years' END,
+                   'x',
+                   now()
+            FROM (SELECT g, nextval('pgtasks.task_id_seq') AS id FROM generate_series(1, %d) AS g) s
             """.formatted(BALLAST));
         // History in the tests' own topics, finished in a hundred years: retention, whose cutoffs are
         // near now, never purges it. Every outcome, under identifiers no test uses.
@@ -135,8 +132,9 @@ final class DrainedQueue implements AutoCloseable {
             execute(database, schema, "SELECT pgtasks.create_topic('" + topic + "')");
         }
         execute(database, schema, """
-            INSERT INTO pgtasks.task (topic_id, identifier, payload, outcome, completed_at)
-            SELECT tp.id, 'history-' || (g %% 500), 'x',
+            INSERT INTO pgtasks.task (id, topic_id, identifier, payload, created_at, outcome, completed_at)
+            SELECT nextval('pgtasks.task_id_seq'), tp.id, 'history-' || (g %% 500), 'x',
+                   now(),
                    (ARRAY['succeeded', 'succeeded', 'filtered', 'failed', 'redundant'])[1 + g %% 5]::pgtasks.task_outcome,
                    now() + interval '100 years'
             FROM pgtasks.topic tp, generate_series(1, %d) AS g

@@ -4,10 +4,10 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
-import java.time.Period;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.EnumSet;
@@ -25,6 +25,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -35,6 +36,7 @@ import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.Ordering;
 import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.Pushed;
+import io.github.khopland.pgtasks.Retention;
 import io.github.khopland.pgtasks.admin.NodeView;
 import io.github.khopland.pgtasks.admin.QueueCounts;
 import io.github.khopland.pgtasks.admin.QueueState;
@@ -51,51 +53,33 @@ import io.github.khopland.pgtasks.spi.TaskStore;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Tasks in memory, for running an app locally without a database and for fast tests. It passes
- * the same TCK as the Postgres store, so ordering, insertion policies, fencing and retries behave
- * the same way. Several engines in one JVM can share one instance; {@link #notifier()} gives each
- * of them in-process wake-ups.
- *
- * <p>Limits: nothing survives a restart; wake-ups only reach engines in this JVM; and the store
- * can't share a transaction with the application's own tables, so pushes made in an application
- * transaction are applied after it commits. Atomicity with the application's data can only be
- * proven on Postgres. It is never chosen automatically.
- *
- * <p>Every transaction holds one store-wide lock from begin to commit or rollback, so
- * transactions on different threads never interleave. So task ids always follow commit order and
- * claims always see each other, which Postgres has to arrange with advisory locks: per identifier
- * for pushes other than APPEND, and per topic for SINGULAR claims. Concurrent APPEND pushes for
- * one identifier, which Postgres may commit out of id order, are never reordered here. Time comes from the given clock; pass a
- * {@code ManualClock} to jump past backoffs, delays and expiry in tests.
- *
- * <p>A batch resource's JDBC effects ({@code BatchResource.beforeCommit}) need a connection. Given
- * a {@link DataSource}, each store transaction whose connection is used opens a JDBC transaction on
- * it, committed just before the store's own changes and rolled back with them; a failed JDBC commit
- * rolls the store's changes back too. Without one, using the connection fails with a clear
- * message. The two commits are not atomic, which only matters if the database fails in between.
+ * Tasks in memory, for running an app locally without a database and for fast tests. Passes the
+ * same TCK as the Postgres store, using the same self-contained queue + append-only finished
+ * history model.
  */
 public final class InMemoryTaskStore implements TaskStore {
+
+    private static final int PURGE_BATCH = 1_000;
 
     private final InstantSource clock;
     private final @Nullable DataSource dataSource;
     private final ReentrantLock lock = new ReentrantLock(true);
-    /** Each engine's listener, with the channels it listens to. */
     private final Map<Notifier.Listener, Set<String>> listeners = new ConcurrentHashMap<>();
 
     private final Map<Integer, Rows.Topic> topics = new LinkedHashMap<>();
     private final Map<Integer, Rows.Node> nodes = new HashMap<>();
+    /** Finished tasks only. */
     private final TreeMap<Long, Rows.Task> tasks = new TreeMap<>();
+    /** Unfinished tasks, self-contained. */
     private final TreeMap<Long, Rows.Queued> queue = new TreeMap<>();
     private final Map<Integer, TopicSnapshot> snapshots = new HashMap<>();
     private final Map<String, Held> leases = new HashMap<>();
-    /** What extensions keep next to the tasks, by type; see {@link #shared}. */
     private final Map<Class<?>, Object> shared = new ConcurrentHashMap<>();
-    /** Extensions' entries, by extension and key in code point order, as Postgres's "C" collation orders them. */
     private final TreeMap<DataKey, ExtensionEntry> extensionData = new TreeMap<>();
-    /** Latest non-null success output per (topicId, identifier) for topics with keepLastOutput enabled. */
     private final Map<IdentifierKey, String> identifierState = new HashMap<>();
     private int nextTopic = 1, nextNode = 1;
     private long nextTask = 1;
+    private volatile @Nullable Integer purgeStoppedAt;
 
     /** A store on the system clock. */
     public InMemoryTaskStore() {
@@ -119,7 +103,6 @@ public final class InMemoryTaskStore implements TaskStore {
         return clock;
     }
 
-    /** In-process wake-ups for one engine; every engine sharing this store gets its own. */
     @Override
     public Notifier notifier() {
         return new Notifier() {
@@ -156,7 +139,6 @@ public final class InMemoryTaskStore implements TaskStore {
         }
     }
 
-    /** Like LISTEN/NOTIFY: each message reaches the listeners of its channel, once committed. */
     void deliver(Set<MemoryTransaction.Message> messages) {
         for (MemoryTransaction.Message message : messages) {
             listeners.forEach((listener, channels) -> {
@@ -209,7 +191,9 @@ public final class InMemoryTaskStore implements TaskStore {
     @Override
     public List<TopicInfo> topics(StoreTransaction transaction) {
         memory(transaction);
-        return topics.values().stream().map(topic -> new TopicInfo(topic.id(), topic.name(), topic.pausedAt())).toList();
+        return topics.values().stream()
+            .map(topic -> TopicInfo.of(topic.id(), topic.name()).withPausedAt(topic.pausedAt()))
+            .toList();
     }
 
     @Override
@@ -242,20 +226,23 @@ public final class InMemoryTaskStore implements TaskStore {
     }
 
     @Override
-    public List<Pushed> push(StoreTransaction transaction, int topicId, Insertion insertion, List<NewTask> newTasks) throws SQLException {
+    public List<Pushed> push(StoreTransaction transaction, PushRequest request) throws SQLException {
         MemoryTransaction memory = memory(transaction);
+        List<NewTask> newTasks = request.tasks();
         if (newTasks.isEmpty()) {
             return List.of();
         }
+        int topicId = request.topicId();
+        Insertion insertion = request.insertion();
+        boolean keepRedundant = request.keepRedundantHistory();
         if (!topics.containsKey(topicId)) {
-            throw new SQLException("No topic with id " + topicId, "23503"); // like the foreign key on task.topic_id
+            throw new SQLException("No topic with id " + topicId, "23503");
         }
         Instant now = now();
         Map<String, Integer> last = new HashMap<>();
         for (int index = 0; index < newTasks.size(); index++) {
             last.put(newTasks.get(index).identifier(), index);
         }
-        // Every step below sees the queue as it was before this push, like the statement's CTEs.
         Set<Long> before = new HashSet<>(queue.keySet());
         Set<Long> beforeTasks = new HashSet<>(tasks.keySet());
         List<Pushed> results = new ArrayList<>(newTasks.size());
@@ -264,11 +251,14 @@ public final class InMemoryTaskStore implements TaskStore {
             NewTask task = newTasks.get(index);
             boolean superseded = insertion != Insertion.APPEND && last.getOrDefault(task.identifier(), index) != index;
             long id = nextTask++;
-            Rows.Task row = new Rows.Task(topicId, id, task.identifier(), task.reference(), task.payload(), task.payloadType(),
-                task.parentId(), task.rootId(), now, null, null, null, null, 0, null, task.headers());
             if (superseded) {
-                memory.put(tasks, id, row.redundant(now));
-                results.add(new Pushed(task.identifier(), Pushed.Status.REDUNDANT, id));
+                if (keepRedundant) {
+                    memory.put(tasks, id, new Rows.Task(topicId, id, task.identifier(), task.reference(), task.payload(),
+                        task.payloadType(), task.parentId(), task.rootId(), now, "redundant", null, null, null, 0, now, task.headers()));
+                    results.add(new Pushed(task.identifier(), Pushed.Status.REDUNDANT, id));
+                } else {
+                    results.add(new Pushed(task.identifier(), Pushed.Status.REDUNDANT, null));
+                }
                 continue;
             }
             if (task.dedupKey() != null && queue.values().stream()
@@ -276,12 +266,11 @@ public final class InMemoryTaskStore implements TaskStore {
                 results.add(new Pushed(task.identifier(), Pushed.Status.DUPLICATE, null));
                 continue;
             }
-            // A run time that has come is ready at once, as a zero delay is.
             Instant runAt = task.runAt() != null ? task.runAt() : task.delay() != null && !task.delay().isZero() ? now.plus(task.delay()) : null;
             State state = task.suspended() ? State.SUSPENDED : runAt != null && runAt.isAfter(now) ? State.SCHEDULED : State.READY;
-            memory.put(tasks, id, row);
             putQueued(memory, new Rows.Queued(id, topicId, task.identifier(), state, task.priority(),
-                state == State.SCHEDULED ? runAt : null, 0, null, null, task.dedupKey(), 0, null, 0));
+                state == State.SCHEDULED ? runAt : null, 0, null, null, task.dedupKey(), 0, null, 0,
+                task.reference(), task.payload(), task.payloadType(), task.parentId(), task.rootId(), task.headers(), null, now));
             queuedIdentifiers.add(task.identifier());
             results.add(new Pushed(task.identifier(), Pushed.Status.QUEUED, id));
         }
@@ -293,13 +282,14 @@ public final class InMemoryTaskStore implements TaskStore {
                 if (before.contains(old.taskId()) && old.topicId() == topicId
                     && queuedIdentifiers.contains(old.identifier()) && covered.contains(old.state())) {
                     memory.remove(queue, old.taskId());
-                    memory.put(tasks, old.taskId(), task(old.taskId()).redundant(now));
+                    if (keepRedundant) {
+                        memory.put(tasks, old.taskId(), Rows.Task.fromQueued(old, "redundant", null, old.attempt(), now));
+                    }
                 }
             }
-            if (insertion != Insertion.SUPERSEDE) {
+            if (insertion == Insertion.REPLACE) {
                 for (Rows.Task old : List.copyOf(tasks.values())) {
                     if (beforeTasks.contains(old.id()) && old.topicId() == topicId && queuedIdentifiers.contains(old.identifier())
-                        && old.outcome() != null && !queue.containsKey(old.id())
                         && Set.of("succeeded", "filtered", "failed").contains(old.outcome())) {
                         memory.put(tasks, old.id(), old.replaced());
                     }
@@ -316,38 +306,53 @@ public final class InMemoryTaskStore implements TaskStore {
     }
 
     @Override
-    public Optional<WaitingTask> lockWaiting(StoreTransaction transaction, int topicId, String identifier) {
+    public Map<String, WaitingTask> lockWaiting(StoreTransaction transaction, int topicId, Collection<String> identifiers) {
         memory(transaction);
-        Objects.requireNonNull(identifier, "identifier");
-        for (Rows.Queued row : queue.descendingMap().values()) {
-            if (row.topicId() == topicId && row.identifier().equals(identifier)
+        Objects.requireNonNull(identifiers, "identifiers");
+        if (identifiers.isEmpty()) {
+            return Map.of();
+        }
+        Set<String> wanted = new HashSet<>(identifiers);
+        Map<String, WaitingTask> found = new LinkedHashMap<>();
+        for (Rows.Queued row : queue.values()) {
+            if (row.topicId() == topicId && wanted.contains(row.identifier())
                 && (row.state() == State.READY || row.state() == State.SCHEDULED || row.state() == State.RETRYING)) {
-                Rows.Task task = task(row.taskId());
-                return Optional.of(new WaitingTask(row.taskId(), row.identifier(), task.payload(), task.payloadType(),
-                    task.reference(), row.priority(), task.headers()));
+                found.put(row.identifier(), WaitingTask.builder(row.taskId(), row.identifier())
+                    .payload(row.payload(), row.payloadType())
+                    .reference(row.reference())
+                    .priority(row.priority())
+                    .headers(row.headers())
+                    .build());
             }
         }
-        return Optional.empty();
+        return found;
     }
 
     @Override
-    public boolean updateWaiting(StoreTransaction transaction, int topicId, long taskId, NewTask replacement, WakeUp wakeUp) {
+    public Set<Long> updateWaiting(StoreTransaction transaction, int topicId, List<WaitingUpdate> updates, WakeUp wakeUp) {
         MemoryTransaction memory = memory(transaction);
-        Rows.Queued row = queue.get(taskId);
-        if (row == null || row.topicId() != topicId || !row.identifier().equals(replacement.identifier())
-            || (row.state() != State.READY && row.state() != State.SCHEDULED && row.state() != State.RETRYING)) {
-            return false;
+        if (updates.isEmpty()) {
+            return Set.of();
         }
         Instant now = now();
-        Instant runAt = replacement.runAt() != null ? replacement.runAt()
-            : replacement.delay() != null && !replacement.delay().isZero() ? now.plus(replacement.delay()) : null;
-        State state = replacement.suspended() ? State.SUSPENDED
-            : runAt != null && runAt.isAfter(now) ? State.SCHEDULED : State.READY;
-        putQueued(memory, new Rows.Queued(row.taskId(), row.topicId(), row.identifier(), state, replacement.priority(),
-            state == State.SCHEDULED ? runAt : null, row.attempt(), null, null, row.dedupKey(), 0, null, row.expiries()));
-        Rows.Task current = task(taskId);
-        memory.put(tasks, taskId, current.coalesced(replacement.payload(), replacement.payloadType(), replacement.reference(), replacement.headers()));
-        return true;
+        Set<Long> updated = new LinkedHashSet<>();
+        for (WaitingUpdate update : updates) {
+            long taskId = update.taskId();
+            NewTask replacement = update.replacement();
+            Rows.Queued row = queue.get(taskId);
+            if (row == null || row.topicId() != topicId || !row.identifier().equals(replacement.identifier())
+                || (row.state() != State.READY && row.state() != State.SCHEDULED && row.state() != State.RETRYING)) {
+                continue;
+            }
+            Instant runAt = replacement.runAt() != null ? replacement.runAt()
+                : replacement.delay() != null && !replacement.delay().isZero() ? now.plus(replacement.delay()) : null;
+            State state = replacement.suspended() ? State.SUSPENDED
+                : runAt != null && runAt.isAfter(now) ? State.SCHEDULED : State.READY;
+            putQueued(memory, row.coalesced(state, state == State.SCHEDULED ? runAt : null, replacement.priority(),
+                replacement.payload(), replacement.payloadType(), replacement.reference(), replacement.headers()));
+            updated.add(taskId);
+        }
+        return updated;
     }
 
     @Override
@@ -369,16 +374,15 @@ public final class InMemoryTaskStore implements TaskStore {
         for (Rows.Queued row : picked) {
             Rows.Queued active = row.with(State.ACTIVE, null, row.attempt() + 1, request.nodeId(), now);
             putQueued(memory, active);
-            Rows.Task task = task(row.taskId());
             String previousOutput = request.includePreviousOutput()
                 ? identifierState.get(new IdentifierKey(request.topicId(), row.identifier()))
                 : null;
-            claimed.add(ClaimedTask.builder(row.taskId(), row.identifier(), active.attempt(), task.createdAt(), now)
+            claimed.add(ClaimedTask.builder(row.taskId(), row.identifier(), active.attempt(), row.createdAt(), now)
                 .priority(row.priority())
-                .payload(task.payload(), task.payloadType())
-                .reference(task.reference())
-                .flow(task.parentId(), task.rootId())
-                .headers(task.headers())
+                .payload(row.payload(), row.payloadType())
+                .reference(row.reference())
+                .flow(row.parentId(), row.rootId())
+                .headers(row.headers())
                 .failures(row.failures(), row.firstFailedAt())
                 .previousOutput(previousOutput)
                 .build());
@@ -395,7 +399,6 @@ public final class InMemoryTaskStore implements TaskStore {
         };
     }
 
-    /** Only tasks in the same topic count; earlier ones in a blocking state, or an active one either way. */
     private boolean blocked(Rows.Queued candidate, Set<State> blocking) {
         return queue.values().stream().anyMatch(other -> other.topicId() == candidate.topicId()
             && other.identifier().equals(candidate.identifier())
@@ -404,13 +407,9 @@ public final class InMemoryTaskStore implements TaskStore {
     }
 
     @Override
-    public void complete(StoreTransaction transaction, int topicId, int nodeId, List<Completion> completions) throws SQLException {
-        complete(transaction, topicId, nodeId, completions, false);
-    }
-
-    @Override
-    public void complete(StoreTransaction transaction, int topicId, int nodeId, List<Completion> completions, boolean keepLastOutput) throws SQLException {
-        Set<Long> matched = apply(memory(transaction), topicId, nodeId, completions, keepLastOutput);
+    public void complete(StoreTransaction transaction, CompleteRequest request) throws SQLException {
+        Set<Long> matched = apply(memory(transaction), request);
+        List<Completion> completions = request.completions();
         if (matched.size() != completions.size()) {
             Set<Long> lost = new LinkedHashSet<>();
             completions.forEach(completion -> {
@@ -423,8 +422,8 @@ public final class InMemoryTaskStore implements TaskStore {
     }
 
     @Override
-    public int completeMatching(StoreTransaction transaction, int topicId, int nodeId, List<Completion> completions) {
-        return apply(memory(transaction), topicId, nodeId, completions, false).size();
+    public int completeMatching(StoreTransaction transaction, CompleteRequest request) {
+        return apply(memory(transaction), request).size();
     }
 
     @Override
@@ -437,14 +436,16 @@ public final class InMemoryTaskStore implements TaskStore {
                 || row.attempt() != claim.attempt() || !Objects.equals(row.nodeId(), nodeId)) {
                 continue;
             }
-            Rows.Task task = task(row.taskId());
-            memory.put(tasks, task.id(), task.failed(error, task.attempts()));
+            memory.put(queue, row.taskId(), row.withError(error));
             marked++;
         }
         return marked;
     }
 
-    private Set<Long> apply(MemoryTransaction memory, int topicId, int nodeId, List<Completion> completions, boolean keepLastOutput) {
+    private Set<Long> apply(MemoryTransaction memory, CompleteRequest request) {
+        int topicId = request.topicId();
+        int nodeId = request.nodeId();
+        List<Completion> completions = request.completions();
         Set<Long> unique = new HashSet<>();
         for (Completion completion : completions) {
             if (!unique.add(completion.taskId())) {
@@ -453,8 +454,7 @@ public final class InMemoryTaskStore implements TaskStore {
         }
         Instant now = now();
         Set<Long> matched = new LinkedHashSet<>();
-        Map<String, Long> latestTaskByIdentifier = keepLastOutput ? new HashMap<>() : null;
-        // Finished first, then waiting, like the two statements on Postgres.
+        Map<String, Long> latestTaskByIdentifier = request.keepLastOutput() ? new HashMap<>() : null;
         for (boolean finishing : List.of(true, false)) {
             for (Completion completion : completions) {
                 if ((completion.resolution() instanceof Resolution.Finished) != finishing) {
@@ -466,12 +466,12 @@ public final class InMemoryTaskStore implements TaskStore {
                     continue;
                 }
                 matched.add(row.taskId());
-                Rows.Task task = task(row.taskId());
                 switch (completion.resolution()) {
                     case Resolution.Finished finished -> {
                         memory.remove(queue, row.taskId());
-                        String outcome = finished.outcome().label();
-                        memory.put(tasks, task.id(), task.finish(outcome, finished.output(), row.attempt(), now));
+                        if (finished.keepHistory()) {
+                            memory.put(tasks, row.taskId(), Rows.Task.fromQueued(row, finished.outcome().label(), finished.output(), row.attempt(), now));
+                        }
                         if (latestTaskByIdentifier != null && finished.outcome() == Outcome.SUCCEEDED && finished.output() != null) {
                             Long previous = latestTaskByIdentifier.get(row.identifier());
                             if (previous == null || row.taskId() > previous) {
@@ -489,14 +489,9 @@ public final class InMemoryTaskStore implements TaskStore {
                         };
                         int attempt = row.attempt() - (waiting.counted() ? 0 : 1);
                         Rows.Queued waited = row.with(state, waiting.delay() == null ? null : now.plus(waiting.delay()), attempt, null, null);
-                        // A run that ends waiting by its own decision didn't fail: the failures in a row end
-                        // there. A release (no error, retrying) isn't the end of a run, and keeps them.
                         boolean decidedToWait = state == State.SCHEDULED || state == State.SUSPENDED;
-                        putQueued(memory, waiting.error() != null ? waited.failedAt(now) : decidedToWait ? waited.withoutFailureStreak() : waited);
-                        if (waiting.error() != null) {
-                            // The last error stays on the task from the first failure on, as on Postgres.
-                            memory.put(tasks, task.id(), task.failed(waiting.error(), attempt));
-                        }
+                        putQueued(memory, waiting.error() != null ? waited.failedAt(now, waiting.error())
+                            : decidedToWait ? waited.withoutFailureStreak() : waited);
                     }
                 }
             }
@@ -537,17 +532,16 @@ public final class InMemoryTaskStore implements TaskStore {
                 boolean dead = row.expiries() + 1 >= expiries.deadLetterAt();
                 boolean ready = !dead && expiries.backoff().isZero();
                 Instant runAt = dead || ready ? null : now.plus(expiries.backoff().multipliedBy(1L << Math.min(row.expiries(), 20)));
-                putQueued(memory, row.with(dead ? State.DEAD_LETTER : ready ? State.READY : State.RETRYING, runAt, row.attempt(), null, null).expiredAt(now));
-                Rows.Task task = task(row.taskId());
-                memory.put(tasks, task.id(), task.failed("{\"message\":\"" + (dead ? "Expired " + (row.expiries() + 1)
-                    + " times: the node running it stopped every time" : "Expired: the node running it stopped") + "\",\"type\":\"expired\"}", row.attempt()));
+                String error = "{\"message\":\"" + (dead ? "Expired " + (row.expiries() + 1)
+                    + " times: the node running it stopped every time" : "Expired: the node running it stopped") + "\",\"type\":\"expired\"}";
+                putQueued(memory, row.with(dead ? State.DEAD_LETTER : ready ? State.READY : State.RETRYING, runAt, row.attempt(), null, null)
+                    .expiredAt(now, error));
                 requeued.add(row.topicId());
             }
         }
         return List.copyOf(requeued);
     }
 
-    /** A lease: who holds it and until when, in store time. */
     private record Held(int nodeId, Instant until) {
     }
 
@@ -576,7 +570,6 @@ public final class InMemoryTaskStore implements TaskStore {
     @Override
     public List<ExtensionEntry> extensionEntries(StoreTransaction transaction, String extension, String prefix, @Nullable String after, int limit) {
         memory(transaction);
-        // The keys that start with the prefix are one run, beginning at the prefix itself.
         NavigableMap<DataKey, ExtensionEntry> from = after != null && byCodePoint(after, prefix) >= 0
             ? extensionData.tailMap(new DataKey(extension, after), false)
             : extensionData.tailMap(new DataKey(extension, prefix), true);
@@ -643,15 +636,61 @@ public final class InMemoryTaskStore implements TaskStore {
     }
 
     @Override
-    public int purge(StoreTransaction transaction, int topicId, io.github.khopland.pgtasks.Outcome outcome, Instant completedBefore, int limit) {
+    public MaintenanceReport maintainHistory(Instant now, Duration budget, BooleanSupplier stillLeading) throws SQLException {
+        long deadline = System.nanoTime() + budget.toNanos();
+        Map<Integer, Map<Outcome, Retention>> policies;
+        try (StoreTransaction tx = begin()) {
+            policies = new TreeMap<>(retention(tx));
+            tx.commit();
+        }
+        List<Integer> order = new ArrayList<>(policies.keySet());
+        Integer stoppedAt = purgeStoppedAt;
+        if (stoppedAt != null) {
+            int start = (int) order.stream().filter(id -> id <= stoppedAt).count();
+            Collections.rotate(order, -start);
+        }
+        purgeStoppedAt = null;
+        long totalDeleted = 0L;
+        for (int topicId : order) {
+            for (Map.Entry<Outcome, Retention> kept : Objects.requireNonNull(policies.get(topicId)).entrySet()) {
+                Retention policy = kept.getValue();
+                if (policy.isForever()) {
+                    continue;
+                }
+                Instant cutoff = now.minus(Objects.requireNonNull(policy.duration()));
+                int deleted;
+                do {
+                    try (StoreTransaction tx = begin()) {
+                        deleted = purge(tx, topicId, kept.getKey(), cutoff, PURGE_BATCH);
+                        tx.commit();
+                    }
+                    totalDeleted += deleted;
+                    if (System.nanoTime() > deadline) {
+                        purgeStoppedAt = topicId;
+                        return MaintenanceReport.builder()
+                            .deletedRows(totalDeleted)
+                            .completedWithinBudget(false)
+                            .build();
+                    }
+                } while (deleted == PURGE_BATCH && stillLeading.getAsBoolean());
+            }
+        }
+        return MaintenanceReport.builder()
+            .deletedRows(totalDeleted)
+            .completedWithinBudget(true)
+            .build();
+    }
+
+    @Override
+    public int purge(StoreTransaction transaction, int topicId, Outcome outcome, Instant completedBefore, int limit) {
         MemoryTransaction memory = memory(transaction);
         List<Rows.Task> purged = tasks.values().stream()
-            .filter(task -> task.topicId() == topicId && outcome.label().equals(task.outcome()) && !queue.containsKey(task.id())
-                && task.completedAt() != null && task.completedAt().isBefore(completedBefore))
+            .filter(task -> task.topicId() == topicId && outcome.label().equals(task.outcome())
+                && task.completedAt().isBefore(completedBefore))
             .sorted(Comparator.comparing(Rows.Task::completedAt))
             .limit(limit)
             .toList();
-        purged.forEach(task -> deleteTask(memory, task.id()));
+        purged.forEach(task -> memory.remove(tasks, task.id()));
         return purged.size();
     }
 
@@ -659,10 +698,10 @@ public final class InMemoryTaskStore implements TaskStore {
     public int purgeAll(StoreTransaction transaction, int topicId, int limit) {
         MemoryTransaction memory = memory(transaction);
         List<Rows.Task> purged = tasks.values().stream()
-            .filter(task -> task.topicId() == topicId && task.outcome() != null && !queue.containsKey(task.id()))
+            .filter(task -> task.topicId() == topicId)
             .limit(limit)
             .toList();
-        purged.forEach(task -> deleteTask(memory, task.id()));
+        purged.forEach(task -> memory.remove(tasks, task.id()));
         return purged.size();
     }
 
@@ -670,7 +709,9 @@ public final class InMemoryTaskStore implements TaskStore {
     public boolean deleteTopic(StoreTransaction transaction, int topicId) {
         MemoryTransaction memory = memory(transaction);
         Rows.Topic topic = topics.get(topicId);
-        if (topic == null || tasks.values().stream().anyMatch(task -> task.topicId() == topicId)) {
+        if (topic == null
+            || queue.values().stream().anyMatch(row -> row.topicId() == topicId)
+            || tasks.values().stream().anyMatch(task -> task.topicId() == topicId)) {
             return false;
         }
         for (IdentifierKey key : List.copyOf(identifierState.keySet())) {
@@ -685,7 +726,7 @@ public final class InMemoryTaskStore implements TaskStore {
     }
 
     @Override
-    public void setRetention(StoreTransaction transaction, int topicId, Map<io.github.khopland.pgtasks.Outcome, Period> retention) throws SQLException {
+    public void setRetention(StoreTransaction transaction, int topicId, Map<Outcome, Retention> retention) throws SQLException {
         MemoryTransaction memory = memory(transaction);
         Rows.Topic topic = topics.get(topicId);
         if (topic == null) {
@@ -695,12 +736,12 @@ public final class InMemoryTaskStore implements TaskStore {
     }
 
     @Override
-    public Map<Integer, Map<io.github.khopland.pgtasks.Outcome, Period>> retention(StoreTransaction transaction) {
+    public Map<Integer, Map<Outcome, Retention>> retention(StoreTransaction transaction) {
         memory(transaction);
-        Map<Integer, Map<io.github.khopland.pgtasks.Outcome, Period>> result = new LinkedHashMap<>();
+        Map<Integer, Map<Outcome, Retention>> result = new LinkedHashMap<>();
         topics.values().stream()
             .filter(topic -> topic.retention() != null && !topic.retention().isEmpty())
-            .forEach(topic -> result.put(topic.id(), topic.retention()));
+            .forEach(topic -> result.put(topic.id(), Objects.requireNonNull(topic.retention())));
         return result;
     }
 
@@ -720,10 +761,12 @@ public final class InMemoryTaskStore implements TaskStore {
     }
 
     @Override
-    public List<ActiveClaim> activeClaims(StoreTransaction transaction, int nodeId) {
+    public List<ActiveClaim> activeClaims(StoreTransaction transaction, int nodeId, Duration claimedFor) {
         memory(transaction);
+        Instant cutoff = claimedFor.isZero() ? null : now().minus(claimedFor);
         return queue.values().stream()
             .filter(row -> row.state() == State.ACTIVE && Objects.equals(row.nodeId(), nodeId))
+            .filter(row -> cutoff == null || !Objects.requireNonNull(row.claimedAt()).isAfter(cutoff))
             .map(row -> new ActiveClaim(row.topicId(), row.taskId(), row.attempt(), Objects.requireNonNull(row.claimedAt())))
             .toList();
     }
@@ -751,24 +794,14 @@ public final class InMemoryTaskStore implements TaskStore {
         return true;
     }
 
-    /** A task that must exist, such as the task of a queued row. */
-    private Rows.Task task(long id) {
-        return Objects.requireNonNull(tasks.get(id), () -> "No task " + id);
-    }
-
-    /** A topic that must exist, such as the topic of a stored row. */
     private Rows.Topic topic(int id) {
         return Objects.requireNonNull(topics.get(id), () -> "No topic " + id);
-    }
-
-    private void deleteTask(MemoryTransaction memory, long taskId) {
-        memory.remove(tasks, taskId);
     }
 
     @Override
     public List<TaskView> deadLetters(StoreTransaction transaction, int topicId, TaskQuery query, int limit) {
         return unfinished(topicId, query.inStates(QueueState.DEAD_LETTER), EnumSet.of(State.DEAD_LETTER), limit).stream()
-            .map(row -> find(transaction, row.taskId()).orElseThrow())
+            .map(this::queuedView)
             .toList();
     }
 
@@ -787,8 +820,7 @@ public final class InMemoryTaskStore implements TaskStore {
         Instant now = now();
         for (Rows.Queued row : discarded) {
             memory.remove(queue, row.taskId());
-            Rows.Task task = task(row.taskId());
-            memory.put(tasks, task.id(), task.finish("failed", task.output(), row.attempt(), now));
+            memory.put(tasks, row.taskId(), Rows.Task.fromQueued(row, "failed", null, row.attempt(), now));
         }
         if (!discarded.isEmpty()) {
             memory.ready(topicId);
@@ -799,7 +831,7 @@ public final class InMemoryTaskStore implements TaskStore {
     @Override
     public List<TaskView> tasks(StoreTransaction transaction, int topicId, TaskQuery query, int limit) {
         return unfinished(topicId, query, EnumSet.allOf(State.class), limit).stream()
-            .map(row -> find(transaction, row.taskId()).orElseThrow())
+            .map(this::queuedView)
             .toList();
     }
 
@@ -818,8 +850,7 @@ public final class InMemoryTaskStore implements TaskStore {
         Instant now = now();
         for (Rows.Queued row : cancelled) {
             memory.remove(queue, row.taskId());
-            Rows.Task task = task(row.taskId());
-            memory.put(tasks, task.id(), task.finish("cancelled", task.output(), row.attempt(), now));
+            memory.put(tasks, row.taskId(), Rows.Task.fromQueued(row, "cancelled", null, row.attempt(), now));
         }
         if (!cancelled.isEmpty()) {
             memory.ready(topicId);
@@ -835,15 +866,11 @@ public final class InMemoryTaskStore implements TaskStore {
         return due.stream().map(Rows.Queued::taskId).toList();
     }
 
-    /** The topic's unfinished tasks in these states that match, lowest id first. */
     private List<Rows.Queued> unfinished(int topicId, TaskQuery query, Set<State> states, int limit) {
         return queue.values().stream()
             .filter(row -> row.topicId() == topicId && states.contains(row.state()))
-            .filter(row -> {
-                Rows.Task task = task(row.taskId());
-                return query.matches(row.taskId(), row.identifier(), task.reference(), QueueState.valueOf(row.state().name()), task.headers(),
-                    task.createdAt(), errorKey(task.error()), row.firstFailedAt());
-            })
+            .filter(row -> query.matches(row.taskId(), row.identifier(), row.reference(), QueueState.valueOf(row.state().name()),
+                row.headers(), row.createdAt(), errorKey(row.error()), row.firstFailedAt()))
             .sorted(Comparator.comparingLong(Rows.Queued::taskId))
             .limit(limit)
             .toList();
@@ -852,18 +879,19 @@ public final class InMemoryTaskStore implements TaskStore {
     @Override
     public Optional<TaskView> find(StoreTransaction transaction, long taskId) {
         memory(transaction);
+        Rows.Queued row = queue.get(taskId);
+        if (row != null) {
+            return Optional.of(queuedView(row));
+        }
         Rows.Task task = tasks.get(taskId);
         if (task == null) {
             return Optional.empty();
         }
-        Rows.Queued row = queue.get(taskId);
         return Optional.of(TaskView.builder(topic(task.topicId()).name(), task.id(), task.identifier(),
-                row != null ? row.state().label() : Objects.requireNonNull(task.outcome()), task.createdAt())
-            .finished(row == null)
-            .attempt(row != null ? row.attempt() : task.attempts())
-            .runAt(row != null ? row.runAt() : null)
-            .priority(row != null ? row.priority() : 0)
-            .nodeId(row != null ? row.nodeId() : null)
+                task.outcome(), task.createdAt())
+            .finished(true)
+            .attempt(task.attempts())
+            .priority(0)
             .reference(task.reference())
             .parentId(task.parentId())
             .rootId(task.rootId())
@@ -873,10 +901,29 @@ public final class InMemoryTaskStore implements TaskStore {
             .error(task.error())
             .previousOutcome(task.previousOutcome())
             .completedAt(task.completedAt())
-            .failures(row != null ? row.failures() : 0)
-            .firstFailedAt(row != null ? row.firstFailedAt() : null)
+            .failures(0)
             .headers(task.headers())
             .build());
+    }
+
+    private TaskView queuedView(Rows.Queued row) {
+        return TaskView.builder(topic(row.topicId()).name(), row.taskId(), row.identifier(),
+                row.state().label(), row.createdAt())
+            .finished(false)
+            .attempt(row.attempt())
+            .runAt(row.runAt())
+            .priority(row.priority())
+            .nodeId(row.nodeId())
+            .reference(row.reference())
+            .parentId(row.parentId())
+            .rootId(row.rootId())
+            .payload(row.payload())
+            .payloadType(row.payloadType())
+            .error(row.error())
+            .failures(row.failures())
+            .firstFailedAt(row.firstFailedAt())
+            .headers(row.headers())
+            .build();
     }
 
     @Override
@@ -886,7 +933,7 @@ public final class InMemoryTaskStore implements TaskStore {
         Map<State, Long> counts = new EnumMap<>(State.class);
         long due = 0;
         Instant next = null;
-        Long oldestReady = null;
+        Instant oldestReady = null;
         long failing = 0;
         Instant oldestFailing = null;
         for (Rows.Queued row : queue.values()) {
@@ -899,17 +946,27 @@ public final class InMemoryTaskStore implements TaskStore {
                 Instant failedAt = Objects.requireNonNull(row.firstFailedAt());
                 oldestFailing = oldestFailing == null || failedAt.isBefore(oldestFailing) ? failedAt : oldestFailing;
             }
-            if (row.state() == State.READY && (oldestReady == null || row.taskId() < oldestReady)) {
-                oldestReady = row.taskId();
+            if (row.state() == State.READY && (oldestReady == null || row.createdAt().isBefore(oldestReady))) {
+                oldestReady = row.createdAt();
             }
             if (row.runAt() != null) {
                 due += row.runAt().isAfter(now) ? 0 : 1;
                 next = next == null || row.runAt().isBefore(next) ? row.runAt() : next;
             }
         }
-        return new QueueCounts(counts.getOrDefault(State.SCHEDULED, 0L), counts.getOrDefault(State.RETRYING, 0L),
-            counts.getOrDefault(State.READY, 0L), counts.getOrDefault(State.ACTIVE, 0L), counts.getOrDefault(State.SUSPENDED, 0L),
-            counts.getOrDefault(State.DEAD_LETTER, 0L), due, next, oldestReady == null ? null : task(oldestReady).createdAt(), failing, oldestFailing);
+        return QueueCounts.builder()
+            .scheduled(counts.getOrDefault(State.SCHEDULED, 0L))
+            .retrying(counts.getOrDefault(State.RETRYING, 0L))
+            .ready(counts.getOrDefault(State.READY, 0L))
+            .active(counts.getOrDefault(State.ACTIVE, 0L))
+            .suspended(counts.getOrDefault(State.SUSPENDED, 0L))
+            .deadLetters(counts.getOrDefault(State.DEAD_LETTER, 0L))
+            .due(due)
+            .nextRunAt(next)
+            .oldestReadyAt(oldestReady)
+            .failing(failing)
+            .oldestFailingAt(oldestFailing)
+            .build();
     }
 
     @Override
@@ -940,7 +997,6 @@ public final class InMemoryTaskStore implements TaskStore {
         return true;
     }
 
-    /** The error's type, or its message if it has none, as Postgres groups them. */
     private static String errorKey(@Nullable String error) {
         String type = jsonField(error, "type");
         if (type != null) {
@@ -950,13 +1006,15 @@ public final class InMemoryTaskStore implements TaskStore {
         return message != null ? message : "unknown";
     }
 
-    /** A string field of the flat JSON the engine writes; enough for grouping, not a JSON parser. */
     private static @Nullable String jsonField(@Nullable String json, String name) {
         if (json == null) {
             return null;
         }
-        Matcher matcher = Pattern.compile("\"" + name + "\":\"((?:[^\"\\\\]|\\\\.)*)\"").matcher(json);
-        return matcher.find() ? matcher.group(1).replace("\\\"", "\"").replace("\\n", "\n").replace("\\\\", "\\") : null;
+        Matcher matcher = Pattern.compile("\"" + name + "\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"").matcher(json);
+        if (!matcher.find()) {
+            return null;
+        }
+        return matcher.group(1).replace("\\\"", "\"").replace("\\\\", "\\");
     }
 
     @Override
@@ -968,8 +1026,10 @@ public final class InMemoryTaskStore implements TaskStore {
             .map(node -> NodeView.of(node.id(), node.name(), node.startedAt(), node.heartbeatAt())
                 .withVersion(node.version())
                 .withLeases(leases.entrySet().stream()
-                    .filter(lease -> lease.getValue().nodeId() == node.id() && !lease.getValue().until().isBefore(now))
-                    .map(Map.Entry::getKey).sorted().toList()))
+                    .filter(entry -> entry.getValue().nodeId() == node.id() && !entry.getValue().until().isBefore(now))
+                    .map(Map.Entry::getKey)
+                    .sorted()
+                    .toList()))
             .toList();
     }
 

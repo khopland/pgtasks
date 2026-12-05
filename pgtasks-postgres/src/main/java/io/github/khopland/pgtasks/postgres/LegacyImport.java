@@ -73,22 +73,16 @@ public final class LegacyImport {
     private static final String COPY_UNFINISHED = """
         WITH legacy AS MATERIALIZED (
             SELECT nextval('pgtasks.task_id_seq') AS id, l.*
-            FROM (SELECT sequence, identifier, state::integer AS state, created, completed, input, output, reference, scheduled
+            FROM (SELECT sequence, identifier, state::integer AS state, created, completed, input, reference, scheduled
                   FROM %1$s
                   WHERE topic = :legacy AND state::integer <= 4
                   ORDER BY sequence) l
         ),
-        stored AS (
-            INSERT INTO pgtasks.task (id, topic_id, identifier, reference, payload, created_at, outcome, completed_at, output, attempts, error)
-            SELECT id, :topic::integer, identifier, reference, input, %2$s,
-                   NULL::pgtasks.task_outcome,
-                   NULL::timestamptz,
-                   output, 0,
-                   CASE WHEN state = 3 THEN jsonb_build_object('message', 'Failed in Task 1.x, before the import', 'type', 'task1.failed') END
-            FROM legacy
-        ),
         queued AS (
-            INSERT INTO pgtasks.queue (task_id, topic_id, identifier, state, run_at, failures, first_failed_at)
+            INSERT INTO pgtasks.queue (
+                task_id, topic_id, identifier, state, run_at, failures, first_failed_at,
+                reference, payload, error, created_at
+            )
             SELECT id, :topic::integer, identifier,
                    (CASE WHEN state = 3 THEN 'dead_letter'
                          WHEN state = 4 THEN 'suspended'
@@ -96,7 +90,10 @@ public final class LegacyImport {
                          ELSE 'ready' END)::pgtasks.queue_state,
                    CASE WHEN state <= 2 AND %4$s > now() THEN %4$s END,
                    CASE WHEN state = 3 THEN 1 ELSE 0 END,
-                   CASE WHEN state = 3 THEN coalesce(%3$s, %2$s) END
+                   CASE WHEN state = 3 THEN coalesce(%3$s, %2$s) END,
+                   reference, input,
+                   CASE WHEN state = 3 THEN jsonb_build_object('message', 'Failed in Task 1.x, before the import', 'type', 'task1.failed') END,
+                   %2$s
             FROM legacy
         )
         SELECT count(*) FROM legacy
@@ -115,7 +112,7 @@ public final class LegacyImport {
         stored AS (
             INSERT INTO pgtasks.task (id, topic_id, identifier, reference, payload, created_at, outcome, completed_at, output, attempts, error)
             SELECT id, :topic::integer, identifier, reference, input, %2$s,
-                   CASE state WHEN 5 THEN 'filtered' WHEN 6 THEN 'succeeded' WHEN 7 THEN 'recreated' WHEN 8 THEN 'redundant' END::pgtasks.task_outcome,
+                   CASE state WHEN 5 THEN 'filtered' WHEN 6 THEN 'succeeded' WHEN 7 THEN 'redundant' WHEN 8 THEN 'redundant' END::pgtasks.task_outcome,
                    coalesce(%3$s, %2$s),
                    output, 0,
                    NULL::jsonb
@@ -536,8 +533,10 @@ public final class LegacyImport {
     }
 
     private static boolean hasTasks(Connection connection, String schema, int topicId) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement("SELECT EXISTS (SELECT 1 FROM " + schema + ".task WHERE topic_id = ?)")) {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT EXISTS (SELECT 1 FROM " + schema + ".queue WHERE topic_id = ?) OR EXISTS (SELECT 1 FROM " + schema + ".task WHERE topic_id = ?)")) {
             statement.setInt(1, topicId);
+            statement.setInt(2, topicId);
             try (ResultSet result = statement.executeQuery()) {
                 result.next();
                 return result.getBoolean(1);
@@ -547,8 +546,10 @@ public final class LegacyImport {
 
     private static boolean hasTasksByName(Connection connection, String schema, String topicName) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
-                "SELECT EXISTS (SELECT 1 FROM " + schema + ".task t JOIN " + schema + ".topic tp ON tp.id = t.topic_id WHERE tp.name = ?)")) {
+                "SELECT EXISTS (SELECT 1 FROM " + schema + ".queue q JOIN " + schema + ".topic tp ON tp.id = q.topic_id WHERE tp.name = ?) "
+                    + "OR EXISTS (SELECT 1 FROM " + schema + ".task t JOIN " + schema + ".topic tp ON tp.id = t.topic_id WHERE tp.name = ?)")) {
             statement.setString(1, topicName);
+            statement.setString(2, topicName);
             try (ResultSet result = statement.executeQuery()) {
                 result.next();
                 return result.getBoolean(1);

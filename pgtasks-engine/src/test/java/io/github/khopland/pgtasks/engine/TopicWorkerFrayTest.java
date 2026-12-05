@@ -55,11 +55,11 @@ class TopicWorkerFrayTest {
         throws Exception {
         TaskStore store = failFirstClaim ? failingFirstClaim(new InMemoryTaskStore()) : new InMemoryTaskStore();
         int topicId = EngineCore.transact(store, transaction -> store.createTopic(transaction, TOPIC.name()));
-        int nodeId = EngineCore.transact(store, transaction -> store.registerNode(transaction, "fray", null));
+        int nodeId = EngineCore.transact(store, transaction -> store.registerNode(transaction, "fray", null, null));
         EngineCore.transact(store, transaction -> {
             for (int task = 0; task < tasks; task++) {
-                store.push(transaction, topicId, Insertion.APPEND,
-                    List.of(TaskStore.NewTask.of("task-" + task, "payload", null)));
+                store.push(transaction, TaskStore.PushRequest.of(topicId, Insertion.APPEND,
+                    List.of(TaskStore.NewTask.of("task-" + task, "payload", null))));
             }
             return null;
         });

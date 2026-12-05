@@ -64,12 +64,12 @@ public abstract class PushTck extends StoreTck {
     void a_savepoint_undoes_a_push_and_keeps_the_rest() throws SQLException {
         StoreFixture fixture = setUp();
         List<Long> kept = fixture.inTransaction(transaction -> {
-            long before = StoreFixture.id(fixture.store().push(transaction, topic, Insertion.APPEND, List.of(task("before"))).getFirst());
+            long before = StoreFixture.id(fixture.store().push(transaction, TaskStore.PushRequest.of(topic, Insertion.APPEND, List.of(task("before")))).getFirst());
             StoreTransaction.Savepoint undone = transaction.savepoint();
-            fixture.store().push(transaction, topic, Insertion.APPEND, List.of(task("undone")));
+            fixture.store().push(transaction, TaskStore.PushRequest.of(topic, Insertion.APPEND, List.of(task("undone"))));
             undone.rollback();
             StoreTransaction.Savepoint released = transaction.savepoint();
-            long after = StoreFixture.id(fixture.store().push(transaction, topic, Insertion.APPEND, List.of(task("after"))).getFirst());
+            long after = StoreFixture.id(fixture.store().push(transaction, TaskStore.PushRequest.of(topic, Insertion.APPEND, List.of(task("after")))).getFirst());
             released.release();
             return List.of(before, after);
         });
@@ -142,7 +142,10 @@ public abstract class PushTck extends StoreTck {
         assertThat(fixture.view(StoreFixture.id(pushed.getFirst())).orElseThrow().runAt())
             .isBetween(before.plus(Duration.ofMinutes(4)), before.plus(Duration.ofMinutes(6)));
         QueueCounts counts = fixture.counts(topic);
-        assertThat(counts).isEqualTo(new QueueCounts(1, 0, 1, 0, 1, 0, 0, counts.nextRunAt(), counts.oldestReadyAt(), 0, null));
+        assertThat(counts).isEqualTo(QueueCounts.builder()
+            .scheduled(1).ready(1).suspended(1)
+            .nextRunAt(counts.nextRunAt()).oldestReadyAt(counts.oldestReadyAt())
+            .build());
         assertThat(counts.nextRunAt()).isEqualTo(fixture.view(StoreFixture.id(pushed.getFirst())).orElseThrow().runAt());
         assertThat(counts.oldestReadyAt()).isEqualTo(fixture.view(StoreFixture.id(pushed.get(2))).orElseThrow().createdAt());
     }
@@ -228,18 +231,32 @@ public abstract class PushTck extends StoreTck {
      * Order per identifier is task-id order, and ids are drawn before commit. The push that drew
      * the later id must still find the earlier task when the earlier push commits last.
      */
+    @Test
+    void supersede_without_redundant_history_leaves_no_history_rows() throws SQLException {
+        StoreFixture fixture = setUp();
+        long old = fixture.push(topic, "a");
+
+        List<Pushed> pushed = fixture.inTransaction(tx -> fixture.store().push(tx,
+            TaskStore.PushRequest.of(topic, Insertion.SUPERSEDE, List.of(task("a"), task("a"))).withKeepRedundantHistory(false)));
+
+        assertThat(pushed).extracting(Pushed::status).containsExactly(Pushed.Status.REDUNDANT, Pushed.Status.QUEUED);
+        assertThat(pushed.getFirst().id()).isNull();
+        assertThat(fixture.view(old)).isEmpty();
+        assertThat(fixture.state(StoreFixture.id(pushed.get(1)))).isEqualTo("ready");
+    }
+
     @ParameterizedTest
-    @EnumSource(value = Insertion.class, names = "APPEND", mode = EnumSource.Mode.EXCLUDE)
+    @EnumSource(value = Insertion.class, names = {"APPEND", "COALESCE"}, mode = EnumSource.Mode.EXCLUDE)
     void a_later_push_waits_for_an_earlier_push_of_the_identifier(Insertion insertion) throws Exception {
         StoreFixture fixture = setUp();
         long earlier;
         CompletableFuture<Long> later;
         try (StoreTransaction first = fixture.store().begin()) {
-            earlier = StoreFixture.id(fixture.store().push(first, topic, insertion, List.of(task("x"))).getFirst());
+            earlier = StoreFixture.id(fixture.store().push(first, TaskStore.PushRequest.of(topic, insertion, List.of(task("x")))).getFirst());
 
             later = CompletableFuture.supplyAsync(() -> {
                 try (StoreTransaction second = fixture.store().begin()) {
-                    long id = StoreFixture.id(fixture.store().push(second, topic, insertion, List.of(task("x"))).getFirst());
+                    long id = StoreFixture.id(fixture.store().push(second, TaskStore.PushRequest.of(topic, insertion, List.of(task("x")))).getFirst());
                     second.commit();
                     return id;
                 } catch (SQLException e) {
@@ -262,11 +279,12 @@ public abstract class PushTck extends StoreTck {
     void a_dedup_key_holds_against_a_concurrent_producer() throws Exception {
         StoreFixture fixture = setUp();
         try (StoreTransaction first = fixture.store().begin()) {
-            assertThat(fixture.store().push(first, topic, Insertion.APPEND, List.of(deduplicated("a", "key")))).extracting(Pushed::status).containsExactly(Pushed.Status.QUEUED);
+            assertThat(fixture.store().push(first, TaskStore.PushRequest.of(topic, Insertion.APPEND, List.of(deduplicated("a", "key")))))
+                .extracting(Pushed::status).containsExactly(Pushed.Status.QUEUED);
 
             CompletableFuture<List<Pushed>> concurrent = CompletableFuture.supplyAsync(() -> {
                 try (StoreTransaction second = fixture.store().begin()) {
-                    List<Pushed> result = fixture.store().push(second, topic, Insertion.APPEND, List.of(deduplicated("a", "key")));
+                    List<Pushed> result = fixture.store().push(second, TaskStore.PushRequest.of(topic, Insertion.APPEND, List.of(deduplicated("a", "key"))));
                     second.commit();
                     return result;
                 } catch (SQLException e) {
@@ -287,7 +305,7 @@ public abstract class PushTck extends StoreTck {
         StoreFixture fixture = setUp();
         long id;
         try (StoreTransaction transaction = fixture.store().begin()) {
-            id = StoreFixture.id(fixture.store().push(transaction, topic, Insertion.APPEND, List.of(task("a"))).getFirst());
+            id = StoreFixture.id(fixture.store().push(transaction, TaskStore.PushRequest.of(topic, Insertion.APPEND, List.of(task("a")))).getFirst());
             transaction.rollback();
         }
         assertThat(fixture.state(id)).isNull();

@@ -2,7 +2,6 @@ package io.github.khopland.pgtasks.test.tck;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.time.Period;
 import java.util.List;
 import java.util.Map;
 
@@ -10,8 +9,10 @@ import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.Ordering;
 import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.Pushed;
+import io.github.khopland.pgtasks.Retention;
 import io.github.khopland.pgtasks.admin.NodeView;
 import io.github.khopland.pgtasks.admin.TopicSnapshot;
+import io.github.khopland.pgtasks.spi.TaskStore;
 
 import org.junit.jupiter.api.Test;
 
@@ -126,20 +127,23 @@ public abstract class HousekeepingTck extends StoreTck {
         int first = fixture.topic("first"), second = fixture.topic("second");
         fixture.topic("unset");
         int empty = fixture.topic("empty");
-        Map<Outcome, Period> kept = Map.of(Outcome.SUCCEEDED, Period.ofDays(30), Outcome.FILTERED, Period.ofWeeks(1));
+        Map<Outcome, Retention> kept = Map.of(
+            Outcome.SUCCEEDED, Retention.ofDays(30),
+            Outcome.FILTERED, Retention.of(Duration.ofHours(6)),
+            Outcome.REDUNDANT, Retention.none());
         fixture.inTransaction(transaction -> {
             fixture.store().setRetention(transaction, first, kept);
-            fixture.store().setRetention(transaction, second, Map.of(Outcome.SUCCEEDED, Period.ofYears(1)));
-            fixture.store().setRetention(transaction, second, Map.of(Outcome.FAILED, Period.ofMonths(18)));
+            fixture.store().setRetention(transaction, second, Map.of(Outcome.SUCCEEDED, Retention.ofDays(365)));
+            fixture.store().setRetention(transaction, second, Map.of(Outcome.FAILED, Retention.ofDays(540), Outcome.SUCCEEDED, Retention.forever()));
             fixture.store().setRetention(transaction, empty, Map.of());
             return null;
         });
 
-        Map<Integer, Map<Outcome, Period>> retention = fixture.inTransaction(transaction -> fixture.store().retention(transaction));
+        Map<Integer, Map<Outcome, Retention>> retention = fixture.inTransaction(transaction -> fixture.store().retention(transaction));
 
-        assertThat(retention).as("topics without retention keep everything and aren't listed").containsOnlyKeys(first, second);
+        assertThat(retention).as("topics without finite/zero retention aren't listed").containsOnlyKeys(first, second);
         assertThat(retention.get(first)).isEqualTo(kept);
-        assertThat(retention.get(second)).isEqualTo(Map.of(Outcome.FAILED, Period.ofMonths(18)));
+        assertThat(retention.get(second)).isEqualTo(Map.of(Outcome.FAILED, Retention.ofDays(540)));
     }
 
     @Test
@@ -147,11 +151,34 @@ public abstract class HousekeepingTck extends StoreTck {
         StoreFixture fixture = fixture();
         int topic = fixture.topic("topic");
         try (var transaction = fixture.store().begin()) {
-            fixture.store().setRetention(transaction, topic, Map.of(Outcome.SUCCEEDED, Period.ofDays(1)));
+            fixture.store().setRetention(transaction, topic, Map.of(Outcome.SUCCEEDED, Retention.ofDays(1)));
             transaction.rollback();
         }
-        Map<Integer, Map<Outcome, Period>> retention = fixture.inTransaction(transaction -> fixture.store().retention(transaction));
+        Map<Integer, Map<Outcome, Retention>> retention = fixture.inTransaction(transaction -> fixture.store().retention(transaction));
         assertThat(retention).isEmpty();
+    }
+
+    @Test
+    void maintain_history_applies_finite_retention_including_sub_day_durations() throws Exception {
+        StoreFixture fixture = fixture();
+        int topic = fixture.topic("topic");
+        int node = fixture.node("node-a");
+        fixture.inTransaction(transaction -> {
+            fixture.store().setRetention(transaction, topic, Map.of(
+                Outcome.SUCCEEDED, Retention.of(Duration.ofHours(2)),
+                Outcome.FAILED, Retention.forever()));
+            return null;
+        });
+        long expired = fixture.push(topic, "old");
+        fixture.complete(topic, node, fixture.claim(topic, node).getFirst(), StoreFixture.succeeded());
+        fixture.advance(Duration.ofHours(3));
+        long fresh = fixture.push(topic, "fresh");
+        fixture.complete(topic, node, fixture.claim(topic, node).getFirst(), StoreFixture.succeeded());
+
+        TaskStore.MaintenanceReport report = fixture.store().maintainHistory(fixture.store().clock().instant(), Duration.ofSeconds(10), () -> true);
+        assertThat(report.completedWithinBudget()).isTrue();
+        assertThat(fixture.view(expired)).isEmpty();
+        assertThat(fixture.view(fresh)).isPresent();
     }
 
     @Test

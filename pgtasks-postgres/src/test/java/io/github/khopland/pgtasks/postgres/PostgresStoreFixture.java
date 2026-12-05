@@ -91,9 +91,13 @@ class PostgresStoreFixture extends StoreFixture {
     }
 
     PostgresStoreFixture(PostgresDatabase database, DataSource dataSource, String schema) {
+        this(database, dataSource, schema, PostgresHistory.unpartitioned());
+    }
+
+    PostgresStoreFixture(PostgresDatabase database, DataSource dataSource, String schema, PostgresHistory history) {
         this.database = database;
         this.schema = schema;
-        this.store = new PostgresTaskStore(dataSource, SchemaMode.MIGRATE, schema);
+        this.store = new PostgresTaskStore(dataSource, SchemaMode.MIGRATE, schema, history);
     }
 
     @Override
@@ -112,5 +116,13 @@ class PostgresStoreFixture extends StoreFixture {
         execute("UPDATE pgtasks.queue SET run_at = run_at - " + interval + " WHERE run_at IS NOT NULL");
         execute("UPDATE pgtasks.node SET heartbeat_at = heartbeat_at - " + interval);
         execute("UPDATE pgtasks.lease SET acquired_at = acquired_at - " + interval + ", expires_at = expires_at - " + interval);
+        if (store.history().isPartitioned()) {
+            try (var connection = database.connect()) {
+                PartitionedHistoryManager.ensurePartitions(connection, schema, store.history(), store.clock().instant().minus(duration));
+            } catch (SQLException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+        execute("UPDATE pgtasks.task SET completed_at = completed_at - " + interval + " WHERE completed_at < now() + interval '50 years'");
     }
 }

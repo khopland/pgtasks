@@ -1,10 +1,10 @@
 package io.github.khopland.pgtasks.engine;
 
+import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.sql.SQLException;
 import java.time.Duration;
-import java.time.Period;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.IntStream;
@@ -14,6 +14,7 @@ import io.github.khopland.pgtasks.Creation;
 import io.github.khopland.pgtasks.Decision;
 import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.Outcome;
+import io.github.khopland.pgtasks.Retention;
 import io.github.khopland.pgtasks.TopicRef;
 import io.github.khopland.pgtasks.admin.TopicSnapshot;
 import io.github.khopland.pgtasks.spi.StoreTransaction;
@@ -116,7 +117,7 @@ class HousekeepingTest {
     @Test
     void a_retention_run_out_of_time_leaves_the_next_run_to_start_with_the_following_topic() throws Exception {
         TopicRef<String> second = TopicRef.of("second", String.class);
-        TopicSettings kept = TopicSettings.defaults().withRetention(Map.of(Outcome.SUCCEEDED, Period.ofDays(1)));
+        TopicSettings kept = TopicSettings.defaults().withRetention(Map.of(Outcome.SUCCEEDED, Retention.ofDays(1)));
         TaskEngine engine = engines.create("node-a", List.of(topic().getFirst().with(kept),
             Topic.of(second, batch -> batch.decide(task -> Decision.success())).with(kept)), settings -> settings);
         engine.purgeBudget = Duration.ZERO; // every run stops after its first batch
@@ -145,6 +146,9 @@ class HousekeepingTest {
             broken = engines.store.findTopic(transaction, TOPIC.name()).orElseThrow();
         }
         TaskStore failing = (TaskStore) Proxy.newProxyInstance(TaskStore.class.getClassLoader(), new Class<?>[] {TaskStore.class}, (proxy, method, args) -> {
+            if (method.getName().equals("maintainHistory")) {
+                return InvocationHandler.invokeDefault(proxy, method, args);
+            }
             if (method.getName().equals("purge") && args.length == 5 && args[1].equals(broken)) {
                 throw new SQLException("retention is broken for this topic", "XX000");
             }
@@ -154,7 +158,7 @@ class HousekeepingTest {
                 throw e.getCause();
             }
         });
-        TopicSettings kept = TopicSettings.defaults().withRetention(Map.of(Outcome.SUCCEEDED, Period.ofDays(1)));
+        TopicSettings kept = TopicSettings.defaults().withRetention(Map.of(Outcome.SUCCEEDED, Retention.ofDays(1)));
         TaskEngine engine = engines.add(new TaskEngine(failing, MemoryEngines.settings("node-a").withNotifier(engines.store.notifier()),
             List.of(topic().getFirst().with(kept), Topic.of(second, batch -> batch.decide(task -> Decision.success())).with(kept))));
         engine.start();
@@ -173,7 +177,7 @@ class HousekeepingTest {
     void retention_deletes_finished_tasks_per_outcome_counted_from_completion() throws Exception {
         TaskEngine engine = engines.start("node-a", List.of(topic().getFirst().with(TopicSettings.defaults()
             .withRetry(Retry.none())
-            .withRetention(Map.of(Outcome.SUCCEEDED, Period.ofDays(30), Outcome.FILTERED, Period.ofDays(7))))));
+            .withRetention(Map.of(Outcome.SUCCEEDED, Retention.ofDays(30), Outcome.FILTERED, Retention.ofDays(7))))));
         TaskTester tester = engines.tester();
         long succeeded = engine.tasks().independently().push(TOPIC, "a", "ok").id();
         long filtered = engine.tasks().independently().push(TOPIC, "b", "filter").id();
@@ -196,7 +200,7 @@ class HousekeepingTest {
         TaskEngine leader = engines.start("node-a", topic());
         EngineFixture.await("A to lead", Duration.ofSeconds(5), leader::leadsHousekeeping);
         TaskEngine runner = engines.start("node-b", List.of(Topic.of(other, batch -> batch.decide(task -> Decision.success()))
-            .with(TopicSettings.defaults().withRetention(Map.of(Outcome.SUCCEEDED, Period.ofDays(7))))));
+            .with(TopicSettings.defaults().withRetention(Map.of(Outcome.SUCCEEDED, Retention.ofDays(7))))));
         TaskTester tester = engines.tester();
         long id = runner.tasks().independently().push(other, "a", "ok").id();
         tester.awaitIdle();
@@ -211,7 +215,7 @@ class HousekeepingTest {
     @Test
     void retention_counts_from_completion_not_from_creation() throws Exception {
         TaskEngine engine = engines.start("node-a", List.of(topic().getFirst().with(TopicSettings.defaults()
-            .withRetention(Map.of(Outcome.SUCCEEDED, Period.ofDays(30))))));
+            .withRetention(Map.of(Outcome.SUCCEEDED, Retention.ofDays(30))))));
         TaskTester tester = engines.tester();
         long id = engine.tasks().independently().push(TOPIC, Insertion.APPEND,
             List.of(Creation.of("a", "ok").withDelay(Duration.ofDays(20)))).getFirst().id();
