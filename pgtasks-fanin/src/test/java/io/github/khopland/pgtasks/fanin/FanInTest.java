@@ -228,4 +228,47 @@ class FanInTest {
             assertThat(fanIn.barriers()).isEmpty();
         }
     }
+
+    @EveryStore
+    void header_based_rule_needs_no_identifier_prefix_and_preserves_workflow_flow_lineage(TaskStore store) {
+        TopicRef<String> START = TopicRef.of("start-workflow", String.class);
+        List<String> merged = new CopyOnWriteArrayList<>();
+        FanIn fanIn = FanIn.builder()
+            .join("header-join", PARTS, MERGE, key -> "summary:" + key)
+            .build();
+        try (TaskEngine engine = TaskEngine.builder()
+            .store(store)
+            .extension(fanIn)
+            .configure("wf", tasks -> tasks
+                .topic(START, batch -> batch.decide(task -> {
+                    // Notice arbitrary child identifiers with no barrier key prefix at all!
+                    List<Creation<String>> children = FanIn.batch("wf-42", List.of("alpha", "beta", "gamma"),
+                        (item, i) -> Creation.of("arbitrary-" + item, item));
+                    children.forEach(c -> task.push(PARTS, Insertion.APPEND, c));
+                    return Decision.success();
+                }))
+                .eachTask(PARTS, task -> { }, topic -> topic.batchSize(1).concurrency(3))
+                .eachTask(MERGE, task -> merged.add(task.identifier() + "=" + task.payload())))
+            .build()
+            .start()) {
+
+            TaskTester tester = TaskTester.of(engine);
+            long rootId = engine.tasks().independently().push(START, "workflow-root", "go").id();
+            tester.awaitIdle();
+
+            assertThat(merged).containsExactly("wf-42=summary:wf-42");
+            assertThat(fanIn.barriers()).isEmpty();
+
+            // admin().flow(rootId) spans the root task, all 3 children, AND the fan-in join task!
+            var flow = engine.admin().flow(rootId, 100);
+            assertThat(flow).hasSize(5);
+            assertThat(flow).extracting(v -> v.topic() + ":" + v.identifier())
+                .containsExactlyInAnyOrder(
+                    "start-workflow:workflow-root",
+                    "parts:arbitrary-alpha",
+                    "parts:arbitrary-beta",
+                    "parts:arbitrary-gamma",
+                    "merge:wf-42");
+        }
+    }
 }

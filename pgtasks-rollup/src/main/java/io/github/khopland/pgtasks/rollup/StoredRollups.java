@@ -229,12 +229,13 @@ final class StoredRollups {
 
     static String encode(Counts counts) {
         return counts.succeeded() + "," + counts.filtered() + "," + counts.deadLetters() + ","
-            + counts.failedAttempts() + "," + counts.delayed() + "," + counts.suspended();
+            + counts.failedAttempts() + "," + counts.delayed() + "," + counts.suspended() + ","
+            + counts.discarded() + "," + counts.cancelled();
     }
 
     static Counts decode(String key, String value) {
         String[] parts = value.split(",", -1);
-        if (parts.length != 6) {
+        if (parts.length != 6 && parts.length != 8) {
             throw new IllegalStateException("Rollup entry " + key + " is stored as something else: " + value);
         }
         try {
@@ -244,7 +245,9 @@ final class StoredRollups {
                 Long.parseLong(parts[2]),
                 Long.parseLong(parts[3]),
                 Long.parseLong(parts[4]),
-                Long.parseLong(parts[5]));
+                Long.parseLong(parts[5]),
+                parts.length == 8 ? Long.parseLong(parts[6]) : 0L,
+                parts.length == 8 ? Long.parseLong(parts[7]) : 0L);
         } catch (NumberFormatException e) {
             throw new IllegalStateException("Rollup entry " + key + " has non-numeric counts: " + value, e);
         }

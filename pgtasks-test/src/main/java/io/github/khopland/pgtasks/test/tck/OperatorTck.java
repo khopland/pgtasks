@@ -420,4 +420,33 @@ public abstract class OperatorTck extends StoreTck {
         List<TaskView> missing = fixture.inTransaction(tx -> fixture.store().flow(tx, 999_999L, 10));
         assertThat(missing).isEmpty();
     }
+
+    @Test
+    void discard_cancel_and_supersede_respect_topic_retention_none() throws SQLException {
+        StoreFixture fixture = setUp();
+        int ephemeral = fixture.topic("ephemeral-admin");
+        fixture.inTransaction(tx -> {
+            fixture.store().setRetention(tx, ephemeral, Map.of(
+                Outcome.FAILED, io.github.khopland.pgtasks.Retention.none(),
+                Outcome.CANCELLED, io.github.khopland.pgtasks.Retention.none(),
+                Outcome.REDUNDANT, io.github.khopland.pgtasks.Retention.none()));
+            return null;
+        });
+
+        long delayed = StoreFixture.id(fixture.push(ephemeral, Insertion.APPEND, delayed("sup", Duration.ofHours(1))).getFirst());
+        long superseding = StoreFixture.id(fixture.push(ephemeral, Insertion.SUPERSEDE, suspended("sup")).getFirst());
+        assertThat(fixture.view(delayed)).as("superseded row skipped history under Retention.none()").isEmpty();
+
+        List<TaskView> cancelled = fixture.inTransaction(tx ->
+            fixture.store().cancelTasks(tx, ephemeral, TaskQuery.ids(List.of(superseding)), 10));
+        assertThat(cancelled).extracting(TaskView::id).containsExactly(superseding);
+        assertThat(fixture.view(superseding)).as("cancelled row skipped history under Retention.none()").isEmpty();
+
+        long dead = fixture.push(ephemeral, "dead-1");
+        fixture.complete(ephemeral, node, byId(fixture.claim(ephemeral, node), dead), StoreFixture.deadLetter());
+        List<TaskView> discarded = fixture.inTransaction(tx ->
+            fixture.store().discardTasks(tx, ephemeral, TaskQuery.ids(List.of(dead)), 10));
+        assertThat(discarded).extracting(TaskView::id).containsExactly(dead);
+        assertThat(fixture.view(dead)).as("discarded row skipped history under Retention.none()").isEmpty();
+    }
 }

@@ -212,16 +212,29 @@ final class DefaultTasks implements Tasks {
      * {@link io.github.khopland.pgtasks.engine.extension.ExtensionContext#tasks(StoreTransaction)}.
      */
     TaskWriter in(StoreTransaction transaction) {
+        return in(transaction, null, null);
+    }
+
+    /**
+     * Writes in a store transaction with explicit workflow lineage ({@code parentId} and
+     * {@code rootId}): see {@link io.github.khopland.pgtasks.engine.extension.ExtensionContext#tasks(StoreTransaction, Long, Long)}.
+     */
+    TaskWriter in(StoreTransaction transaction, @Nullable Long parentId, @Nullable Long rootId) {
         Objects.requireNonNull(transaction, "transaction");
-        return writer(() -> transaction);
+        return writer(() -> transaction, parentId, rootId);
     }
 
     private TaskWriter writer(Supplier<StoreTransaction> transaction) {
+        return writer(transaction, null, null);
+    }
+
+    private TaskWriter writer(Supplier<StoreTransaction> transaction, @Nullable Long parentId, @Nullable Long rootId) {
         return new TaskWriter() {
             @Override
             public <T> List<Pushed> push(TopicRef<T> topic, Insertion insertion, List<Creation<T>> creations) {
                 // The engine doesn't see this commit, so the push notifies inside the caller's transaction.
-                List<Pushed> results = write(transaction.get(), topic, insertion, creations, null, parent -> TaskObserver.Scope.NONE, null);
+                List<Pushed> results = write(transaction.get(), topic, insertion, creations, null, parent -> TaskObserver.Scope.NONE, null, Map.of(),
+                    parentId, rootId);
                 observed(topic, insertion, creations, results);
                 return results;
             }
@@ -234,7 +247,7 @@ final class DefaultTasks implements Tasks {
             @Override
             public <T> List<Pushed> merge(TopicRef<T> topic, List<Creation<T>> creations, BinaryOperator<T> merger) {
                 Objects.requireNonNull(merger, "merger");
-                List<Pushed> results = writeCoalesced(transaction.get(), topic, creations, merger, null);
+                List<Pushed> results = writeCoalesced(transaction.get(), topic, creations, merger, null, parentId, rootId);
                 observed(topic, Insertion.COALESCE, creations, results);
                 return results;
             }
@@ -323,8 +336,14 @@ final class DefaultTasks implements Tasks {
     <T> List<Pushed> write(StoreTransaction transaction, TopicRef<T> topic, Insertion insertion, List<Creation<T>> creations,
                            @Nullable List<? extends Task<?>> parents, Function<Task<?>, TaskObserver.Scope> context, @Nullable Set<Integer> ready,
                            Map<Creation<?>, @Nullable String> encoded) {
+        return write(transaction, topic, insertion, creations, parents, context, ready, encoded, null, null);
+    }
+
+    private <T> List<Pushed> write(StoreTransaction transaction, TopicRef<T> topic, Insertion insertion, List<Creation<T>> creations,
+                                   @Nullable List<? extends Task<?>> parents, Function<Task<?>, TaskObserver.Scope> context, @Nullable Set<Integer> ready,
+                                   Map<Creation<?>, @Nullable String> encoded, @Nullable Long defaultParentId, @Nullable Long defaultRootId) {
         try {
-            return store(transaction, topic, insertion, creations, parents, context, ready, encoded);
+            return store(transaction, topic, insertion, creations, parents, context, ready, encoded, defaultParentId, defaultRootId);
         } catch (SQLException e) {
             throw new TaskStorageException("Could not push to " + topic, e);
         }
@@ -332,12 +351,13 @@ final class DefaultTasks implements Tasks {
 
     private <T> List<Pushed> store(StoreTransaction transaction, TopicRef<T> topic, Insertion insertion, List<Creation<T>> creations,
                                    @Nullable List<? extends Task<?>> parents, Function<Task<?>, TaskObserver.Scope> context,
-                                   @Nullable Set<Integer> ready, Map<Creation<?>, @Nullable String> encoded) throws SQLException {
+                                   @Nullable Set<Integer> ready, Map<Creation<?>, @Nullable String> encoded,
+                                   @Nullable Long defaultParentId, @Nullable Long defaultRootId) throws SQLException {
         if (creations.isEmpty()) {
             return List.of();
         }
         if (insertion == Insertion.COALESCE) {
-            return storeCoalesced(transaction, topic, creations, null, parents, context, ready, encoded);
+            return storeCoalesced(transaction, topic, creations, null, parents, context, ready, encoded, defaultParentId, defaultRootId);
         }
         PayloadCodec<T> codec = codec(topic);
         hooks(transaction, topic, insertion, creations);
@@ -345,7 +365,7 @@ final class DefaultTasks implements Tasks {
         List<TaskObserver.PushObservation> observations = new ArrayList<>();
         try {
             List<Map<String, String>> headers = observe(topic, creations.size(), parents, context, observations);
-            List<TaskStore.NewTask> tasks = newTasks(topic, codec, creations, parents, headers, encoded);
+            List<TaskStore.NewTask> tasks = newTasks(topic, codec, creations, parents, headers, encoded, defaultParentId, defaultRootId);
             TaskStore.WakeUp wakeUp = ready == null ? TaskStore.WakeUp.AT_COMMIT : TaskStore.WakeUp.BY_CALLER;
             TaskStore.PushRequest request = TaskStore.PushRequest.of(topicId, insertion, tasks)
                 .withWakeUp(wakeUp)
@@ -365,8 +385,15 @@ final class DefaultTasks implements Tasks {
 
     private <T> List<Pushed> writeCoalesced(StoreTransaction transaction, TopicRef<T> topic, List<Creation<T>> creations,
                                             @Nullable BinaryOperator<T> merger, @Nullable Set<Integer> ready) {
+        return writeCoalesced(transaction, topic, creations, merger, ready, null, null);
+    }
+
+    private <T> List<Pushed> writeCoalesced(StoreTransaction transaction, TopicRef<T> topic, List<Creation<T>> creations,
+                                            @Nullable BinaryOperator<T> merger, @Nullable Set<Integer> ready,
+                                            @Nullable Long defaultParentId, @Nullable Long defaultRootId) {
         try {
-            return storeCoalesced(transaction, topic, creations, merger, null, parent -> TaskObserver.Scope.NONE, ready, Map.of());
+            return storeCoalesced(transaction, topic, creations, merger, null, parent -> TaskObserver.Scope.NONE, ready, Map.of(),
+                defaultParentId, defaultRootId);
         } catch (SQLException e) {
             throw new TaskStorageException("Could not push to " + topic, e);
         }
@@ -375,7 +402,8 @@ final class DefaultTasks implements Tasks {
     private <T> List<Pushed> storeCoalesced(StoreTransaction transaction, TopicRef<T> topic, List<Creation<T>> creations,
                                             @Nullable BinaryOperator<T> merger, @Nullable List<? extends Task<?>> parents,
                                             Function<Task<?>, TaskObserver.Scope> context, @Nullable Set<Integer> ready,
-                                            Map<Creation<?>, @Nullable String> encoded) throws SQLException {
+                                            Map<Creation<?>, @Nullable String> encoded,
+                                            @Nullable Long defaultParentId, @Nullable Long defaultRootId) throws SQLException {
         if (creations.isEmpty()) {
             return List.of();
         }
@@ -449,7 +477,8 @@ final class DefaultTasks implements Tasks {
                     .suspended(last.suspended())
                     .priority(last.priority())
                     .dedupKey(last.dedupKey())
-                    .flow(parent == null ? null : parent.id(), parent == null ? null : parent.flowRootId())
+                    .flow(parent == null ? defaultParentId : Long.valueOf(parent.id()),
+                        parent == null ? defaultRootId : Long.valueOf(parent.flowRootId()))
                     .headers(headers)
                     .runAt(last.runAt())
                     .build();
@@ -596,7 +625,8 @@ final class DefaultTasks implements Tasks {
 
     private <T> List<TaskStore.NewTask> newTasks(TopicRef<T> topic, PayloadCodec<T> codec, List<Creation<T>> creations,
                                                        @Nullable List<? extends Task<?>> parents, List<Map<String, String>> observed,
-                                                       Map<Creation<?>, @Nullable String> encoded) {
+                                                       Map<Creation<?>, @Nullable String> encoded,
+                                                       @Nullable Long defaultParentId, @Nullable Long defaultRootId) {
         List<TaskStore.NewTask> tasks = new ArrayList<>(creations.size());
         for (int index = 0; index < creations.size(); index++) {
             Creation<T> creation = creations.get(index);
@@ -613,7 +643,8 @@ final class DefaultTasks implements Tasks {
                 .suspended(creation.suspended())
                 .priority(creation.priority())
                 .dedupKey(creation.dedupKey())
-                .flow(parent == null ? null : parent.id(), parent == null ? null : parent.flowRootId())
+                .flow(parent == null ? defaultParentId : Long.valueOf(parent.id()),
+                    parent == null ? defaultRootId : Long.valueOf(parent.flowRootId()))
                 .headers(headers)
                 .runAt(creation.runAt())
                 .build());

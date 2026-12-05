@@ -375,4 +375,32 @@ class OutcomeRollupTest {
         assertThat(view.topics(Set.of("work", "billing")))
             .containsExactlyEntriesOf(Map.of("work", OperatorView.TopicState.of("1,240 succeeded today")));
     }
+
+    @EveryStore
+    @DisplayName("Admin discard and cancel outcomes are counted in daily rollups")
+    void records_admin_discard_and_cancel_outcomes(TaskStore store) {
+        OutcomeRollup rollup = new OutcomeRollup();
+        TaskEngine engine = track(TaskEngine.builder()
+            .store(store)
+            .extension(rollup)
+            .configure("work", tasks -> tasks.topic(WORK, batch -> batch.decide(task -> Decision.failed("boom")),
+                options -> options.retry(Retry.none())))
+            .build()
+            .start());
+
+        TaskTester tester = TaskTester.of(engine);
+        long failId = engine.tasks().independently().push(WORK, "f1", "fail").id();
+        tester.awaitIdle();
+        long cancelId = engine.tasks().independently()
+            .push(WORK, Insertion.APPEND, List.of(Creation.of("c1", "ok").asSuspended())).getFirst().id();
+
+        assertThat(engine.admin().discard(WORK.name(), List.of(failId))).isOne();
+        assertThat(engine.admin().cancel(WORK.name(), List.of(cancelId))).isOne();
+
+        LocalDate today = LocalDate.ofInstant(store.clock().instant(), ZoneOffset.UTC);
+        Counts counts = rollup.totals(today, today).get("work");
+        assertThat(counts).isEqualTo(Counts.of(0, 0, 1, 0, 0, 0, 1, 1));
+        assertThat(counts.discarded()).isEqualTo(1);
+        assertThat(counts.cancelled()).isEqualTo(1);
+    }
 }

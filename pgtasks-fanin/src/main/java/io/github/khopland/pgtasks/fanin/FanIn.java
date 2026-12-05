@@ -117,7 +117,8 @@ public final class FanIn implements Extension {
 
     /**
      * Marks a list of child items as a fan-out batch for {@code barrierKey}, setting
-     * {@value #BARRIER_HEADER} and {@value #EXPECTED_HEADER} on the first creation so
+     * {@value #BARRIER_HEADER} on every creation (so header-based rules need not encode the barrier
+     * key in the task identifier) and {@value #EXPECTED_HEADER} on the first creation so
      * {@link PushHook} opens the barrier atomically in the push transaction.
      */
     public static <I, P> List<Creation<P>> batch(String barrierKey, List<I> items, BiFunction<I, Integer, Creation<P>> mapper) {
@@ -133,9 +134,10 @@ public final class FanIn implements Extension {
         List<Creation<P>> result = new ArrayList<>(items.size());
         String expected = Integer.toString(items.size());
         for (int i = 0; i < items.size(); i++) {
-            Creation<P> creation = Objects.requireNonNull(mapper.apply(items.get(i), i), "mapper returned null");
+            Creation<P> creation = Objects.requireNonNull(mapper.apply(items.get(i), i), "mapper returned null")
+                .withHeader(BARRIER_HEADER, barrierKey);
             if (i == 0) {
-                creation = creation.withHeader(BARRIER_HEADER, barrierKey).withHeader(EXPECTED_HEADER, expected);
+                creation = creation.withHeader(EXPECTED_HEADER, expected);
             }
             result.add(creation);
         }
@@ -237,13 +239,12 @@ public final class FanIn implements Extension {
         }
 
         /**
-         * Registers a fan-in rule: when all expected tasks on {@code childTopic} sharing a barrier
-         * key finish ({@code SUCCEEDED} or {@code FILTERED}), pushes a join task to
-         * {@code joinTopic} with that barrier key as its identifier and payload built by
-         * {@code joinPayload}.
+         * Registers a header-based fan-in rule: reads the barrier key from the
+         * {@value FanIn#BARRIER_HEADER} header set by {@link FanIn#batch} (without requiring the
+         * barrier key to be encoded in child identifiers), and pushes the join task to
+         * {@code joinTopic} once all expected children succeed or are filtered.
          */
         public <J> Builder join(String ruleName, TopicRef<?> childTopic, TopicRef<J> joinTopic,
-                                Function<String, @Nullable String> barrierKeyOf,
                                 Function<String, J> joinPayload) {
             Objects.requireNonNull(ruleName, "ruleName");
             if (ruleName.isBlank() || !RULE_NAME.matcher(ruleName).matches()) {
@@ -253,7 +254,30 @@ public final class FanIn implements Extension {
                 ruleName,
                 Objects.requireNonNull(childTopic, "childTopic"),
                 Objects.requireNonNull(joinTopic, "joinTopic"),
-                Objects.requireNonNull(barrierKeyOf, "barrierKeyOf"),
+                completed -> completed.headers().get(BARRIER_HEADER),
+                Objects.requireNonNull(joinPayload, "joinPayload")));
+            return this;
+        }
+
+        /**
+         * Registers a fan-in rule extracting the barrier key from each child's identifier: when
+         * all expected tasks on {@code childTopic} sharing a barrier key finish ({@code SUCCEEDED}
+         * or {@code FILTERED}), pushes a join task to {@code joinTopic} with that barrier key as
+         * its identifier and payload built by {@code joinPayload}.
+         */
+        public <J> Builder join(String ruleName, TopicRef<?> childTopic, TopicRef<J> joinTopic,
+                                Function<String, @Nullable String> barrierKeyOf,
+                                Function<String, J> joinPayload) {
+            Objects.requireNonNull(ruleName, "ruleName");
+            if (ruleName.isBlank() || !RULE_NAME.matcher(ruleName).matches()) {
+                throw new IllegalArgumentException("Invalid FanIn rule name '" + ruleName + "'");
+            }
+            Objects.requireNonNull(barrierKeyOf, "barrierKeyOf");
+            rules.add(new Rule<>(
+                ruleName,
+                Objects.requireNonNull(childTopic, "childTopic"),
+                Objects.requireNonNull(joinTopic, "joinTopic"),
+                completed -> barrierKeyOf.apply(completed.identifier()),
                 Objects.requireNonNull(joinPayload, "joinPayload")));
             return this;
         }
@@ -271,14 +295,19 @@ public final class FanIn implements Extension {
         String name,
         TopicRef<?> childTopic,
         TopicRef<J> joinTopic,
-        Function<String, @Nullable String> barrierKeyOf,
+        Function<BatchListener.Completed, @Nullable String> barrierKeyOf,
         Function<String, J> joinPayload
     ) {
         void pushJoin(ExtensionContext context, StoreTransaction tx, String barrierKey) {
+            pushJoin(context, tx, barrierKey, null, null);
+        }
+
+        void pushJoin(ExtensionContext context, StoreTransaction tx, String barrierKey,
+                      @Nullable Long parentId, @Nullable Long rootId) {
             J payload = joinPayload.apply(barrierKey);
             Creation<J> creation = Creation.of(barrierKey, payload)
                 .withDedupKey("fanin:" + name + ":" + barrierKey);
-            context.tasks(tx).push(joinTopic, Insertion.APPEND, List.of(creation));
+            context.tasks(tx, parentId, rootId).push(joinTopic, Insertion.APPEND, List.of(creation));
         }
     }
 
@@ -353,22 +382,25 @@ public final class FanIn implements Extension {
             for (Rule<?> rule : rules) {
                 // Sorted by barrier key so multi-barrier completion batches lock rows in a deterministic order.
                 Map<String, Integer> counts = new TreeMap<>();
+                Map<String, BatchListener.Completed> lastTrigger = new LinkedHashMap<>();
                 for (BatchListener.Completed task : batch.tasks()) {
                     if (!task.succeeded()) {
                         continue;
                     }
-                    String barrierKey = rule.barrierKeyOf().apply(task.identifier());
+                    String barrierKey = rule.barrierKeyOf().apply(task);
                     if (barrierKey != null && !barrierKey.isBlank()) {
                         counts.merge(barrierKey, 1, Integer::sum);
+                        lastTrigger.put(barrierKey, task);
                     }
                 }
                 for (Map.Entry<String, Integer> entry : counts.entrySet()) {
-                    advance(batch.transaction(), rule, entry.getKey(), entry.getValue());
+                    advance(batch.transaction(), rule, entry.getKey(), entry.getValue(), lastTrigger.get(entry.getKey()));
                 }
             }
         }
 
-        private void advance(StoreTransaction tx, Rule<?> rule, String barrierKey, int delta) throws SQLException {
+        private void advance(StoreTransaction tx, Rule<?> rule, String barrierKey, int delta,
+                             BatchListener.@Nullable Completed trigger) throws SQLException {
             String key = storageKey(rule.name(), barrierKey);
             AtomicBoolean fireJoin = new AtomicBoolean(false);
             java.util.function.UnaryOperator<@Nullable String> updater = current -> {
@@ -390,7 +422,9 @@ public final class FanIn implements Extension {
                 data.update(tx, key, updater);
             }
             if (fireJoin.get()) {
-                rule.pushJoin(context, tx, barrierKey);
+                Long parentId = trigger == null ? null : trigger.taskId();
+                Long rootId = trigger == null ? null : (trigger.rootId() != null ? trigger.rootId() : trigger.taskId());
+                rule.pushJoin(context, tx, barrierKey, parentId, rootId);
                 LOGGER.debug("FanIn barrier {}/{} completed; pushed join task to {}", rule.name(), barrierKey, rule.joinTopic().name());
             }
         }

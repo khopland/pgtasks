@@ -950,6 +950,42 @@ public final class TaskEngine implements AutoCloseable {
         return List.copyOf(views.values());
     }
 
+    /** The registered {@link TopicRef} for {@code name}, or an untyped ref for a topic this node doesn't process. */
+    TopicRef<?> topicRef(String name) {
+        Topic<?> topic = topicsByName.get(name);
+        return topic != null ? topic.ref() : TopicRef.of(name, Void.class);
+    }
+
+    /** Invokes registered {@link CompletionHook}s inside an admin terminal transition's transaction (discard/cancel). */
+    void runCompletionHooks(TopicRef<?> topic, List<BatchListener.Completed> completed, StoreTransaction transaction) throws Exception {
+        if (completed.isEmpty() || completionHooks.isEmpty()) {
+            return;
+        }
+        CompletionHook.Completing batch = new AdminCompleting(topic, List.copyOf(completed), transaction);
+        for (CompletionHook hook : completionHooks) {
+            hook.completing(batch);
+        }
+    }
+
+    /** Notifies registered {@link BatchListener}s after an admin terminal transition commits. */
+    void notifyBatchListeners(TopicRef<?> topic, List<BatchListener.Completed> completed) {
+        if (completed.isEmpty() || batchListeners.isEmpty()) {
+            return;
+        }
+        List<BatchListener.Completed> results = List.copyOf(completed);
+        for (BatchListener listener : batchListeners) {
+            try {
+                listener.completed(topic, results);
+            } catch (RuntimeException e) {
+                LOGGER.warn("A batch listener failed for {}", topic, e);
+            }
+        }
+    }
+
+    private record AdminCompleting(TopicRef<?> topic, List<BatchListener.Completed> tasks, StoreTransaction transaction)
+        implements CompletionHook.Completing {
+    }
+
     /** The context one extension installs into: this engine's. */
     private final class Context implements ExtensionContext {
 
@@ -985,6 +1021,11 @@ public final class TaskEngine implements AutoCloseable {
         @Override
         public TaskWriter tasks(StoreTransaction transaction) {
             return tasks.in(transaction);
+        }
+
+        @Override
+        public TaskWriter tasks(StoreTransaction transaction, @Nullable Long parentId, @Nullable Long rootId) {
+            return tasks.in(transaction, parentId, rootId);
         }
 
         @Override

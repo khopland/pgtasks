@@ -79,6 +79,22 @@ break the API; the schema only ever moves forward, with migrations the store app
   (`pgtasks.jobs.failing` gauge), new Prometheus alert rules (`PgtasksDeadLetterBurst`,
   `PgtasksClaimsHeld`, `PgtasksFailingJobs`), and new Grafana panels for held claims and queue wait
   latency.
+- Enriched `BatchListener.Completed`, workflow lineage in `FanIn`, and admin outcome hooks & retention:
+  - Added `headers()`, `reference()`, `parentId()`, `rootId()`, and `output()` (with corresponding
+    `with*` builders) to `BatchListener.Completed`, populated directly from in-memory claim/resolution
+    data in `BatchRun`.
+  - Added `ExtensionContext.tasks(StoreTransaction, Long parentId, Long rootId)` so extensions
+    pushing follow-up tasks inside `CompletionHook` preserve workflow lineage; upgraded `FanIn`
+    with header-based barrier extraction (`FanIn.Builder#join(ruleName, childTopic, joinTopic, joinPayload)`
+    reading `BARRIER_HEADER` stamped on every child by `FanIn.batch`) and automatic `rootId`
+    propagation so `admin().flow(...)` spans across fan-in joins.
+  - Added `TaskObserver.Result.DISCARDED` and `TaskObserver.Result.CANCELLED`, `TaskStore.discardTasks`
+    / `cancelTasks`, and transactional `CompletionHook` + post-commit `BatchListener` invocation on
+    `TaskAdmin.discard(...)` and `TaskAdmin.cancel(...)` (tracked by `OutcomeRollup` in
+    `Counts.discarded()` and `Counts.cancelled()`).
+  - Honored `pgtasks.topic.retention` (`Retention.none()`) directly in `PostgresTaskStore` and
+    `InMemoryTaskStore` for `discard`, `cancel`, and `push` redundant/superseded rows so ephemeral
+    topics skip history even on producer-only nodes.
 - `ExtensionData` row locking and TTL (`V001` + SPI):
   - Added nullable `expires_at timestamptz` and partial index `extension_data_expires_idx` to
     `pgtasks.extension_data` in `V001__tasks_schema.sql`, converted `ExtensionEntry` to an

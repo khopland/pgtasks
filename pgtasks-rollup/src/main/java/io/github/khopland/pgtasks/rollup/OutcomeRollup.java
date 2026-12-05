@@ -240,6 +240,8 @@ public final class OutcomeRollup implements Extension {
         long failedAttempts = 0;
         long delayed = 0;
         long suspended = 0;
+        long discarded = 0;
+        long cancelled = 0;
         for (BatchListener.Completed task : tasks) {
             switch (task.result()) {
                 case SUCCEEDED -> succeeded++;
@@ -248,9 +250,11 @@ public final class OutcomeRollup implements Extension {
                 case RETRYING, UNAVAILABLE -> failedAttempts++;
                 case DELAYED -> delayed++;
                 case SUSPENDED -> suspended++;
+                case DISCARDED -> discarded++;
+                case CANCELLED -> cancelled++;
             }
         }
-        return Counts.of(succeeded, filtered, deadLetters, failedAttempts, delayed, suspended);
+        return Counts.of(succeeded, filtered, deadLetters, failedAttempts, delayed, suspended, discarded, cancelled);
     }
 
     private static Map<String, Counts> sumByTopic(List<DailyCounts> rows) {
