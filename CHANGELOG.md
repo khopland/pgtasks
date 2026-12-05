@@ -33,6 +33,71 @@ applies itself.
   must add.
 - Spring: `TaskEndpoint.act(...)` takes `payload` and `payloadType` parameters (binary break for
   code that calls it directly).
+> **Upgrading from 0.3.x:** schema version 2 (`V002__task_ttl.sql`) records `compatible_from = 2`,
+> so 0.3.x nodes refuse to start against it, and ones already running would claim tasks past their
+> deadline and fail to read `OutcomeRollup`'s rollups. Stop every 0.3.x node before the first node
+> of this release applies the migration; this upgrade can't be rolled.
+
+### Added
+
+- `Retry.deadLetterWhen(Predicate<? super Throwable>)` and `Retry.notCountingWhen(Predicate<? super Throwable>)`:
+  classify failures by a test of the exception, such as an HTTP status or an SQLState on one
+  exception class, not only by type. Tests run over the cause chain like the type lists, dead
+  letters first; a test that throws counts as not matching and is logged, so it can't lose the
+  batch's completion. A policy with a test is equal only to one with the same test instance;
+  policies with types alone keep value equality.
+- `Decision.failed(Throwable, Duration atLeast)` and `Decision.failed(String, Duration atLeast)`:
+  a failure that retries no sooner than `atLeast`, such as an upstream's `Retry-After`. It is
+  classified, recorded and counted (or not) like any failure, so a 429 keeps its error and the
+  failure streak, which `later(Retry-After)` dropped; the retry waits the longer of the policy's
+  backoff and `atLeast`, and dead-letters when no attempts are left or the time budget would be
+  passed. Merging two failures keeps the first, with the longer minimum delay.
+- Task deadlines: `Creation.withTtl(Duration)` (counted from the push) and
+  `Creation.withExpiresAt(Instant)` (by the store's clock). A task no node has claimed by its
+  deadline never runs: the housekeeping leader sweeps it out of the queue as the new
+  `Outcome.EXPIRED`, reported to completion hooks and batch listeners as
+  `TaskObserver.Result.EXPIRED`. A claim clears the deadline, so retried and dead-lettered tasks
+  never expire. Expired tasks are skipped by claims and promotion and stop holding back later
+  tasks under an ordering until the sweep reaches them. The handler sees the deadline on
+  `Task.expiresAt()` / `Work.findExpiresAt()`, operators on `TaskView.expiresAt()`, the task
+  endpoint's `expiresAt` and the dashboard. Expired tasks are kept for 7 days by default
+  (`retain.expired`), and `ephemeral()` keeps none.
+- Schema version 2: `pgtasks.queue.expires_at`, the partial index `queue_expires_idx`, the
+  `expired` value of `pgtasks.task_outcome`, and `expires_at` at the end of `pgtasks.task_view`.
+- `OutcomeRollup` counts expired tasks (`Counts.expired()`); it still reads rollups stored by 0.3.x.
+- Choose which topics a node processes, for one application deployed as several worker pools:
+  `TaskEngineBuilder.includeTopics(...)` / `excludeTopics(...)` and the Spring properties
+  `pgtasks.processing.include` / `pgtasks.processing.exclude` (topic names or `*` patterns such
+  as `reports.*`; exclude wins over include; an entry that matches no registered topic fails
+  startup). A topic left out stays registered and pushable and shows on the endpoint and
+  dashboard, but the node starts no worker for it: no claims and no wake-ups. Housekeeping and
+  extensions' jobs run as before. `TaskEngine.excludedTopics()` lists them, and the `tasks`
+  health indicator shows them as `notProcessing`. Under `processing` rather than `topics`,
+  whose keys are topic names.
+- `TaskTester.drainOnly(topic)` (and a timeout overload): drains a topic while every other topic's
+  workers are held back in memory, not paused in the store, and restored when it returns or
+  throws. `TaskTester.claimOnly(topic)` returns a `TaskTester.Hold` that does the same until
+  closed, so a test can push a step's input, drain it and inspect what it left queued downstream.
+- `TaskTester.deliverTwice(topic)` / `deliverOnce(topic)`: delivers each task of a topic twice,
+  throwing the first completion away just before it commits (after the handler, resources'
+  `review` and `beforeCommit`, and completion hooks ran), to prove handlers and batch resources
+  survive at-least-once delivery.
+
+### Changed
+
+- **Breaking:** `Decision.Failed` gains a third component, `@Nullable Duration atLeast`; the
+  two-argument constructor `Decision.Failed(String, Throwable)` is gone. Create failures with the
+  `Decision.failed(...)` factories.
+- **Breaking:** `Retry.notCounting()` and `Retry.deadLetterAt()` (the accessors listing the types)
+  are removed: a policy now classifies by tests, which a list of types can't show. The
+  `notCounting(Class...)` and `deadLetterAt(Class...)` builders are unchanged.
+- The order-service example and the docs answer a 429 with `failed(e, retryAfter)` and
+  `notCounting`, instead of `later(retryAfter)`.
+- `Outcome` and `TaskObserver.Result` have a new `EXPIRED` constant: a `switch` that covers every
+  constant needs a case for it.
+- `TaskStore.expireTasks(StoreTransaction, int)` is a new abstract SPI method that a custom store
+  must implement, like `cancelTasks`; `NewTask` and `ClaimedTask` carry the deadline
+  (`ttl()`, `expiresAt()`).
 
 ## [0.3.0] - 2026-12-05
 

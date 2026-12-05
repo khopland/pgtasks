@@ -46,9 +46,9 @@ public interface TopicOptions {
 
     /**
      * Marks this topic as ephemeral: sets {@link Retention#none()} on {@link Outcome#SUCCEEDED},
-     * {@link Outcome#FILTERED}, and {@link Outcome#REDUNDANT} so completed, filtered, and
-     * superseded tasks skip the history table entirely. {@link Outcome#FAILED} and
-     * {@link Outcome#CANCELLED} keep their configured retention.
+     * {@link Outcome#FILTERED}, {@link Outcome#REDUNDANT}, and {@link Outcome#EXPIRED} so normal
+     * completions, filters, supersedes, and expirations skip the history table entirely.
+     * {@link Outcome#FAILED} and {@link Outcome#CANCELLED} keep their configured retention.
      */
     TopicOptions ephemeral();
 

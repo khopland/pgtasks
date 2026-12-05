@@ -48,8 +48,8 @@ public interface GlobalOptions {
 
         /**
          * Defaults every topic to ephemeral: sets {@link Retention#none()} on {@link Outcome#SUCCEEDED},
-         * {@link Outcome#FILTERED}, and {@link Outcome#REDUNDANT}. Individual topics can override
-         * any outcome with {@link TopicOptions#retain(Outcome, Retention)}.
+         * {@link Outcome#FILTERED}, {@link Outcome#REDUNDANT}, and {@link Outcome#EXPIRED}. Individual
+         * topics can override any outcome with {@link TopicOptions#retain(Outcome, Retention)}.
          */
         HousekeepingOptions ephemeral();
 

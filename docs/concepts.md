@@ -60,6 +60,19 @@ come, the past included, makes the task ready at once. Delay, run time and suspe
 other: each of the three builders replaces the others. Downstream work pushed from a handler
 (`work.push`) takes the same creation.
 
+`withTtl(duration)` and `withExpiresAt(instant)` give a task a deadline, for work that is worthless
+once it is late, such as a notification about something that has already happened. If no node has
+claimed the task by then, by the store's clock, it never runs: the housekeeping leader takes it out
+of the queue and it finishes as `expired`, with no attempt taken, through completion hooks and batch
+listeners like any other finished task. A ttl counts from the push, like a delay, so a task pushed
+with both a delay and a ttl has the ttl minus the delay to start. The deadline only applies until
+the task starts: once claimed, it no longer has one, so a task that fails and retries, or ends up a
+dead letter, is never expired. Until the sweep reaches it, an expired task is never claimed, and
+it doesn't hold back later tasks with its identifier under an ordering. A coalescing push that
+updates a waiting task sets its deadline from the new creation. The two builders replace each
+other, and combine with a delay, a run time or a suspension; the handler sees the deadline the
+task had on `task.expiresAt()`.
+
 `push` returns one `Pushed` per creation: `QUEUED`, `COALESCED` (an existing waiting task for the
 same identifier was updated in place by `coalesce` or `merge`), `REDUNDANT` (a later creation in the
 same push has the same identifier), `DUPLICATE` (an unfinished task has the dedup key), or `PENDING`
@@ -205,6 +218,7 @@ deciders that wait on a remote call per task.
 | `later(delay)` | Runs again after the delay. | no |
 | `suspended()` | Waits, out of the way of later tasks under most orderings, until it is released: by an operator (`admin().release(...)`, the endpoint or the dashboard), or by pushing it again with `REPLACE`. | no |
 | `failed(cause)` | Retried with backoff, or dead-lettered when the policy gives up. A cause the policy lists in `notCounting` doesn't count. | yes |
+| `failed(cause, atLeast)` | As `failed(cause)`, retried no sooner than `atLeast`: for an upstream's `Retry-After`. | as `failed(cause)` |
 
 A task keeps the first 65,536 characters of an output or filter reason, and the first 8,000 of a
 failure's message (and 4,000 of its stack trace). A task's payload is stored and read whole, a
@@ -236,6 +250,35 @@ Retry.standard()
     .deadLetterAt(ValidationException.class)                           // the task's fault: dead letter at once
 ```
 
+When the type isn't enough, as with HTTP statuses or SQLStates on one exception class, classify
+with a test instead. Types and tests are checked against every exception in the cause chain; the
+dead-letter ones go first, and a test that throws counts as not matching:
+
+```java
+Retry.standard()
+    .deadLetterWhen(e -> e instanceof HttpStatusCodeException http && http.getStatusCode().value() == 400)
+    .notCountingWhen(e -> e instanceof HttpStatusCodeException http
+        && (http.getStatusCode().value() == 429 || http.getStatusCode().is5xxServerError()))
+```
+
+A policy with a test is equal only to itself, or to one with the same test instance, since
+lambdas have no value equality; one with types alone is equal to any with the same settings.
+
+An upstream that says when to come back, such as a 429 with `Retry-After`, gets a failure with a
+minimum delay. It is a failure like any other: the policy counts it, doesn't, or dead-letters it,
+the error is kept on the task and the failures in a row go on, and the retry waits the longer of
+the backoff and the delay. Under a time budget, a retry the delay would put past the budget
+dead-letters the task.
+
+```java
+} catch (HttpClientErrorException.TooManyRequests e) {
+    return Decision.failed(e, retryAfter(e));   // with .notCountingWhen(...) above, not counted
+}
+```
+
+Use `later(delay)` instead to wait without failing: it keeps no error and starts the failures
+afresh.
+
 The time budget, and the growing backoff, count from the first of the task's failures in a row. A
 run that ends in `later(...)` or `suspended()` didn't fail, so the next failure starts afresh.
 Backoffs have 20 % jitter. A payload the codec can't decode is always dead-lettered at once, since
@@ -264,7 +307,7 @@ A task that should never run can be cancelled: it finishes as `cancelled`, unles
 
 ## Searching finished tasks
 
-A topic's finished history — `succeeded`, `filtered`, `failed`, `redundant` and `cancelled` — is
+A topic's finished history — `succeeded`, `filtered`, `failed`, `redundant`, `cancelled` and `expired` — is
 searched separately from the queue, newest completed first by default (or oldest first), paged by
 keyset cursor (`(completedAt, id)`), and narrowed by identifier, reference, outcome, one header's
 value, error, and when tasks were pushed or completed (`engine.admin().finished(...)`, the endpoint
@@ -277,7 +320,7 @@ Each layer overrides the one before it:
 
 1. Built-in defaults: 100 tasks per batch, 2 batches per topic per node, FIFO, the standard
    retry, a 30 minute batch deadline, a 30 s poll as a fallback for notifications. Succeeded
-   and cancelled tasks are kept for 30 days; filtered and redundant for 7; failed forever.
+   and cancelled tasks are kept for 30 days; filtered, redundant and expired for 7; failed forever.
 2. `TaskGlobals.defaults(...)`, for every topic.
 3. A configurer's `defaults(...)`, for its own topics.
 4. The topic's own options.

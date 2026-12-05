@@ -481,6 +481,8 @@ final class DefaultTasks implements Tasks {
                         parent == null ? defaultRootId : Long.valueOf(parent.flowRootId()))
                     .headers(headers)
                     .runAt(last.runAt())
+                    .ttl(last.ttl())
+                    .expiresAt(last.expiresAt())
                     .build();
                 if (existing != null) {
                     updates.add(new PlannedUpdate(existing.id(), newTask, indexes));
@@ -647,6 +649,8 @@ final class DefaultTasks implements Tasks {
                     parent == null ? defaultRootId : Long.valueOf(parent.flowRootId()))
                 .headers(headers)
                 .runAt(creation.runAt())
+                .ttl(creation.ttl())
+                .expiresAt(creation.expiresAt())
                 .build());
         }
         return tasks;

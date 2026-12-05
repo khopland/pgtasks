@@ -562,9 +562,9 @@ per topic, and a restart closes them.
 
 A single task that keeps failing doesn't open it, however often it retries, so a poison task still
 reaches the dead letters while the rest of the topic runs. Failures that are the task's own fault
-don't count at all: those the retry policy dead-letters at once (`deadLetterAt`), such as bad
+don't count at all: those the retry policy dead-letters at once (`deadLetterAt`, `deadLetterWhen`), such as bad
 input, an undecodable payload, and a task out of attempts. Failures the policy doesn't count
-(`notCounting`) do: they are what an outage looks like.
+(`notCounting`, `notCountingWhen`) do: they are what an outage looks like.
 
 | Setting | Default | |
 |---|---|---|

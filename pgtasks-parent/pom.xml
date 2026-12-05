@@ -431,6 +431,11 @@
               <exclude>io.github.khopland.pgtasks.spi.TaskStore#reviveWithPayload(io.github.khopland.pgtasks.spi.StoreTransaction,int,long,java.lang.String,java.lang.String)</exclude>
               <exclude>io.github.khopland.pgtasks.spi.TaskStore#search(io.github.khopland.pgtasks.spi.StoreTransaction,io.github.khopland.pgtasks.admin.TaskSearch,int)</exclude>
               <exclude>io.github.khopland.pgtasks.spring.TaskEndpoint#act(java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.util.Map,org.springframework.boot.actuate.endpoint.SecurityContext)</exclude>
+              <exclude>io.github.khopland.pgtasks.Decision$Failed#Decision$Failed(java.lang.String,java.lang.Throwable)</exclude>
+              <exclude>io.github.khopland.pgtasks.engine.Retry#deadLetterAt()</exclude>
+              <exclude>io.github.khopland.pgtasks.engine.Retry#notCounting()</exclude>
+              <!-- A store must expire task deadlines; see CHANGELOG [Unreleased]. -->
+              <exclude>io.github.khopland.pgtasks.spi.TaskStore#expireTasks(io.github.khopland.pgtasks.spi.StoreTransaction,int)</exclude>
             </excludes>
             <!-- Methods added to interfaces only the engine implements aren't breaks; see the script. -->
             <postAnalysisScript>${maven.multiModuleProjectDirectory}/pgtasks-parent/japicmp-engine-implemented.groovy</postAnalysisScript>

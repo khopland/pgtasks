@@ -472,7 +472,7 @@ public final class OperatorApi {
             case "resume" -> out.put("resumed", engine.admin().resume(name));
             case "purge" -> {
                 if (outcome == null || before == null) {
-                    return badRequest("purge needs an outcome (succeeded, filtered, failed, redundant or cancelled) and a time to purge before");
+                    return badRequest("purge needs an outcome (succeeded, filtered, failed, redundant, cancelled or expired) and a time to purge before");
                 }
                 Outcome purged;
                 Instant until;
@@ -1043,6 +1043,7 @@ public final class OperatorApi {
         task.put("finished", view.finished());
         task.put("attempt", view.attempt());
         task.put("runAt", text(view.runAt()));
+        task.put("expiresAt", text(view.expiresAt()));
         task.put("priority", view.priority());
         task.put("node", view.nodeId());
         task.put("reference", view.reference());

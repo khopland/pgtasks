@@ -48,7 +48,7 @@ class PaymentTasks {
                 } catch (Rejected rejected) {
                     return Decision.failed(rejected);
                 } catch (Throttled throttled) {
-                    return Decision.later(throttled.retryAfter());
+                    return Decision.failed(throttled, throttled.retryAfter());   // not counted, retried after Retry-After at the earliest
                 } catch (Unavailable unavailable) {
                     return Decision.failed(unavailable);
                 }
@@ -57,6 +57,6 @@ class PaymentTasks {
             .resources(writes)
             .concurrency(2)
             .batchSize(32)
-            .retry(Retry.standard().withBackoff(Duration.ofSeconds(2), Duration.ofMinutes(1)).notCounting(Unavailable.class)));
+            .retry(Retry.standard().withBackoff(Duration.ofSeconds(2), Duration.ofMinutes(1)).notCounting(Unavailable.class, Throttled.class)));
     }
 }

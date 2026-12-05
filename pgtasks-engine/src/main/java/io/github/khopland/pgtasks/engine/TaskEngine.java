@@ -17,6 +17,7 @@ import java.util.Optional;
 import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 import java.util.random.RandomGenerator;
@@ -29,6 +30,7 @@ import io.github.khopland.pgtasks.TaskStorageException;
 import io.github.khopland.pgtasks.TaskWriter;
 import io.github.khopland.pgtasks.Tasks;
 import io.github.khopland.pgtasks.TopicRef;
+import io.github.khopland.pgtasks.admin.TaskView;
 import io.github.khopland.pgtasks.engine.extension.BatchListener;
 import io.github.khopland.pgtasks.engine.extension.ClaimGate;
 import io.github.khopland.pgtasks.engine.extension.CompletionHook;
@@ -54,10 +56,12 @@ import org.slf4j.LoggerFactory;
  * registers the node, creates every topic registered by name, and starts one poll loop per topic
  * it runs, plus housekeeping.
  *
- * <p>Which topics it runs follows the store: every topic registered by name that the store has. A
- * topic deleted on any node is broadcast, and every node also compares the store's topics with
- * what it runs on each heartbeat, so a lost notification delays a change by at most one
- * heartbeat. A deleted topic's running batches finish, and nothing more is claimed from it.
+ * <p>Which topics it runs follows the store: every topic registered by name that the store has,
+ * except those {@link TaskEngineBuilder#excludeTopics excluded} on this node, which stay
+ * registered and pushable but have no worker here. A topic deleted on any node is broadcast, and
+ * every node also compares the store's topics with what it runs on each heartbeat, so a lost
+ * notification delays a change by at most one heartbeat. A deleted topic's running batches
+ * finish, and nothing more is claimed from it.
  *
  * <p>Built with {@link #builder()}. Producers use {@link #tasks()}, operators {@link #admin()}.
  * Every method throws only unchecked exceptions.
@@ -76,6 +80,10 @@ public final class TaskEngine implements AutoCloseable {
     private final Map<String, TopicWorker<?>> workersByName = new ConcurrentHashMap<>();
     private final Map<Integer, TopicWorker<?>> workersById = new ConcurrentHashMap<>();
     private final Map<Long, Integer> held = new ConcurrentHashMap<>();
+    /** What a {@link TaskTester} changes on this node's workers. */
+    private final TesterControls testerControls = new TesterControls();
+    /** The topics registered by name that this node doesn't process; see {@link TaskEngineBuilder#excludeTopics}. */
+    private Set<String> excluded = Set.of();
     /** Guards starting and stopping workers. */
     private final Object topicsLock = new Object();
     /** Serializes reconciles, each from reading the topics to its last change. */
@@ -153,6 +161,11 @@ public final class TaskEngine implements AutoCloseable {
         return this;
     }
 
+    TaskEngine withExcluded(Collection<String> topics) {
+        this.excluded = Collections.unmodifiableSet(new TreeSet<>(topics));
+        return this;
+    }
+
     TaskEngine withVersion(@Nullable String version) {
         this.version = version;
         return this;
@@ -192,6 +205,20 @@ public final class TaskEngine implements AutoCloseable {
     Optional<PayloadCodec<?>> payloadCodec(String topic) {
         Topic<?> registered = topicsByName.get(topic);
         return registered == null ? Optional.empty() : Optional.of(registered.codec());
+    }
+
+    /**
+     * The topics this node registers but doesn't process, as {@link TaskEngineBuilder#includeTopics}
+     * and {@link TaskEngineBuilder#excludeTopics} selected them, by name; empty when it processes
+     * every topic it registers. They exist in the store and take pushes; other nodes process them.
+     */
+    public Set<String> excludedTopics() {
+        return excluded;
+    }
+
+    /** Whether this node runs a worker for the topic, once it has started: registered by name and not excluded. */
+    private boolean processes(String topic) {
+        return topicsByName.containsKey(topic) && !excluded.contains(topic);
     }
 
     /**
@@ -338,7 +365,7 @@ public final class TaskEngine implements AutoCloseable {
             Housekeeper keeper = new Housekeeper(store, settings, () -> nodeId, this::rejoin, this::wakeById, () -> releaseOrphans(orphanGrace()), () -> {
                 reconcileTopics();
                 reloadChannels();
-            }, purgeBudget, extensionJobs, fence, new Housekeeper.Fencing() {
+            }, this::expireDeadlines, purgeBudget, extensionJobs, fence, new Housekeeper.Fencing() {
                 @Override
                 public void fenced() {
                     allWorkers().forEach(TopicWorker::fence);
@@ -357,6 +384,10 @@ public final class TaskEngine implements AutoCloseable {
             reloads().forEach(ChannelReload::open);
             keeper.start();
             started = true;
+            if (!excluded.isEmpty()) {
+                LOGGER.info("This node processes {} of its {} topics; not {}, which other nodes process", topics.size() - excluded.size(),
+                    topics.size(), excluded);
+            }
             reconcileTopics();
         } catch (Exception | Error e) {
             if (started) {
@@ -405,7 +436,7 @@ public final class TaskEngine implements AutoCloseable {
             }
             Map<String, TaskStore.TopicInfo> wanted = new HashMap<>();
             for (TaskStore.TopicInfo info : registered) {
-                if (topicsByName.containsKey(info.name())) {
+                if (processes(info.name())) {
                     wanted.put(info.name(), info);
                 }
             }
@@ -426,7 +457,7 @@ public final class TaskEngine implements AutoCloseable {
     private void launch(TaskStore.TopicInfo info) throws Exception {
         Topic<?> topic = decorated(Objects.requireNonNull(topicsByName.get(info.name()), info.name()));
         directory.register(info.name(), info.id());
-        TopicWorker<?> worker = new TopicWorker<>(topic, info.id(), running(core));
+        TopicWorker<?> worker = new TopicWorker<>(topic, info.id(), running(core), testerControls);
         workersByName.put(info.name(), worker);
         workersById.put(info.id(), worker);
         worker.start();
@@ -521,6 +552,10 @@ public final class TaskEngine implements AutoCloseable {
 
     TaskStore store() {
         return store;
+    }
+
+    TesterControls testerControls() {
+        return testerControls;
     }
 
     EngineSettings settings() {
@@ -961,6 +996,47 @@ public final class TaskEngine implements AutoCloseable {
     TopicRef<?> topicRef(String name) {
         Topic<?> topic = topicsByName.get(name);
         return topic != null ? topic.ref() : TopicRef.of(name, Void.class);
+    }
+
+    /**
+     * Sweeps unfinished, non-active tasks whose {@code expires_at} deadline has passed, in batches,
+     * invoking {@link CompletionHook}s inside each batch transaction and {@link BatchListener}s plus
+     * local topic wake-ups once committed.
+     */
+    private void expireDeadlines() throws Exception {
+        int batchSize = 1_000;
+        while (true) {
+            Map<String, List<BatchListener.Completed>> committed = new LinkedHashMap<>();
+            int expiredCount = EngineCore.transact(store, tx -> {
+                List<TaskView> expired = store.expireTasks(tx, batchSize);
+                if (expired.isEmpty()) {
+                    return 0;
+                }
+                Map<String, List<BatchListener.Completed>> byTopic = new LinkedHashMap<>();
+                for (TaskView view : expired) {
+                    byTopic.computeIfAbsent(view.topic(), ignored -> new ArrayList<>())
+                        .add(new BatchListener.Completed(view.id(), view.identifier(), view.attempt(), TaskObserver.Result.EXPIRED)
+                            .withHeaders(view.headers())
+                            .withReference(view.reference())
+                            .withLineage(view.parentId(), view.rootId()));
+                }
+                for (Map.Entry<String, List<BatchListener.Completed>> entry : byTopic.entrySet()) {
+                    runCompletionHooks(topicRef(entry.getKey()), entry.getValue(), tx);
+                }
+                committed.clear();
+                committed.putAll(byTopic);
+                tx.onRollback(committed::clear);
+                return expired.size();
+            });
+            for (Map.Entry<String, List<BatchListener.Completed>> entry : committed.entrySet()) {
+                notifyBatchListeners(topicRef(entry.getKey()), entry.getValue());
+                wake(entry.getKey());
+            }
+            Housekeeper keeper = housekeeper;
+            if (expiredCount < batchSize || keeper == null || !keeper.leading()) {
+                return;
+            }
+        }
     }
 
     /** Invokes registered {@link CompletionHook}s inside an admin terminal transition's transaction (discard/cancel). */

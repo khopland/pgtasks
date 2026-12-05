@@ -10,7 +10,8 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>When several sources decide on the same task (a handler and the batch resources that
  * review it), the most severe decision wins, in this order:
- * {@code failed > suspended > later > filtered > success}. Between two delays, the longer one wins.
+ * {@code failed > suspended > later > filtered > success}. Between two delays, the longer one wins;
+ * between two failures, the first, with the longer of their minimum delays.
  */
 public sealed interface Decision {
 
@@ -55,7 +56,27 @@ public sealed interface Decision {
 
     /** Uses up an attempt; the topic's retry policy chooses between backoff and dead letter. */
     static Decision failed(Throwable cause) {
-        return new Failed(messageOf(cause), cause);
+        return new Failed(messageOf(cause), cause, null);
+    }
+
+    /**
+     * Like {@link #failed(Throwable)}, retried no sooner than {@code atLeast} from now, such as an
+     * upstream's {@code Retry-After}: the topic's retry policy still decides whether the failure
+     * counts, whether it is dead-lettered, and when it gives up, and the error is kept on the task
+     * as with any failure. The retry waits the longer of the policy's backoff and {@code atLeast},
+     * at most a thousand years.
+     *
+     * <pre>
+     * catch (HttpClientErrorException.TooManyRequests e) {
+     *     return Decision.failed(e, retryAfter(e));   // with Retry.notCounting(TooManyRequests.class), not counted
+     * }
+     * </pre>
+     *
+     * As a failure, it holds back later tasks under {@link Ordering#SINGULAR_BY_IDENTIFIER} while
+     * it backs off. To wait without it being a failure, use {@link #later(Duration)}.
+     */
+    static Decision failed(Throwable cause, Duration atLeast) {
+        return new Failed(messageOf(cause), cause, Objects.requireNonNull(atLeast, "atLeast"));
     }
 
     /**
@@ -72,7 +93,12 @@ public sealed interface Decision {
 
     /** Like {@link #failed(Throwable)}, with a message and no exception. */
     static Decision failed(String message) {
-        return new Failed(message, null);
+        return new Failed(message, null, null);
+    }
+
+    /** Like {@link #failed(Throwable, Duration)}, with a message and no exception: always counted. */
+    static Decision failed(String message, Duration atLeast) {
+        return new Failed(message, null, Objects.requireNonNull(atLeast, "atLeast"));
     }
 
     /** Whether downstream work is enqueued. */
@@ -90,6 +116,8 @@ public sealed interface Decision {
         }
         return switch (left) {
             case Later(Duration delay) when right instanceof Later(Duration other) && other.compareTo(delay) > 0 -> right;
+            case Failed failed when right instanceof Failed other && Failed.longer(other.atLeast(), failed.atLeast()) ->
+                new Failed(failed.message(), failed.cause(), other.atLeast());
             default -> left;
         };
     }
@@ -139,8 +167,18 @@ public sealed interface Decision {
      * @param message the failure's message, kept on the task, or null
      * @param cause   what was thrown, if anything: its type decides whether the retry policy counts
      *                it or dead-letters at once
+     * @param atLeast the shortest wait before the retry, or null for the policy's backoff alone
      */
-    record Failed(@Nullable String message, @Nullable Throwable cause) implements Decision {
+    record Failed(@Nullable String message, @Nullable Throwable cause, @Nullable Duration atLeast) implements Decision {
+        public Failed {
+            Waits.checkDelay("atLeast", atLeast);
+        }
+
+        /** Whether {@code delay} is longer than {@code than}, a missing one being shortest. */
+        private static boolean longer(@Nullable Duration delay, @Nullable Duration than) {
+            return delay != null && (than == null || delay.compareTo(than) > 0);
+        }
+
         @Override
         public int severity() {
             return 4;

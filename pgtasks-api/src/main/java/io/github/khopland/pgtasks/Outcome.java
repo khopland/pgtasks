@@ -18,7 +18,10 @@ public enum Outcome {
     REDUNDANT,
 
     /** Taken out of the queue by an operator before it ran to an end; see {@code TaskAdmin.cancel}. */
-    CANCELLED;
+    CANCELLED,
+
+    /** Expired past its deadline ({@link Creation#ttl} / {@link Creation#expiresAt}) before starting. */
+    EXPIRED;
 
     /** The outcome as stored and shown, in lower case, such as {@code succeeded}. */
     public String label() {
@@ -31,7 +34,7 @@ public enum Outcome {
             return valueOf(label.strip().toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException(
-                "Unknown outcome '" + label + "': succeeded, filtered, failed, redundant or cancelled", e);
+                "Unknown outcome '" + label + "': succeeded, filtered, failed, redundant, cancelled or expired", e);
         }
     }
 }

@@ -276,6 +276,7 @@ final class BatchRun<T> {
             .rootId(claim.rootId())
             .headers(SafeObserver.storable(claim.headers()))
             .previousOutput(claim.previousOutput())
+            .expiresAt(claim.expiresAt())
             .build();
     }
 
@@ -514,6 +515,8 @@ final class BatchRun<T> {
         Set<String> targets = new LinkedHashSet<>();
         Set<Integer> ready = new LinkedHashSet<>();
         List<Runnable> observations = new ArrayList<>();
+        // Asked once, outside the transaction, so a retried transaction is lost the same way.
+        boolean lost = worker.controls().losesCompletion(topic.ref().name(), List.copyOf(claims.keySet()));
         try {
             core.transactRetrying("The completion of a batch in " + topic.ref(), transaction -> {
                 observations.clear();
@@ -531,8 +534,18 @@ final class BatchRun<T> {
                         hook.completing(completing);
                     }
                 }
+                if (lost) {
+                    throw new TesterControls.LostCompletion();
+                }
                 return null;
             });
+        } catch (TesterControls.LostCompletion e) {
+            // As if the node died just before the commit: nothing of the completion is kept, and
+            // the tasks are delivered again. Handed back at once, rather than after the node's expiry.
+            LOGGER.info("A TaskTester threw away the completion of a batch in {}; its tasks are delivered again", topic.ref());
+            release(claims, List.copyOf(claims.keySet()));
+            observation.released();
+            return;
         } catch (StaleClaimException stale) {
             LOGGER.warn("Discarded the completion of a batch in {}: {}", topic.ref(), stale.getMessage());
             release(claims, claims.keySet().stream().filter(id -> !stale.lost().contains(id)).toList());
@@ -701,8 +714,10 @@ final class BatchRun<T> {
             case Decision.Failed failed -> {
                 String error = ErrorJson.of(failed.message(), failed.cause());
                 // The backoff follows the failures in a row, counted or not, so it keeps growing through an outage.
+                // A failure that asks for a minimum delay, such as an upstream's Retry-After, waits at least that long.
                 yield switch (retry.classify(failed.cause())) {
-                    case NOT_COUNTED -> Resolution.Waiting.of(WaitState.RETRYING, retry.uncountedBackoff(claim.failures() + 1, core.random()), false, error);
+                    case NOT_COUNTED -> Resolution.Waiting.of(WaitState.RETRYING,
+                        atLeast(retry.uncountedBackoff(claim.failures() + 1, core.random()), failed.atLeast()), false, error);
                     case DEAD_LETTER -> {
                         taskFaults.add(claim.id());
                         yield Resolution.Waiting.of(WaitState.DEAD_LETTER, null, true, error);
@@ -710,9 +725,10 @@ final class BatchRun<T> {
                     // A probe fails while a gate holds the topic back: likely for what made it hold, not for the task.
                     case COUNTED -> {
                         if (asProbe) {
-                            yield Resolution.Waiting.of(WaitState.RETRYING, retry.uncountedBackoff(claim.failures() + 1, core.random()), false, error);
+                            yield Resolution.Waiting.of(WaitState.RETRYING,
+                                atLeast(retry.uncountedBackoff(claim.failures() + 1, core.random()), failed.atLeast()), false, error);
                         }
-                        Duration backoff = retry.backoff(claim.failures() + 1, core.random());
+                        Duration backoff = atLeast(retry.backoff(claim.failures() + 1, core.random()), failed.atLeast());
                         yield retry.allowsAnotherAfter(claim.attempt(), claim.firstFailedAt(), core.clock().instant(), backoff)
                             ? Resolution.Waiting.of(WaitState.RETRYING, backoff, true, error)
                             : Resolution.Waiting.of(WaitState.DEAD_LETTER, null, true, error);
@@ -721,6 +737,11 @@ final class BatchRun<T> {
             }
         };
         return Completion.of(claim.id(), claim.attempt(), resolution);
+    }
+
+    /** The backoff, or the minimum delay a failure asked for if that is longer. */
+    private static Duration atLeast(Duration backoff, @Nullable Duration atLeast) {
+        return atLeast != null && atLeast.compareTo(backoff) > 0 ? atLeast : backoff;
     }
 
     /**

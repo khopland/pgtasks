@@ -8,6 +8,7 @@ import io.github.khopland.pgtasks.test.PostgresExtension;
 import io.github.khopland.pgtasks.test.tck.CoalesceTck;
 import io.github.khopland.pgtasks.test.tck.CompletionTck;
 import io.github.khopland.pgtasks.test.tck.DeadLetterTck;
+import io.github.khopland.pgtasks.test.tck.ExpiryTck;
 import io.github.khopland.pgtasks.test.tck.HousekeepingTck;
 import io.github.khopland.pgtasks.test.tck.OperatorTck;
 import io.github.khopland.pgtasks.test.tck.PushTck;
@@ -127,6 +128,23 @@ class PartitionedStoreTckTest {
 
     @Nested
     class DeadLetter extends DeadLetterTck {
+        @RegisterExtension
+        static PostgresExtension postgres = extension();
+        private PostgresDatabase database;
+
+        @BeforeEach
+        void database(PostgresDatabase database) {
+            this.database = database;
+        }
+
+        @Override
+        protected StoreFixture createFixture() {
+            return partitionedFixture(database);
+        }
+    }
+
+    @Nested
+    class Expiry extends ExpiryTck {
         @RegisterExtension
         static PostgresExtension postgres = extension();
         private PostgresDatabase database;
