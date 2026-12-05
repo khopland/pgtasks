@@ -7,7 +7,7 @@ applies itself.
 
 ## [Unreleased]
 
-## [0.3.0]
+## [0.3.0] - 2026-12-05
 
 > **Pre-1.0 schema & API reset:** `0.3.0` consolidates and redesigns the database schema into a
 > fresh `V001__tasks_schema.sql` (splitting unfinished `pgtasks.queue` from append-only
@@ -489,6 +489,7 @@ The first release: a rewrite of [Skatteetaten's task library](https://github.com
   which lets any extension ship its own SQL files.
 - `pgtasks-bom` to import every module at one version.
 
-[Unreleased]: https://github.com/khopland/pgtasks/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/khopland/pgtasks/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/khopland/pgtasks/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/khopland/pgtasks/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/khopland/pgtasks/releases/tag/v0.1.0

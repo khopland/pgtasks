@@ -5,7 +5,7 @@
   <groupId>io.github.khopland.pgtasks</groupId>
   <artifactId>pgtasks-parent</artifactId>
   <name>pgtasks parent</name>
-  <version>0.3.0-SNAPSHOT</version>
+  <version>0.4.0-SNAPSHOT</version>
   <packaging>pom</packaging>
 
   <description>A task queue in the Postgres database you already run.</description>
@@ -68,7 +68,7 @@
       below. A break made on purpose is added there as an exclude, with a line in CHANGELOG.md,
       so it is a decision and not an accident.
     -->
-    <pgtasks.api.baseline>0.2.0</pgtasks.api.baseline>
+    <pgtasks.api.baseline>0.3.0</pgtasks.api.baseline>
     <japicmp.skip>false</japicmp.skip>
   </properties>
 
@@ -428,67 +428,6 @@
               (<exclude>io.github.khopland.pgtasks.Foo#bar(java.lang.String)</exclude>).
             -->
             <excludes>
-              <!-- #86: extensible public records converted to final classes -->
-              <exclude>io.github.khopland.pgtasks.Creation</exclude>
-              <exclude>io.github.khopland.pgtasks.Task</exclude>
-              <exclude>io.github.khopland.pgtasks.admin.NodeView</exclude>
-              <exclude>io.github.khopland.pgtasks.admin.TaskQuery</exclude>
-              <exclude>io.github.khopland.pgtasks.admin.TaskView</exclude>
-              <exclude>io.github.khopland.pgtasks.admin.TopicStatus</exclude>
-              <exclude>io.github.khopland.pgtasks.spi.TaskStore$NewTask</exclude>
-              <exclude>io.github.khopland.pgtasks.spi.TaskStore$ClaimRequest</exclude>
-              <exclude>io.github.khopland.pgtasks.spi.TaskStore$ClaimedTask</exclude>
-              <exclude>io.github.khopland.pgtasks.spi.TaskStore$Resolution$Finished</exclude>
-              <exclude>io.github.khopland.pgtasks.spi.TaskStore$Resolution$Waiting</exclude>
-              <exclude>io.github.khopland.pgtasks.spring.TaskProperties</exclude>
-              <exclude>io.github.khopland.pgtasks.spring.TaskDashboardProperties</exclude>
-              <exclude>io.github.khopland.pgtasks.spring.TaskEndpointProperties</exclude>
-              <exclude>io.github.khopland.pgtasks.spring.TaskAuditEvent</exclude>
-              <exclude>io.github.khopland.pgtasks.spring.TaskOperationRequest</exclude>
-              <exclude>io.github.khopland.pgtasks.engine.Retry</exclude>
-              <exclude>io.github.khopland.pgtasks.engine.extension.OperatorView$Action</exclude>
-              <exclude>io.github.khopland.pgtasks.recurring.Schedule</exclude>
-              <exclude>io.github.khopland.pgtasks.recurring.Recurring$Status</exclude>
-              <!-- #87: DeadLetterQuery unified into TaskQuery -->
-              <exclude>io.github.khopland.pgtasks.admin.DeadLetterQuery</exclude>
-              <exclude>io.github.khopland.pgtasks.engine.TaskAdmin#deadLetters(java.lang.String,io.github.khopland.pgtasks.admin.DeadLetterQuery,int)</exclude>
-              <exclude>io.github.khopland.pgtasks.engine.TaskAdmin#revive(java.lang.String,io.github.khopland.pgtasks.admin.DeadLetterQuery)</exclude>
-              <exclude>io.github.khopland.pgtasks.engine.TaskAdmin#discard(java.lang.String,io.github.khopland.pgtasks.admin.DeadLetterQuery)</exclude>
-              <!-- #89: ExtensionContext no longer exposes raw TaskStore SPI -->
-              <exclude>io.github.khopland.pgtasks.engine.extension.ExtensionContext#store()</exclude>
-              <!-- Removed LegacyImport -->
-              <exclude>io.github.khopland.pgtasks.postgres.LegacyImport</exclude>
-              <exclude>io.github.khopland.pgtasks.postgres.LegacyImport$Options</exclude>
-              <exclude>io.github.khopland.pgtasks.postgres.LegacyImport$Preview</exclude>
-              <exclude>io.github.khopland.pgtasks.postgres.LegacyImport$Report</exclude>
-              <exclude>io.github.khopland.pgtasks.postgres.LegacyImport$TopicPreview</exclude>
-              <exclude>io.github.khopland.pgtasks.postgres.LegacyImport$TopicReport</exclude>
-              <!-- Pre-1.0 schema, SPI, Retention, ephemeral & partitioned history redesign -->
-              <exclude>io.github.khopland.pgtasks.Outcome</exclude>
-              <exclude>io.github.khopland.pgtasks.Pushed</exclude>
-              <exclude>io.github.khopland.pgtasks.TaskWriter</exclude>
-              <exclude>io.github.khopland.pgtasks.admin.QueueCounts</exclude>
-              <exclude>io.github.khopland.pgtasks.admin.TopicSnapshot</exclude>
-              <exclude>io.github.khopland.pgtasks.engine.EngineHealth$StuckClaim</exclude>
-              <exclude>io.github.khopland.pgtasks.engine.extension.OperatorView$TopicState</exclude>
-              <exclude>io.github.khopland.pgtasks.engine.extension.OperatorView$Column</exclude>
-              <exclude>io.github.khopland.pgtasks.engine.extension.OperatorView$Row</exclude>
-              <exclude>io.github.khopland.pgtasks.spi.ExtensionEntry</exclude>
-              <exclude>io.github.khopland.pgtasks.spi.TaskStore</exclude>
-              <exclude>io.github.khopland.pgtasks.spi.TaskStore$TopicInfo</exclude>
-              <exclude>io.github.khopland.pgtasks.spi.TaskStore$WaitingTask</exclude>
-              <exclude>io.github.khopland.pgtasks.spi.TaskStore$Completion</exclude>
-              <exclude>io.github.khopland.pgtasks.postgres.PostgresTaskStore</exclude>
-              <exclude>io.github.khopland.pgtasks.memory.InMemoryTaskStore</exclude>
-              <exclude>io.github.khopland.pgtasks.engine.TopicOptions</exclude>
-              <exclude>io.github.khopland.pgtasks.engine.GlobalOptions$HousekeepingOptions</exclude>
-              <!-- Shared transport-agnostic OperatorApi extracted into pgtasks-http -->
-              <exclude>io.github.khopland.pgtasks.spring.TaskEndpoint</exclude>
-              <exclude>io.github.khopland.pgtasks.spring.TaskOperation</exclude>
-              <exclude>io.github.khopland.pgtasks.spring.TaskOperationRequest</exclude>
-              <exclude>io.github.khopland.pgtasks.spring.TaskOperationAuthorizer</exclude>
-              <exclude>io.github.khopland.pgtasks.spring.TaskAuditEvent</exclude>
-              <exclude>io.github.khopland.pgtasks.spring.TaskAuditListener</exclude>
             </excludes>
             <!-- Methods added to interfaces only the engine implements aren't breaks; see the script. -->
             <postAnalysisScript>${maven.multiModuleProjectDirectory}/pgtasks-parent/japicmp-engine-implemented.groovy</postAnalysisScript>
