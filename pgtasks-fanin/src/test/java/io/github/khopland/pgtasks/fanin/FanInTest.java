@@ -28,7 +28,8 @@ class FanInTest {
     void fires_join_atomically_once_every_child_completes(TaskStore store) {
         List<String> merged = new CopyOnWriteArrayList<>();
         FanIn fanIn = FanIn.builder()
-            .join("invoice", PARTS, MERGE, FanIn.prefixBefore(":"), key -> "merge:" + key)
+            .join("invoice", PARTS, MERGE, summary -> "merge:" + summary.barrierKey(),
+                join -> join.barrierKeyOf(FanIn.prefixBefore(":")))
             .build();
         try (TaskEngine engine = TaskEngine.builder()
             .store(store)
@@ -55,7 +56,8 @@ class FanInTest {
         AtomicBoolean failThird = new AtomicBoolean(true);
         List<String> merged = new CopyOnWriteArrayList<>();
         FanIn fanIn = FanIn.builder()
-            .join("order", PARTS, MERGE, FanIn.prefixBefore(":"), key -> "ship:" + key)
+            .join("order", PARTS, MERGE, summary -> "ship:" + summary.barrierKey(),
+                join -> join.barrierKeyOf(FanIn.prefixBefore(":")))
             .build();
         try (TaskEngine engine = TaskEngine.builder()
             .store(store)
@@ -80,14 +82,17 @@ class FanInTest {
             assertThat(fanIn.barriers()).singleElement().satisfies(status -> {
                 assertThat(status.rule()).isEqualTo("order");
                 assertThat(status.barrierKey()).isEqualTo("ord-7");
-                assertThat(status.completed()).isEqualTo(2);
+                assertThat(status.succeeded()).isEqualTo(2);
+                assertThat(status.unsuccessful()).isZero();
+                assertThat(status.policy()).isEqualTo(FailurePolicy.Kind.COUNT_TERMINAL);
                 assertThat(status.expected()).isEqualTo(3);
             });
 
             OperatorView view = engine.operatorViews().stream().filter(v -> v.name().equals("fan-in")).findFirst().orElseThrow();
             assertThat(view.rows()).singleElement().satisfies(row -> {
                 assertThat(row.key()).isEqualTo("order/ord-7");
-                assertThat(row.values()).containsEntry("progress", "2 / 3");
+                assertThat(row.values()).containsEntry("finished", "2 / 3").containsEntry("succeeded", "2").containsEntry("failed", "0")
+                    .containsEntry("policy", "count-terminal");
                 assertThat(row.actions()).containsExactlyInAnyOrder("trigger-now", "discard");
             });
 
@@ -106,7 +111,8 @@ class FanInTest {
         AtomicBoolean vetoOnce = new AtomicBoolean(true);
         List<String> merged = new CopyOnWriteArrayList<>();
         FanIn fanIn = FanIn.builder()
-            .join("rollback-test", PARTS, MERGE, FanIn.prefixBefore(":"), key -> key)
+            .join("rollback-test", PARTS, MERGE, summary -> summary.barrierKey(),
+                join -> join.barrierKeyOf(FanIn.prefixBefore(":")))
             .build();
         Extension veto = new Extension() {
             @Override
@@ -148,7 +154,8 @@ class FanInTest {
     void operator_actions_can_trigger_early_or_discard_a_barrier(TaskStore store) throws Exception {
         List<String> merged = new CopyOnWriteArrayList<>();
         FanIn fanIn = FanIn.builder()
-            .join("ops", PARTS, MERGE, FanIn.prefixBefore(":"), key -> key)
+            .join("ops", PARTS, MERGE, summary -> summary.barrierKey(),
+                join -> join.barrierKeyOf(FanIn.prefixBefore(":")))
             .build();
         try (TaskEngine engine = TaskEngine.builder()
             .store(store)
@@ -180,7 +187,8 @@ class FanInTest {
     void high_concurrency_children_complete_barrier_cleanly(TaskStore store) {
         List<String> merged = new CopyOnWriteArrayList<>();
         FanIn fanIn = FanIn.builder()
-            .join("parallel", PARTS, MERGE, FanIn.prefixBefore(":"), key -> "done:" + key)
+            .join("parallel", PARTS, MERGE, summary -> "done:" + summary.barrierKey(),
+                join -> join.barrierKeyOf(FanIn.prefixBefore(":")))
             .barrierTtl(java.time.Duration.ofHours(1))
             .build();
         try (TaskEngine engine = TaskEngine.builder()
@@ -208,7 +216,8 @@ class FanInTest {
         io.github.khopland.pgtasks.spi.ManualClock clock = io.github.khopland.pgtasks.spi.ManualClock.startingNow();
         io.github.khopland.pgtasks.memory.InMemoryTaskStore store = new io.github.khopland.pgtasks.memory.InMemoryTaskStore(clock);
         FanIn fanIn = FanIn.builder()
-            .join("ttl-rule", PARTS, MERGE, FanIn.prefixBefore(":"), key -> key)
+            .join("ttl-rule", PARTS, MERGE, summary -> summary.barrierKey(),
+                join -> join.barrierKeyOf(FanIn.prefixBefore(":")))
             .barrierTtl(java.time.Duration.ofMinutes(10))
             .build();
         try (TaskEngine engine = TaskEngine.builder()
@@ -234,7 +243,7 @@ class FanInTest {
         TopicRef<String> START = TopicRef.of("start-workflow", String.class);
         List<String> merged = new CopyOnWriteArrayList<>();
         FanIn fanIn = FanIn.builder()
-            .join("header-join", PARTS, MERGE, key -> "summary:" + key)
+            .join("header-join", PARTS, MERGE, summary -> "summary:" + summary.barrierKey())
             .build();
         try (TaskEngine engine = TaskEngine.builder()
             .store(store)

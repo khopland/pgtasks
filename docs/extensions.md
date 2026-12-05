@@ -636,11 +636,12 @@ outcomes next to each topic (such as `"1,240 succeeded today"`).
 
 `pgtasks-fanin` coordinates event-driven fan-out / fan-in workflows with zero polling and no extra
 tables. Register a `FanIn` extension (or Spring bean) naming the child topic, the join topic, and
-how to build the join task's payload from the barrier key:
+how to build the join task's payload from the barrier's `JoinSummary`:
 
 ```java
 FanIn fanIn = FanIn.builder()
-    .join("summarize-lines", LINE_ITEM, SUMMARIZE, batchId -> new SummaryRequest(batchId))
+    .join("summarize-lines", LINE_ITEM, SUMMARIZE,
+        summary -> new SummaryRequest(summary.barrierKey(), summary.succeeded(), summary.unsuccessful()))
     .barrierTtl(Duration.ofDays(7)) // optional: automatically expire abandoned barriers
     .build();
 
@@ -650,11 +651,59 @@ List<Creation<LineItem>> creations = FanIn.batch(batchId, items,
 tasks.push(LINE_ITEM, Insertion.APPEND, creations);
 ```
 
+The join task's identifier is the barrier key. A fifth argument sets the rule's options: where the
+barrier key comes from (the `pgtasks.fanin.barrier` header `FanIn.batch` sets, by default, or the
+child's identifier) and its failure policy:
+
+```java
+FanIn.builder()
+    .join("ship-order", PARCEL, SHIP_ORDER, summary -> new Ship(summary.barrierKey()), join -> join
+        .barrierKeyOf(FanIn.prefixBefore(":"))  // "order-42:parcel-3" -> "order-42"
+        .failurePolicy(FailurePolicy.failFast(CANCEL_ORDER, summary -> new Cancel(summary.barrierKey()))))
+    .build();
+```
+
+**Failure policies.** A child *succeeds* when it finishes as succeeded or filtered: a filtered child
+was looked at and had nothing to do, which is a fine result for a barrier. It finishes
+*unsuccessfully* when it leaves the queue any other way:
+
+| Child result (`TaskObserver.Result`) | Outcome | Counts as |
+|---|---|---|
+| `SUCCEEDED`, `FILTERED` | `succeeded`, `filtered` | succeeded |
+| `DISCARDED` (an operator discarded the dead letter) | `failed` | unsuccessful |
+| `CANCELLED` | `cancelled` | unsuccessful |
+| `EXPIRED` (past its deadline before it ran) | `expired` | unsuccessful |
+| any finishing result added in a later release | | unsuccessful |
+| `RETRYING`, `UNAVAILABLE`, `DELAYED`, `SUSPENDED`, `DEAD_LETTERED` | not finished | nothing yet |
+
+A dead letter hasn't finished: it counts once it is revived and succeeds, or is discarded. A child
+made `redundant` by a later push of its identifier isn't reported; the task that replaced it counts
+when it finishes (and, for a header-based rule, only if it was pushed with the barrier header).
+
+| Policy | Pushes |
+|---|---|
+| `FailurePolicy.countTerminal()` (default) | the join once every expected child has finished, succeeded or not; the `JoinSummary` says how many succeeded (`succeeded()`, `allSucceeded()`), how many didn't and how (`unsuccessfulResults()`, such as `{DISCARDED=1, CANCELLED=2}`), and the first that didn't (`firstUnsuccessful()`). |
+| `FailurePolicy.failFast(topic, payload)` | a task to `topic` (identifier: the barrier key) as soon as one child finishes unsuccessfully, exactly once, and closes the barrier: later children are ignored. If every child succeeds, the join is pushed as usual. |
+| `FailurePolicy.waitForSuccess()` | the join only once `expected` children have succeeded, as 0.3 did. An unsuccessful child is counted in the operator view but holds the barrier open until an operator triggers or discards it, or `barrierTtl` drops it. |
+
+The default never leaves a barrier stuck on a child that has left the queue: every way a child can
+finish moves its barrier on, and the join handler sees from the summary whether it got everything.
+(A child still in the queue, such as one waiting in the dead letters, holds its barrier under every
+policy.) Choose `waitForSuccess()` only where
+a join must never run without every part and someone watches the operator view.
+
 - **Transactional, zero-polling join:** `FanIn` tracks each barrier in `extension_data` via
   `PushHook` and `CompletionHook` (serializing concurrent child completions with row locks and
   supporting optional `.barrierTtl(Duration)` so abandoned barriers expire automatically), and
-  pushes the join task with `context.tasks(batch.transaction(), parentId, rootId)` inside the final
-  child's completion transaction (preserving workflow lineage for `admin().flow(...)`).
-- **Operator visibility:** Its `fan-in` operator view shows open barriers, their progress
-  (`completed / expected`), and offers `trigger-now` and `discard` actions in the endpoint and
-  dashboard.
+  pushes the join (or failure) task with `context.tasks(batch.transaction(), parentId, rootId)`
+  inside the completion transaction that closes the barrier (preserving workflow lineage for
+  `admin().flow(...)`). Children discarded or cancelled by an operator and children that expire are
+  counted in that action's or sweep's transaction the same way. A completion that rolls back leaves
+  the barrier as it was.
+- **Operator visibility:** Its `fan-in` operator view shows open barriers with their policy,
+  finished / expected, succeeded and failed counts (by result), and offers `trigger-now` (push the
+  join now, with a `JoinSummary` whose `reason()` is `TRIGGERED`) and `discard` actions in the
+  endpoint and dashboard.
+- **Upgrading from 0.3:** barriers 0.3 stored are read as they are (every child they counted had
+  succeeded) and rewritten in the new format when their next child finishes, so open barriers
+  needn't drain first.
