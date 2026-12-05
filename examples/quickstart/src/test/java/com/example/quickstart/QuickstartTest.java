@@ -16,14 +16,20 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/** The whole flow on a real Postgres, embedded by pgtasks-test, so the test needs no Docker. */
+/**
+ * The whole flow on a real Postgres, embedded by pgtasks-test, so the test needs no Docker. The
+ * context is closed when the class is done, while the database still runs, instead of racing the
+ * database's JVM shutdown hook.
+ */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {"quickstart.follow-up-delay=1s", "pgtasks.topics.welcome.retry.first-backoff=100ms"})
+@DirtiesContext
 class QuickstartTest {
 
     static final PostgresDatabase DATABASE = TestPostgres.createDatabase();
