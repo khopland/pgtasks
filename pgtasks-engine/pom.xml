@@ -150,6 +150,10 @@
                    access between them fails. -->
               <useModulePath>false</useModulePath>
               <trimStackTrace>false</trimStackTrace>
+              <!-- Fray schedules one thread at a time per JVM; forking per core runs each *FrayTest
+                   class in parallel and keeps each fork's replay report in its own directory. -->
+              <forkCount>1C</forkCount>
+              <argLine>@{argLine} -Dfray.workDir=${project.build.directory}/fray/fray-report/fork-${surefire.forkNumber}</argLine>
               <includes>
                 <include>**/*FrayTest.java</include>
               </includes>

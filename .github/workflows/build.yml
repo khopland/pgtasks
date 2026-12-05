@@ -1,10 +1,12 @@
 # Builds and tests every module on Linux, including the store TCK and the engine's Postgres
-# tests on an embedded Postgres (no Docker needed). The build job runs on the default Postgres
-# (embedded-postgres-binaries.version in pgtasks-parent); the postgres job repeats the
-# Postgres-dependent modules on every other supported major version, and the examples job builds
-# the examples against this commit. On main, once those pass, the release-draft job keeps a draft
-# GitHub release for the newest version in CHANGELOG.md; publishing it starts the release workflow
-# (RELEASING.md).
+# tests on an embedded Postgres (no Docker needed). The deps job warms one unified Maven repository
+# cache for the run (a ~5s lookup when pom.xml files haven't changed, or a single-runner delta
+# fetch when they have) so parallel jobs never hammer Maven Central together and trigger HTTP 429s.
+# The build job runs on the default Postgres (embedded-postgres-binaries.version in pgtasks-parent);
+# the postgres job repeats the Postgres-dependent modules on every other supported major version,
+# and the examples job builds the examples against this commit. On main, once those pass, the
+# release-draft job keeps a draft GitHub release for the newest version in CHANGELOG.md; publishing
+# it starts the release workflow (RELEASING.md).
 name: build
 
 on:
@@ -20,8 +22,79 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Retry HTTP 429 / 5xx responses with backoff and cap per-JVM download concurrency (also applies
+  # to the standalone builds under examples/, which don't read the root .mvn/maven.config).
+  MAVEN_OPTS: >-
+    -Daether.transport.http.retryHandler.count=6
+    -Daether.transport.http.retryHandler.interval=2000
+    -Daether.transport.http.retryHandler.intervalMax=30000
+    -Daether.transport.http.retryHandler.serviceUnavailable=429,500,502,503,504
+    -Dmaven.artifact.threads=3
+
 jobs:
+  # Warms one complete Maven cache covering all modules, profiles (coverage, release, fray), extra
+  # Postgres binary versions, japicmp baselines, and standalone examples. Downstream jobs only
+  # restore this cache, eliminating both cache-key write contention and 7-way cold-cache 429 bursts.
+  deps:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check Maven cache
+        id: cache-check
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}
+          lookup-only: true
+      - name: Restore previous Maven cache
+        if: steps.cache-check.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ runner.os }}-${{ runner.arch }}-
+      - if: steps.cache-check.outputs.cache-hit != 'true'
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Resolve all dependencies and plugins
+        if: steps.cache-check.outputs.cache-hit != 'true'
+        run: |
+          # Install snapshot without tests/japicmp: pulls main, test, and annotation processor deps
+          # (Error Prone, NullAway, Spring Boot, etc.) and lets examples resolve the snapshot.
+          mvn -B -ntp -T 1C install -DskipTests -Djapicmp.skip=true -Pcoverage
+          # Pull plugins for coverage, release, fray, and release-check's versions plugin.
+          mvn -B -ntp -T 1C dependency:resolve-plugins -Pcoverage,release,fray
+          mvn -B -ntp org.codehaus.mojo:versions-maven-plugin:2.19.1:help >/dev/null
+          # Pull japicmp baseline jars and Groovy script engine without failing deps on API breaks.
+          mvn -B -ntp -T 1C japicmp:cmp >/dev/null 2>&1 || true
+          # Pull embedded Postgres binaries for the extra matrix versions.
+          for pg in 18 19; do
+            mvn -B -ntp dependency:resolve -pl pgtasks-postgres -Dpgtasks.test.postgres.version="$pg"
+          done
+          # Pull standalone example dependencies (Spring Boot, Testcontainers, plugins, etc.).
+          version=$(sed -n 's:.*<version>\(.*\)</version>.*:\1:p' pom.xml | head -n 1)
+          for example in examples/*/; do
+            echo "::group::$example"
+            mvn -B -ntp package -DskipTests -f "$example" -Dpgtasks.version="$version"
+            echo "::endgroup::"
+          done
+          # Never cache this repo's own SNAPSHOT artifacts or negative-cache .lastUpdated markers.
+          rm -rf ~/.m2/repository/io/github/khopland/pgtasks/*/*-SNAPSHOT
+          find ~/.m2/repository -name '*.lastUpdated' -delete
+      - name: Save Maven cache
+        if: steps.cache-check.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}
+
   build:
+    needs: deps
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -30,9 +103,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-          cache: maven
+      - uses: actions/cache/restore@v6
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ runner.os }}-${{ runner.arch }}-
       - name: Build and test
-        run: mvn -B -ntp clean install
+        run: mvn -B -ntp -T 1C install
       - name: Keep test reports
         if: failure()
         uses: actions/upload-artifact@v7
@@ -46,6 +124,7 @@ jobs:
   # more often over a JDK 25 virtual thread bug, where a timed sleep or park wakes seconds late
   # (JDK-8370887).
   coverage:
+    needs: deps
     runs-on: ubuntu-latest
     timeout-minutes: 30
     continue-on-error: true
@@ -55,9 +134,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-          cache: maven
+      - uses: actions/cache/restore@v6
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ runner.os }}-${{ runner.arch }}-
       - name: Tests with coverage
-        run: mvn -B -ntp verify -Pcoverage -Dmaven.test.failure.ignore=true
+        run: mvn -B -ntp -T 1C verify -Pcoverage -Dmaven.test.failure.ignore=true -Djapicmp.skip=true
       - name: Coverage summary
         if: always()
         run: |
@@ -90,6 +174,7 @@ jobs:
   # The release profile without signing or uploading, so a Javadoc or pom problem shows up here
   # and not when a tag is pushed. The enforcer needs a release version; 0.0.0 is never published.
   release-check:
+    needs: deps
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -98,15 +183,21 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-          cache: maven
+      - uses: actions/cache/restore@v6
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ runner.os }}-${{ runner.arch }}-
       - name: Check the newest version in CHANGELOG.md
         run: bash .github/scripts/release-version.sh
       - name: Build the release artifacts
         run: |
           mvn -B -ntp org.codehaus.mojo:versions-maven-plugin:2.19.1:set -DnewVersion=0.0.0 -DprocessAllModules -DgenerateBackupPoms=false
-          mvn -B -ntp -Prelease verify -DskipTests -Dgpg.skip
+          mvn -B -ntp -T 1C -Prelease verify -DskipTests -Dgpg.skip
 
   postgres:
+    needs: deps
     name: postgres ${{ matrix.postgres }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -121,12 +212,19 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-          cache: maven
+      - uses: actions/cache/restore@v6
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ runner.os }}-${{ runner.arch }}-
       - name: Test on Postgres ${{ matrix.postgres }}
-        run: >-
-          mvn -B -ntp verify
-          -pl pgtasks-postgres,pgtasks-engine,pgtasks-spring-boot-starter,pgtasks-rate-limit,pgtasks-recurring,pgtasks-rollup -am
-          -Dpgtasks.test.postgres.version=${{ matrix.postgres }}
+        run: |
+          modules=pgtasks-postgres,pgtasks-engine,pgtasks-spring-boot-starter,pgtasks-rate-limit,pgtasks-recurring,pgtasks-rollup
+          mvn -B -ntp -T 1C install -DskipTests -Djapicmp.skip=true -pl "$modules" -am \
+            -Dpgtasks.test.postgres.version=${{ matrix.postgres }}
+          mvn -B -ntp -T 1C test -pl "$modules" \
+            -Dpgtasks.test.postgres.version=${{ matrix.postgres }}
       - name: Keep test reports
         if: failure()
         uses: actions/upload-artifact@v7
@@ -140,6 +238,7 @@ jobs:
   # request rather than a reader's first run. order-service's Postgres test uses Testcontainers,
   # which finds the runner's Docker.
   examples:
+    needs: deps
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -148,9 +247,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-          cache: maven
+      - uses: actions/cache/restore@v6
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ runner.os }}-${{ runner.arch }}-
       - name: Install the snapshot
-        run: mvn -B -ntp install -DskipTests
+        run: mvn -B -ntp -T 1C install -DskipTests -Djapicmp.skip=true
       - name: Build and test the examples
         run: |
           # The aggregator has no parent, so its first <version> is the project's.
@@ -170,7 +274,9 @@ jobs:
 
   fray:
     # Explores thread interleavings of the engine's coordination code (the *FrayTest classes) on
-    # Fray's instrumented JDK, which the plugin downloads into target/fray.
+    # Fray's instrumented JDK, which the plugin prepares in target/fray. The instrumented JDK is
+    # cached per Fray version and the *FrayTest classes run across parallel Surefire forks.
+    needs: deps
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -179,11 +285,26 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-          cache: maven
+      - uses: actions/cache/restore@v6
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ runner.os }}-${{ runner.arch }}-
+      - name: Read Fray version
+        id: fray-version
+        run: echo "version=$(sed -n 's:.*<fray.version>\(.*\)</fray.version>.*:\1:p' pgtasks-engine/pom.xml)" >> "$GITHUB_OUTPUT"
+      - name: Cache Fray instrumented JDK
+        uses: actions/cache@v6
+        with:
+          path: |
+            pgtasks-engine/target/fray/fray-java
+            pgtasks-engine/target/fray/fray-jvmti
+          key: fray-jdk-${{ runner.os }}-${{ runner.arch }}-java25-${{ steps.fray-version.outputs.version }}
       - name: Fray tests
-        run: >-
-          mvn -B -ntp verify -pl pgtasks-engine -am -Pfray
-          -Dtest='*FrayTest' -Dsurefire.failIfNoSpecifiedTests=false
+        run: |
+          mvn -B -ntp -T 1C install -DskipTests -Djapicmp.skip=true -pl pgtasks-engine -am
+          mvn -B -ntp test -pl pgtasks-engine -Pfray
       - name: Keep Fray reports
         if: failure()
         uses: actions/upload-artifact@v7

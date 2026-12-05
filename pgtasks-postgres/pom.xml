@@ -94,6 +94,14 @@
           </execution>
         </executions>
       </plugin>
+      <!-- Each fork starts its own embedded Postgres on its own port and temp dir, so classes run cleanly in parallel. -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <configuration>
+          <forkCount>2</forkCount>
+        </configuration>
+      </plugin>
     </plugins>
   </build>
 </project>

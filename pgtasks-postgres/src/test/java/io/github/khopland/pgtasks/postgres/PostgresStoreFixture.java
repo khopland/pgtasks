@@ -8,13 +8,16 @@ import io.github.khopland.pgtasks.SchemaMode;
 import io.github.khopland.pgtasks.spi.TaskStore;
 import io.github.khopland.pgtasks.test.PostgresDatabase;
 import io.github.khopland.pgtasks.test.PostgresExtension;
+import io.github.khopland.pgtasks.test.TestPostgres;
 import io.github.khopland.pgtasks.test.tck.StoreFixture;
 
 /** The TCK fixture for Postgres. Time moves by backdating the timestamps the store compares against now(). */
 class PostgresStoreFixture extends StoreFixture {
 
+    static final String MIGRATED_TEMPLATE = "migrated-default";
+
     static PostgresExtension extension() {
-        return PostgresExtension.migrated(database -> TaskSchema.migrate(database.dataSource()));
+        return PostgresExtension.migrated(MIGRATED_TEMPLATE, database -> TaskSchema.migrate(database.dataSource()));
     }
 
     /** A schema name other than the default, for the drained pass: every statement must follow the configured name. */
@@ -54,9 +57,18 @@ class PostgresStoreFixture extends StoreFixture {
         }
     }
 
-    static PostgresStoreFixture create(PostgresDatabase database, QueueStatistics statistics) {
+    static PostgresStoreFixture create(QueueStatistics statistics) {
         return switch (statistics) {
-            case FRESH -> new PostgresStoreFixture(database);
+            case FRESH -> {
+                PostgresDatabase database = TestPostgres.createDatabase(MIGRATED_TEMPLATE,
+                    db -> TaskSchema.migrate(db.dataSource()));
+                yield new PostgresStoreFixture(database) {
+                    @Override
+                    public void close() {
+                        database.close();
+                    }
+                };
+            }
             case DRAINED, EMPTIED -> {
                 DrainedQueue drained = DrainedQueue.create(statistics.schema, statistics == QueueStatistics.EMPTIED);
                 PostgresStoreFixture fixture = new PostgresStoreFixture(drained.database(), drained.dataSource(), drained.schema()) {
@@ -74,6 +86,7 @@ class PostgresStoreFixture extends StoreFixture {
                     try {
                         fixture.store.prepare();
                     } catch (SQLException e) {
+                        fixture.close();
                         throw new IllegalStateException(e);
                     }
                 }
