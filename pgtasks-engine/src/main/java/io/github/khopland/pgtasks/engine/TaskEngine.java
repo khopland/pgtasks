@@ -17,6 +17,7 @@ import java.util.Optional;
 import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 import java.util.random.RandomGenerator;
@@ -55,10 +56,12 @@ import org.slf4j.LoggerFactory;
  * registers the node, creates every topic registered by name, and starts one poll loop per topic
  * it runs, plus housekeeping.
  *
- * <p>Which topics it runs follows the store: every topic registered by name that the store has. A
- * topic deleted on any node is broadcast, and every node also compares the store's topics with
- * what it runs on each heartbeat, so a lost notification delays a change by at most one
- * heartbeat. A deleted topic's running batches finish, and nothing more is claimed from it.
+ * <p>Which topics it runs follows the store: every topic registered by name that the store has,
+ * except those {@link TaskEngineBuilder#excludeTopics excluded} on this node, which stay
+ * registered and pushable but have no worker here. A topic deleted on any node is broadcast, and
+ * every node also compares the store's topics with what it runs on each heartbeat, so a lost
+ * notification delays a change by at most one heartbeat. A deleted topic's running batches
+ * finish, and nothing more is claimed from it.
  *
  * <p>Built with {@link #builder()}. Producers use {@link #tasks()}, operators {@link #admin()}.
  * Every method throws only unchecked exceptions.
@@ -77,6 +80,10 @@ public final class TaskEngine implements AutoCloseable {
     private final Map<String, TopicWorker<?>> workersByName = new ConcurrentHashMap<>();
     private final Map<Integer, TopicWorker<?>> workersById = new ConcurrentHashMap<>();
     private final Map<Long, Integer> held = new ConcurrentHashMap<>();
+    /** What a {@link TaskTester} changes on this node's workers. */
+    private final TesterControls testerControls = new TesterControls();
+    /** The topics registered by name that this node doesn't process; see {@link TaskEngineBuilder#excludeTopics}. */
+    private Set<String> excluded = Set.of();
     /** Guards starting and stopping workers. */
     private final Object topicsLock = new Object();
     /** Serializes reconciles, each from reading the topics to its last change. */
@@ -154,6 +161,11 @@ public final class TaskEngine implements AutoCloseable {
         return this;
     }
 
+    TaskEngine withExcluded(Collection<String> topics) {
+        this.excluded = Collections.unmodifiableSet(new TreeSet<>(topics));
+        return this;
+    }
+
     TaskEngine withVersion(@Nullable String version) {
         this.version = version;
         return this;
@@ -187,6 +199,20 @@ public final class TaskEngine implements AutoCloseable {
     /** Whether this node's configuration registers the topic by name. */
     boolean registersByName(String topic) {
         return topicsByName.containsKey(topic);
+    }
+
+    /**
+     * The topics this node registers but doesn't process, as {@link TaskEngineBuilder#includeTopics}
+     * and {@link TaskEngineBuilder#excludeTopics} selected them, by name; empty when it processes
+     * every topic it registers. They exist in the store and take pushes; other nodes process them.
+     */
+    public Set<String> excludedTopics() {
+        return excluded;
+    }
+
+    /** Whether this node runs a worker for the topic, once it has started: registered by name and not excluded. */
+    private boolean processes(String topic) {
+        return topicsByName.containsKey(topic) && !excluded.contains(topic);
     }
 
     /**
@@ -352,6 +378,10 @@ public final class TaskEngine implements AutoCloseable {
             reloads().forEach(ChannelReload::open);
             keeper.start();
             started = true;
+            if (!excluded.isEmpty()) {
+                LOGGER.info("This node processes {} of its {} topics; not {}, which other nodes process", topics.size() - excluded.size(),
+                    topics.size(), excluded);
+            }
             reconcileTopics();
         } catch (Exception | Error e) {
             if (started) {
@@ -400,7 +430,7 @@ public final class TaskEngine implements AutoCloseable {
             }
             Map<String, TaskStore.TopicInfo> wanted = new HashMap<>();
             for (TaskStore.TopicInfo info : registered) {
-                if (topicsByName.containsKey(info.name())) {
+                if (processes(info.name())) {
                     wanted.put(info.name(), info);
                 }
             }
@@ -421,7 +451,7 @@ public final class TaskEngine implements AutoCloseable {
     private void launch(TaskStore.TopicInfo info) throws Exception {
         Topic<?> topic = decorated(Objects.requireNonNull(topicsByName.get(info.name()), info.name()));
         directory.register(info.name(), info.id());
-        TopicWorker<?> worker = new TopicWorker<>(topic, info.id(), running(core));
+        TopicWorker<?> worker = new TopicWorker<>(topic, info.id(), running(core), testerControls);
         workersByName.put(info.name(), worker);
         workersById.put(info.id(), worker);
         worker.start();
@@ -516,6 +546,10 @@ public final class TaskEngine implements AutoCloseable {
 
     TaskStore store() {
         return store;
+    }
+
+    TesterControls testerControls() {
+        return testerControls;
     }
 
     EngineSettings settings() {

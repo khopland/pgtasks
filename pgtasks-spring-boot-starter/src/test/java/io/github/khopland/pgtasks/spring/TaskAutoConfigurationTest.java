@@ -18,6 +18,7 @@ import io.github.khopland.pgtasks.engine.EngineFixture;
 import io.github.khopland.pgtasks.engine.TaskConfigurer;
 import io.github.khopland.pgtasks.engine.TaskEngine;
 import io.github.khopland.pgtasks.engine.TaskGlobals;
+import io.github.khopland.pgtasks.engine.TaskTester;
 import io.github.khopland.pgtasks.engine.extension.Extension;
 import io.github.khopland.pgtasks.engine.extension.ExtensionContext;
 import io.github.khopland.pgtasks.engine.extension.SettingKey;
@@ -211,6 +212,53 @@ class TaskAutoConfigurationTest {
             });
         postgres().withUserConfiguration(Modules.class).withPropertyValues("pgtasks.schema=Shop-Tasks").run(context ->
             assertThat(context).hasFailed().getFailure().rootCause().hasMessageContaining("Not a valid schema name for pgtasks: 'Shop-Tasks'"));
+    }
+
+    @Test
+    void processing_properties_choose_the_topics_this_deployment_runs() {
+        memory().withUserConfiguration(Modules.class)
+            .withPropertyValues("pgtasks.processing.exclude=assessment", "pgtasks.testing=true")
+            .run(context -> {
+                assertThat(context).hasNotFailed();
+                TaskProperties properties = context.getBean(TaskProperties.class);
+                assertThat(properties.processing().exclude()).containsExactly("assessment");
+                assertThat(properties.processing().include()).isEmpty();
+                TaskEngine engine = context.getBean(TaskEngine.class);
+                assertThat(engine.processing()).containsExactly("notify");
+                assertThat(engine.excludedTopics()).containsExactly("assessment");
+                // Still registered and pushable: another deployment runs it.
+                context.getBean(Tasks.class).independently().push(ASSESSMENT, "a", "queued");
+                TaskTester tester = context.getBean(TaskTester.class);
+                tester.awaitIdle();
+                assertThat(tester.counts(ASSESSMENT).ready()).isEqualTo(1);
+            });
+        memory().withUserConfiguration(Modules.class)
+            .withPropertyValues("pgtasks.processing.include[0]=notify", "pgtasks.processing.include[1]=assess*")
+            .run(context -> assertThat(context.getBean(TaskEngine.class).processing()).containsExactlyInAnyOrder("notify", "assessment"));
+        memory().withUserConfiguration(Modules.class)
+            .withPropertyValues("pgtasks.processing.include=*", "pgtasks.processing.exclude=notify")
+            .run(context -> assertThat(context.getBean(TaskEngine.class).processing()).containsExactly("assessment"));
+    }
+
+    @Test
+    void processing_properties_do_not_collide_with_a_topic_named_include() {
+        TopicRef<String> include = TopicRef.of("include", String.class);
+        memory().withUserConfiguration(Modules.class)
+            .withBean("includeTasks", TaskConfigurer.class, () -> tasks -> tasks.topic(include, batch -> batch.decide(task -> Decision.success())))
+            .withPropertyValues("pgtasks.topics.include.concurrency=2", "pgtasks.processing.include=include")
+            .run(context -> {
+                assertThat(context).hasNotFailed();
+                TaskEngine engine = context.getBean(TaskEngine.class);
+                assertThat(engine.processing()).containsExactly("include");
+                assertThat(setting(engine, "include", "concurrency").value()).isEqualTo("2");
+            });
+    }
+
+    @Test
+    void a_processing_entry_that_matches_no_topic_fails_startup() {
+        memory().withUserConfiguration(Modules.class).withPropertyValues("pgtasks.processing.exclude=asessment").run(context ->
+            assertThat(context).hasFailed().getFailure().rootCause()
+                .hasMessageContaining("excludeTopics: 'asessment' matches no topic this node registers with a handler"));
     }
 
     @Test

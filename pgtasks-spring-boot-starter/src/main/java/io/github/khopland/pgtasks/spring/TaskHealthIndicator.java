@@ -72,6 +72,10 @@ public class TaskHealthIndicator extends AbstractHealthIndicator {
             .withDetail("heartbeatAge", String.valueOf(health.heartbeatAge()))
             .withDetail("notifications", health.notifications().name().toLowerCase(Locale.ROOT))
             .withDetail("stuckClaims", health.stuck().size());
+        if (!engine.excludedTopics().isEmpty()) {
+            // Left to other deployments (pgtasks.processing.*): their backlog here is no concern of this node's.
+            builder.withDetail("notProcessing", engine.excludedTopics());
+        }
         if (!health.stuck().isEmpty()) {
             builder.withDetail("stuck", health.stuck().stream().limit(STUCK_SHOWN).map(stuck -> {
                 Map<String, Object> claim = new LinkedHashMap<>();

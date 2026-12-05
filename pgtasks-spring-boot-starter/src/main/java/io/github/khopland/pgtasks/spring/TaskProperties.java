@@ -22,6 +22,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * pgtasks:
  *   topics:
  *     assessment: { concurrency: 16, retry.give-up-after: 2d }
+ *   processing:
+ *     exclude: [assessment]       # another deployment runs it
  * </pre>
  *
  * A topic that no configurer defines, or an unknown setting, fails startup.
@@ -122,6 +124,68 @@ public final class TaskProperties {
     }
 
     /**
+     * Which of the registered topics this node processes, under {@code pgtasks.processing.*}: for
+     * one application deployed several times over, each deployment processing its own share. Not
+     * under {@code pgtasks.topics}, whose keys are topic names: a topic may be called include.
+     */
+    public static final class Processing {
+
+        /**
+         * Processes only these of the registered topics, each a topic name or a pattern in which *
+         * stands for any characters, such as reports.*; empty for every topic. The others stay
+         * registered and take pushes, and other deployments process them. One that matches no
+         * topic fails startup.
+         */
+        private final List<String> include;
+
+        /**
+         * Doesn't process these of the registered topics, by name or pattern as in include; wins
+         * over include. They stay registered and take pushes, and other deployments process them.
+         * One that matches no topic fails startup.
+         */
+        private final List<String> exclude;
+
+        @ConstructorBinding
+        Processing(@Nullable List<String> include, @Nullable List<String> exclude) {
+            this.include = include == null ? List.of() : List.copyOf(include);
+            this.exclude = exclude == null ? List.of() : List.copyOf(exclude);
+        }
+
+        /** Every registered topic. */
+        public static Processing defaults() {
+            return new Processing(List.of(), List.of());
+        }
+
+        /**
+         * Processes only these topics, by name or pattern with {@code *} (such as reports.*); empty
+         * for every registered topic. The others stay registered and take pushes.
+         */
+        public List<String> include() {
+            return include;
+        }
+
+        /** Doesn't process these topics, by name or pattern; wins over {@link #include()}. */
+        public List<String> exclude() {
+            return exclude;
+        }
+
+        @Override
+        public boolean equals(@Nullable Object other) {
+            return other instanceof Processing that && include.equals(that.include) && exclude.equals(that.exclude);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(include, exclude);
+        }
+
+        @Override
+        public String toString() {
+            return "Processing[include=" + include + ", exclude=" + exclude + "]";
+        }
+    }
+
+    /**
      * False for a node that only pushes tasks: it applies the schema and registers its configured
      * topics, so its pushes work whichever node starts first, but it processes nothing, runs no
      * housekeeping and listens for no notifications. Other nodes, with it true, run the topics.
@@ -217,6 +281,15 @@ public final class TaskProperties {
     /** Maximum encoded payload length in characters allowed on any push, coalesce, or merge; null or 0 for unlimited. */
     private final @Nullable Integer maxPayloadLength;
 
+    /**
+     * Which registered topics this node processes: processing.include (only these) and
+     * processing.exclude (not these), each a list of topic names or patterns with *, such as
+     * reports.*; exclude wins. A name that matches no topic fails startup. The topics left out
+     * stay registered and take pushes; this node claims none of their tasks and isn't woken for
+     * them, and still runs housekeeping. Both empty: every topic.
+     */
+    private final Processing processing;
+
     @ConstructorBinding
     TaskProperties(
         @DefaultValue("true") boolean enabled,
@@ -234,7 +307,8 @@ public final class TaskProperties {
         @Nullable List<String> mdcHeaders,
         @Nullable Map<String, String> extensions,
         @Nullable History history,
-        @Nullable Integer maxPayloadLength
+        @Nullable Integer maxPayloadLength,
+        @Nullable Processing processing
     ) {
         this.enabled = enabled;
         this.store = Objects.requireNonNull(store, "store");
@@ -252,6 +326,7 @@ public final class TaskProperties {
         this.extensions = extensions == null ? Map.of() : Map.copyOf(extensions);
         this.history = history == null ? History.defaults() : history;
         this.maxPayloadLength = maxPayloadLength;
+        this.processing = processing == null ? Processing.defaults() : processing;
     }
 
     /** Whether this node processes topics, runs housekeeping, and listens for notifications. */
@@ -334,6 +409,11 @@ public final class TaskProperties {
         return maxPayloadLength;
     }
 
+    /** Which registered topics this node processes. */
+    public Processing processing() {
+        return processing;
+    }
+
     /** As the engine builder takes them: {@code topics.<topic>.<setting>} and {@code extensions.<setting>}. */
     public Map<String, String> overrides() {
         Map<String, String> overrides = new TreeMap<>();
@@ -360,13 +440,14 @@ public final class TaskProperties {
             && mdcHeaders.equals(that.mdcHeaders)
             && extensions.equals(that.extensions)
             && history.equals(that.history)
-            && Objects.equals(maxPayloadLength, that.maxPayloadLength);
+            && Objects.equals(maxPayloadLength, that.maxPayloadLength)
+            && processing.equals(that.processing);
     }
 
     @Override
     public int hashCode() {
         return Objects.hash(enabled, store, schemaMode, schema, node, heartbeat, nodeExpiry, notifications,
-            shutdownTimeout, topics, testing, version, mdcHeaders, extensions, history, maxPayloadLength);
+            shutdownTimeout, topics, testing, version, mdcHeaders, extensions, history, maxPayloadLength, processing);
     }
 
     @Override
@@ -375,6 +456,6 @@ public final class TaskProperties {
             + ", node=" + node + ", heartbeat=" + heartbeat + ", nodeExpiry=" + nodeExpiry + ", notifications=" + notifications
             + ", shutdownTimeout=" + shutdownTimeout + ", topics=" + topics + ", testing=" + testing + ", version=" + version
             + ", mdcHeaders=" + mdcHeaders + ", extensions=" + extensions + ", history=" + history
-            + ", maxPayloadLength=" + maxPayloadLength + "]";
+            + ", maxPayloadLength=" + maxPayloadLength + ", processing=" + processing + "]";
     }
 }
