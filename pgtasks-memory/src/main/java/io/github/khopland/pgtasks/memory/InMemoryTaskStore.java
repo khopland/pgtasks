@@ -977,7 +977,7 @@ public final class InMemoryTaskStore implements TaskStore {
             .payloadType(task.payloadType())
             .output(task.output())
             .error(task.error())
-            .previousOutcome(task.previousOutcome())
+            .previousOutcome(task.previousOutcome() == null ? null : Outcome.of(task.previousOutcome()))
             .completedAt(task.completedAt())
             .failures(0)
             .headers(task.headers())

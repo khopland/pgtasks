@@ -888,7 +888,7 @@ public final class OperatorApi {
         task.put("payload", shown || view.payload() == null ? view.payload() : HIDDEN);
         task.put("output", shown || view.output() == null ? view.output() : HIDDEN);
         task.put("error", view.error() == null ? null : shown ? StoredError.parse(view.error()) : StoredError.typeOnly(view.error(), HIDDEN));
-        task.put("previousOutcome", view.previousOutcome());
+        task.put("previousOutcome", view.previousOutcome() == null ? null : view.previousOutcome().label());
         task.put("failures", view.failures());
         task.put("firstFailedAt", text(view.firstFailedAt()));
         task.put("createdAt", text(view.createdAt()));

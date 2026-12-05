@@ -12,8 +12,10 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import io.github.khopland.pgtasks.Insertion;
+import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.Pushed;
 import io.github.khopland.pgtasks.admin.QueueCounts;
+import io.github.khopland.pgtasks.admin.QueueState;
 import io.github.khopland.pgtasks.admin.TaskView;
 import io.github.khopland.pgtasks.spi.StoreTransaction;
 import io.github.khopland.pgtasks.spi.TaskStore;
@@ -210,7 +212,13 @@ public abstract class PushTck extends StoreTck {
         assertThat(fixture.state(dead)).isEqualTo("redundant");
         assertThat(fixture.state(parked)).isEqualTo("redundant");
         assertThat(fixture.state(running)).isEqualTo("active");
-        assertThat(fixture.view(succeeded).orElseThrow().previousOutcome()).isEqualTo("succeeded");
+        TaskView replaced = fixture.view(succeeded).orElseThrow();
+        assertThat(replaced.previousOutcome()).isEqualTo(Outcome.SUCCEEDED);
+        assertThat(replaced.outcome()).isEqualTo(Outcome.REDUNDANT);
+        assertThat(replaced.queueState()).isNull();
+        TaskView active = fixture.view(running).orElseThrow();
+        assertThat(active.queueState()).isEqualTo(QueueState.ACTIVE);
+        assertThat(active.outcome()).isNull();
     }
 
     @Test

@@ -531,4 +531,80 @@ class CoalesceAndMergeTest {
             .hasMessageContaining("keep-last-output")
             .hasMessageContaining("true or false");
     }
+
+    @Test
+    void versioned_codec_receives_stored_payload_type_on_merge_and_execution() {
+        InMemoryTaskStore store = new InMemoryTaskStore();
+        TopicRef<String> versioned = TopicRef.of("versioned", String.class);
+        io.github.khopland.pgtasks.PayloadCodec<String> v1Codec = new io.github.khopland.pgtasks.PayloadCodec<>() {
+            @Override
+            public String encode(String payload) {
+                return payload;
+            }
+
+            @Override
+            public String decode(String data) {
+                throw new AssertionError("expected 2-arg decode(data, payloadType)");
+            }
+
+            @Override
+            public String decode(String data, String payloadType) {
+                return payloadType + ":" + data;
+            }
+
+            @Override
+            public String type() {
+                return "schema/v1";
+            }
+        };
+        io.github.khopland.pgtasks.PayloadCodec<String> v2Codec = new io.github.khopland.pgtasks.PayloadCodec<>() {
+            @Override
+            public String encode(String payload) {
+                return payload;
+            }
+
+            @Override
+            public String decode(String data) {
+                throw new AssertionError("expected 2-arg decode(data, payloadType)");
+            }
+
+            @Override
+            public String decode(String data, String payloadType) {
+                return ("schema/v1".equals(payloadType) ? "migrated-v1:" : payloadType + ":") + data;
+            }
+
+            @Override
+            public String type() {
+                return "schema/v2";
+            }
+        };
+
+        // Producer on v1 prepares the topic (without starting workers) and pushes two waiting tasks before upgrade to v2.
+        try (TaskEngine v1Engine = TaskEngine.builder()
+            .store(store)
+            .codec(String.class, v1Codec)
+            .configure(tasks -> tasks.eachTask(versioned, task -> { }))
+            .build()) {
+            v1Engine.prepare();
+            v1Engine.tasks().independently().push(versioned, "plain", "old-body");
+            v1Engine.tasks().independently().push(versioned, "merged", "part-a");
+        }
+
+        List<String> handled = new CopyOnWriteArrayList<>();
+        try (TaskEngine v2Engine = TaskEngine.builder()
+            .store(store)
+            .codec(String.class, v2Codec)
+            .configure(tasks -> tasks.eachTask(versioned, task -> handled.add(task.identifier() + "=" + task.payload())))
+            .build()) {
+            // Merge decodes the existing v1 payload using its stored payload_type ("schema/v1") before merging!
+            v2Engine.tasks().independently().merge(versioned, "merged", "part-b", (a, b) -> a + "+" + b);
+            v2Engine.start();
+            TaskTester.of(v2Engine).drain(versioned);
+        }
+
+        assertThat(handled).containsExactlyInAnyOrder(
+            "plain=migrated-v1:old-body",
+            "merged=schema/v2:migrated-v1:part-a+part-b"
+        );
+    }
 }

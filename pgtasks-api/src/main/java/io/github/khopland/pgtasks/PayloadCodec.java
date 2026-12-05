@@ -33,6 +33,15 @@ public interface PayloadCodec<T> {
     /** The payload stored as this text. A codec that can't decode it throws, and the task becomes a dead letter at once. */
     T decode(String data);
 
+    /**
+     * Decodes {@code data} using the {@code payload_type} stored when the task was written (or
+     * {@code null} if none was stored), allowing versioned codecs to dispatch across schema
+     * versions. Defaults to {@link #decode(String)}.
+     */
+    default T decode(String data, @Nullable String payloadType) {
+        return decode(data);
+    }
+
     /** Stored in {@code payload_type}, for versioning. {@code null} by default. */
     default @Nullable String type() {
         return null;
@@ -82,8 +91,17 @@ public interface PayloadCodec<T> {
 
             @Override
             public T decode(String data) {
+                return delegate.decode(decompress(data));
+            }
+
+            @Override
+            public T decode(String data, @Nullable String payloadType) {
+                return delegate.decode(decompress(data), payloadType);
+            }
+
+            private String decompress(String data) {
                 if (!data.startsWith(GZIP_PREFIX)) {
-                    return delegate.decode(data);
+                    return data;
                 }
                 byte[] compressed;
                 try {
@@ -104,7 +122,7 @@ public interface PayloadCodec<T> {
                 } catch (IOException e) {
                     throw new IllegalArgumentException("Could not decompress payload: " + e.getMessage(), e);
                 }
-                return delegate.decode(out.toString(StandardCharsets.UTF_8));
+                return out.toString(StandardCharsets.UTF_8);
             }
 
             @Override

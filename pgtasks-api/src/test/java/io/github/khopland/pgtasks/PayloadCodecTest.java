@@ -88,4 +88,38 @@ class PayloadCodecTest {
         assertThatThrownBy(() -> codec.decode("gzip:not-valid-base64!")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> codec.decode("gzip:aGVsbG8=")).isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test
+    void decode_receives_payload_type_directly_and_through_gzip() {
+        PayloadCodec<String> versioned = new PayloadCodec<>() {
+            @Override
+            public String encode(String payload) {
+                return payload;
+            }
+
+            @Override
+            public String decode(String data) {
+                return decode(data, null);
+            }
+
+            @Override
+            public String decode(String data, String payloadType) {
+                return (payloadType == null ? "none" : payloadType) + ":" + data;
+            }
+
+            @Override
+            public String type() {
+                return "v2";
+            }
+        };
+
+        assertThat(versioned.decode("abc", "v1")).isEqualTo("v1:abc");
+        assertThat(versioned.decode("abc", null)).isEqualTo("none:abc");
+
+        PayloadCodec<String> gzipped = PayloadCodec.gzip(versioned, 0);
+        String compressed = gzipped.encode("hello");
+        assertThat(gzipped.type()).isEqualTo("v2");
+        assertThat(gzipped.decode(compressed, "v1")).isEqualTo("v1:hello");
+        assertThat(gzipped.decode("plain", "v1")).isEqualTo("v1:plain");
+    }
 }

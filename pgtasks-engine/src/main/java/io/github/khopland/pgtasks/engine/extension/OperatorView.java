@@ -103,31 +103,58 @@ public interface OperatorView {
         return states;
     }
 
-    /**
-     * What a view says about one topic.
-     *
-     * @param status  shown next to the topic, such as "paused"; null for no status
-     * @param actions the names of the {@linkplain #actions() actions} it offers on the topic now
-     */
-    record TopicState(@Nullable String status, Set<String> actions) {
+    /** What a view says about one topic. */
+    final class TopicState {
 
-        public TopicState {
-            actions = Collections.unmodifiableSet(new LinkedHashSet<>(Objects.requireNonNull(actions, "actions")));
+        private final @Nullable String status;
+        private final Set<String> actions;
+
+        /**
+         * Creates a topic state.
+         *
+         * @param status  shown next to the topic, such as "paused"; null for no status
+         * @param actions the names of the {@linkplain #actions() actions} it offers on the topic now
+         */
+        public TopicState(@Nullable String status, Set<String> actions) {
+            this.status = status;
+            this.actions = Collections.unmodifiableSet(new LinkedHashSet<>(Objects.requireNonNull(actions, "actions")));
         }
 
         /** A status, or null for none, and the names of the actions offered on the topic now. */
         public static TopicState of(@Nullable String status, String... actions) {
             return new TopicState(status, Set.of(actions));
         }
+
+        /** Shown next to the topic, such as "paused", or null for no status. */
+        public @Nullable String status() {
+            return status;
+        }
+
+        /** Names of the actions offered on the topic now. */
+        public Set<String> actions() {
+            return actions;
+        }
+
+        @Override
+        public boolean equals(@Nullable Object other) {
+            return other instanceof TopicState that
+                && Objects.equals(status, that.status)
+                && actions.equals(that.actions);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(status, actions);
+        }
+
+        @Override
+        public String toString() {
+            return "TopicState[status=" + status + ", actions=" + actions + "]";
+        }
     }
 
-    /**
-     * A column of the table.
-     *
-     * @param key   the value it shows from each row
-     * @param label its heading
-     */
-    record Column(String key, String label, Kind kind) {
+    /** A column of the table. */
+    final class Column {
 
         /** How the dashboard draws a value; the endpoint returns it as text, a number or a boolean either way. */
         public enum Kind {
@@ -143,10 +170,21 @@ public interface OperatorView {
             FLAG
         }
 
-        public Column {
-            Objects.requireNonNull(key, "key");
-            Objects.requireNonNull(label, "label");
-            Objects.requireNonNull(kind, "kind");
+        private final String key;
+        private final String label;
+        private final Kind kind;
+
+        /**
+         * Creates a column definition.
+         *
+         * @param key   the value it shows from each row
+         * @param label its heading
+         * @param kind  how the dashboard renders values in this column
+         */
+        public Column(String key, String label, Kind kind) {
+            this.key = Objects.requireNonNull(key, "key");
+            this.label = Objects.requireNonNull(label, "label");
+            this.kind = Objects.requireNonNull(kind, "kind");
             if (key.isBlank()) {
                 throw new IllegalArgumentException("A column needs the key of the value it shows");
             }
@@ -161,29 +199,100 @@ public interface OperatorView {
         public static Column text(String key, String label) {
             return new Column(key, label, Kind.TEXT);
         }
+
+        /** The value key shown from each row. */
+        public String key() {
+            return key;
+        }
+
+        /** The column heading. */
+        public String label() {
+            return label;
+        }
+
+        /** How the dashboard renders values in this column. */
+        public Kind kind() {
+            return kind;
+        }
+
+        @Override
+        public boolean equals(@Nullable Object other) {
+            return other instanceof Column that
+                && key.equals(that.key)
+                && label.equals(that.label)
+                && kind == that.kind;
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(key, label, kind);
+        }
+
+        @Override
+        public String toString() {
+            return "Column[key=" + key + ", label=" + label + ", kind=" + kind + "]";
+        }
     }
 
-    /**
-     * One row of the table.
-     *
-     * @param key     what an action on the row is given, such as a topic's or a schedule's name;
-     *                unique within the view
-     * @param values  by column key: text, a number, a boolean, an {@link java.time.Instant} or
-     *                {@link java.time.Duration}; anything else is shown as text, and a column the
-     *                row has no value for shows nothing
-     * @param actions the names of the {@linkplain #actions() actions} this row offers now
-     */
-    record Row(String key, Map<String, Object> values, Set<String> actions) {
+    /** One row of the table. */
+    final class Row {
 
-        public Row {
-            Objects.requireNonNull(key, "key");
-            values = Collections.unmodifiableMap(new LinkedHashMap<>(Objects.requireNonNull(values, "values")));
-            actions = Collections.unmodifiableSet(new LinkedHashSet<>(Objects.requireNonNull(actions, "actions")));
+        private final String key;
+        private final Map<String, Object> values;
+        private final Set<String> actions;
+
+        /**
+         * Creates a row.
+         *
+         * @param key     what an action on the row is given, such as a topic's or a schedule's name;
+         *                unique within the view
+         * @param values  by column key: text, a number, a boolean, an {@link java.time.Instant} or
+         *                {@link java.time.Duration}; anything else is shown as text, and a column the
+         *                row has no value for shows nothing
+         * @param actions the names of the {@linkplain #actions() actions} this row offers now
+         */
+        public Row(String key, Map<String, Object> values, Set<String> actions) {
+            this.key = Objects.requireNonNull(key, "key");
+            this.values = Collections.unmodifiableMap(new LinkedHashMap<>(Objects.requireNonNull(values, "values")));
+            this.actions = Collections.unmodifiableSet(new LinkedHashSet<>(Objects.requireNonNull(actions, "actions")));
         }
 
         /** A row with these values by column key, and the names of the actions it offers now. */
         public static Row of(String key, Map<String, ?> values, String... actions) {
             return new Row(key, Collections.unmodifiableMap(values), Set.of(actions));
+        }
+
+        /** Unique row key within the view. */
+        public String key() {
+            return key;
+        }
+
+        /** Values by column key. */
+        public Map<String, Object> values() {
+            return values;
+        }
+
+        /** Names of the actions offered on this row now. */
+        public Set<String> actions() {
+            return actions;
+        }
+
+        @Override
+        public boolean equals(@Nullable Object other) {
+            return other instanceof Row that
+                && key.equals(that.key)
+                && values.equals(that.values)
+                && actions.equals(that.actions);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(key, values, actions);
+        }
+
+        @Override
+        public String toString() {
+            return "Row[key=" + key + ", values=" + values + ", actions=" + actions + "]";
         }
     }
 
