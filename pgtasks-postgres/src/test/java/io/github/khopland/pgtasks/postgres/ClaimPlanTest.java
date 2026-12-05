@@ -8,6 +8,7 @@ import java.util.Map;
 import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.Ordering;
 import io.github.khopland.pgtasks.spi.TaskStore;
+import io.github.khopland.pgtasks.spi.TaskStore.CompleteRequest;
 import io.github.khopland.pgtasks.test.PostgresDatabase;
 import io.github.khopland.pgtasks.test.PostgresExtension;
 import io.github.khopland.pgtasks.test.tck.StoreFixture;
@@ -47,7 +48,7 @@ class ClaimPlanTest {
         while (claimed < 10_000) {
             var tasks = fixture.claim(topic, node, ordering, 100);
             fixture.inTransaction(transaction -> {
-                fixture.store().complete(transaction, topic, node, tasks.stream().map(task -> StoreFixture.completion(task, StoreFixture.succeeded())).toList());
+                fixture.store().complete(transaction, CompleteRequest.of(topic, node, tasks.stream().map(task -> StoreFixture.completion(task, StoreFixture.succeeded())).toList()));
                 return null;
             });
             claimed += tasks.size();
@@ -90,7 +91,7 @@ class ClaimPlanTest {
         while (claimed < count) {
             var tasks = fixture.claim(topic, node, ordering, 100);
             fixture.inTransaction(transaction -> {
-                fixture.store().complete(transaction, topic, node, tasks.stream().map(task -> StoreFixture.completion(task, StoreFixture.succeeded())).toList());
+                fixture.store().complete(transaction, CompleteRequest.of(topic, node, tasks.stream().map(task -> StoreFixture.completion(task, StoreFixture.succeeded())).toList()));
                 return null;
             });
             claimed += tasks.size();

@@ -36,8 +36,8 @@ public abstract class TopicTck extends StoreTck {
         int first = fixture.topic("first"), second = fixture.topic("second");
 
         assertThat(topics(fixture, "first", "second")).containsExactly(
-            new TaskStore.TopicInfo(first, "first", null),
-            new TaskStore.TopicInfo(second, "second", null));
+            TaskStore.TopicInfo.of(first, "first"),
+            TaskStore.TopicInfo.of(second, "second"));
     }
 
     @Test

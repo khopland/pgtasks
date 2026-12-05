@@ -11,13 +11,13 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BinaryOperator;
 import java.util.function.Function;
 import java.util.function.IntConsumer;
+import java.util.function.Predicate;
 
 import io.github.khopland.pgtasks.Creation;
 import io.github.khopland.pgtasks.Insertion;
@@ -64,6 +64,7 @@ final class DefaultTasks implements Tasks {
     private final Map<Class<?>, PayloadCodec<?>> typeCodecs;
     private final TransactionBinding transactions;
     private final IntConsumer wakeLocally;
+    private final Predicate<String> keepsRedundantHistory;
     private final ReadyNotices notices;
     /** Set again only while extensions are installed, before anything is pushed. */
     private volatile TaskObserver taskObserver;
@@ -78,7 +79,8 @@ final class DefaultTasks implements Tasks {
         Map<Class<?>, PayloadCodec<?>> typeCodecs,
         TransactionBinding transactions,
         IntConsumer wakeLocally,
-        TaskObserver taskObserver
+        TaskObserver taskObserver,
+        Predicate<String> keepsRedundantHistory
     ) {
         this.store = store;
         this.topics = topics;
@@ -86,6 +88,7 @@ final class DefaultTasks implements Tasks {
         this.typeCodecs = Map.copyOf(typeCodecs);
         this.transactions = transactions;
         this.wakeLocally = wakeLocally;
+        this.keepsRedundantHistory = Objects.requireNonNull(keepsRedundantHistory, "keepsRedundantHistory");
         this.notices = new ReadyNotices(store);
         this.taskObserver = taskObserver;
     }
@@ -166,9 +169,9 @@ final class DefaultTasks implements Tasks {
             Connection connection = transaction.connection().orElseThrow(() -> new IllegalStateException(
                 "The current transaction has no JDBC connection, so a push to " + store + " can't join it."));
             Set<Integer> ready = new LinkedHashSet<>();
-            List<Pushed> results = writeCoalesced(join(connection), topic, creations, merger, ready);
+            List<Pushed> results = writeCoalesced(join(connection), topic, creations, merger, null, parent -> TaskObserver.Scope.NONE, ready, Map.of());
             transaction.afterCommit(() -> {
-                observed(topic, Insertion.SUPERSEDE, creations, results);
+                observed(topic, Insertion.COALESCE, creations, results);
                 committed(ready);
             });
             return results;
@@ -235,16 +238,16 @@ final class DefaultTasks implements Tasks {
 
             @Override
             public <T> List<Pushed> coalesce(TopicRef<T> topic, List<Creation<T>> creations) {
-                List<Pushed> results = writeCoalesced(join(connection), topic, creations, null, null);
-                observed(topic, Insertion.SUPERSEDE, creations, results);
+                List<Pushed> results = writeCoalesced(join(connection), topic, creations, null, null, parent -> TaskObserver.Scope.NONE, null, Map.of());
+                observed(topic, Insertion.COALESCE, creations, results);
                 return results;
             }
 
             @Override
             public <T> List<Pushed> merge(TopicRef<T> topic, List<Creation<T>> creations, BinaryOperator<T> merger) {
                 Objects.requireNonNull(merger, "merger");
-                List<Pushed> results = writeCoalesced(join(connection), topic, creations, merger, null);
-                observed(topic, Insertion.SUPERSEDE, creations, results);
+                List<Pushed> results = writeCoalesced(join(connection), topic, creations, merger, null, parent -> TaskObserver.Scope.NONE, null, Map.of());
+                observed(topic, Insertion.COALESCE, creations, results);
                 return results;
             }
         };
@@ -267,16 +270,16 @@ final class DefaultTasks implements Tasks {
 
             @Override
             public <T> List<Pushed> coalesce(TopicRef<T> topic, List<Creation<T>> creations) {
-                List<Pushed> results = writeCoalesced(transaction, topic, creations, null, null);
-                observed(topic, Insertion.SUPERSEDE, creations, results);
+                List<Pushed> results = writeCoalesced(transaction, topic, creations, null, null, parent -> TaskObserver.Scope.NONE, null, Map.of());
+                observed(topic, Insertion.COALESCE, creations, results);
                 return results;
             }
 
             @Override
             public <T> List<Pushed> merge(TopicRef<T> topic, List<Creation<T>> creations, BinaryOperator<T> merger) {
                 Objects.requireNonNull(merger, "merger");
-                List<Pushed> results = writeCoalesced(transaction, topic, creations, merger, null);
-                observed(topic, Insertion.SUPERSEDE, creations, results);
+                List<Pushed> results = writeCoalesced(transaction, topic, creations, merger, null, parent -> TaskObserver.Scope.NONE, null, Map.of());
+                observed(topic, Insertion.COALESCE, creations, results);
                 return results;
             }
         };
@@ -323,7 +326,7 @@ final class DefaultTasks implements Tasks {
                 try {
                     pushed = EngineCore.transact(store, transaction -> {
                         ready.clear();
-                        return writeCoalesced(transaction, topic, creations, merger, ready);
+                        return writeCoalesced(transaction, topic, creations, merger, null, parent -> TaskObserver.Scope.NONE, ready, Map.of());
                     });
                 } catch (SQLException e) {
                     throw new TaskStorageException("Could not push to " + topic, e);
@@ -332,7 +335,7 @@ final class DefaultTasks implements Tasks {
                 } catch (Exception e) {
                     throw new IllegalStateException(e);
                 }
-                observed(topic, Insertion.SUPERSEDE, creations, pushed);
+                observed(topic, Insertion.COALESCE, creations, pushed);
                 committed(ready);
                 return pushed;
             }
@@ -395,6 +398,9 @@ final class DefaultTasks implements Tasks {
         if (creations.isEmpty()) {
             return List.of();
         }
+        if (insertion == Insertion.COALESCE) {
+            return storeCoalesced(transaction, topic, creations, null, parents, context, ready, encoded);
+        }
         PayloadCodec<T> codec = codec(topic);
         hooks(transaction, topic, insertion, creations);
         int topicId = topics.id(transaction, topic.name());
@@ -402,11 +408,12 @@ final class DefaultTasks implements Tasks {
         try {
             List<Map<String, String>> headers = observe(topic, creations.size(), parents, context, observations);
             List<TaskStore.NewTask> tasks = newTasks(topic, codec, creations, parents, headers, encoded);
-            if (ready == null) {
-                return store.push(transaction, topicId, insertion, tasks, TaskStore.WakeUp.AT_COMMIT);
-            }
-            List<Pushed> results = store.push(transaction, topicId, insertion, tasks, TaskStore.WakeUp.BY_CALLER);
-            if (readyNow(tasks, results)) {
+            TaskStore.WakeUp wakeUp = ready == null ? TaskStore.WakeUp.AT_COMMIT : TaskStore.WakeUp.BY_CALLER;
+            TaskStore.PushRequest request = TaskStore.PushRequest.of(topicId, insertion, tasks)
+                .withWakeUp(wakeUp)
+                .withKeepRedundantHistory(keepsRedundantHistory.test(topic.name()));
+            List<Pushed> results = store.push(transaction, request);
+            if (ready != null && readyNow(tasks, results)) {
                 ready.add(topicId);
             }
             return results;
@@ -419,30 +426,35 @@ final class DefaultTasks implements Tasks {
     }
 
     private <T> List<Pushed> writeCoalesced(StoreTransaction transaction, TopicRef<T> topic, List<Creation<T>> creations,
-                                            @Nullable BinaryOperator<T> merger, @Nullable Set<Integer> ready) {
+                                            @Nullable BinaryOperator<T> merger, @Nullable List<? extends Task<?>> parents,
+                                            Function<Task<?>, TaskObserver.Scope> context, @Nullable Set<Integer> ready,
+                                            Map<Creation<?>, @Nullable String> encoded) {
         try {
-            return storeCoalesced(transaction, topic, creations, merger, ready);
+            return storeCoalesced(transaction, topic, creations, merger, parents, context, ready, encoded);
         } catch (SQLException e) {
             throw new TaskStorageException("Could not push to " + topic, e);
         }
     }
 
     private <T> List<Pushed> storeCoalesced(StoreTransaction transaction, TopicRef<T> topic, List<Creation<T>> creations,
-                                            @Nullable BinaryOperator<T> merger, @Nullable Set<Integer> ready) throws SQLException {
+                                            @Nullable BinaryOperator<T> merger, @Nullable List<? extends Task<?>> parents,
+                                            Function<Task<?>, TaskObserver.Scope> context, @Nullable Set<Integer> ready,
+                                            Map<Creation<?>, @Nullable String> encoded) throws SQLException {
         if (creations.isEmpty()) {
             return List.of();
         }
         PayloadCodec<T> codec = codec(topic);
-        hooks(transaction, topic, Insertion.SUPERSEDE, creations);
+        hooks(transaction, topic, Insertion.COALESCE, creations);
         int topicId = topics.id(transaction, topic.name());
         List<TaskObserver.PushObservation> observations = new ArrayList<>();
         try {
-            List<Map<String, String>> observed = observe(topic, creations.size(), null, parent -> TaskObserver.Scope.NONE, observations);
+            List<Map<String, String>> observed = observe(topic, creations.size(), parents, context, observations);
             Map<String, List<Integer>> byIdentifier = new LinkedHashMap<>();
             for (int index = 0; index < creations.size(); index++) {
                 byIdentifier.computeIfAbsent(creations.get(index).identifier(), ignored -> new ArrayList<>()).add(index);
             }
             store.lockIdentifiers(transaction, topicId, byIdentifier.keySet());
+            Map<String, TaskStore.WaitingTask> existingByIdentifier = store.lockWaiting(transaction, topicId, byIdentifier.keySet());
             record PlannedUpdate(long taskId, TaskStore.NewTask task, List<Integer> indexes) {
             }
             record PlannedInsert(TaskStore.NewTask task, List<Integer> indexes) {
@@ -453,16 +465,15 @@ final class DefaultTasks implements Tasks {
             for (Map.Entry<String, List<Integer>> entry : byIdentifier.entrySet()) {
                 String identifier = entry.getKey();
                 List<Integer> indexes = entry.getValue();
-                Optional<TaskStore.WaitingTask> existing = store.lockWaiting(transaction, topicId, identifier);
+                TaskStore.WaitingTask existing = existingByIdentifier.get(identifier);
                 @Nullable T payload = null;
                 @Nullable String reference = null;
                 Map<String, String> headers = new LinkedHashMap<>();
                 boolean hasPayload = false;
-                if (existing.isPresent() && merger != null) {
-                    TaskStore.WaitingTask waiting = existing.get();
-                    payload = waiting.payload() == null ? null : codec.decode(waiting.payload());
-                    reference = waiting.reference();
-                    headers.putAll(waiting.headers());
+                if (existing != null && merger != null) {
+                    payload = existing.payload() == null ? null : codec.decode(existing.payload());
+                    reference = existing.reference();
+                    headers.putAll(existing.headers());
                     hasPayload = true;
                 }
                 for (int index : indexes) {
@@ -489,19 +500,25 @@ final class DefaultTasks implements Tasks {
                         headers.putAll(creation.headers());
                     }
                 }
-                Creation<T> last = creations.get(indexes.getLast());
+                int lastIndex = indexes.getLast();
+                Creation<T> last = creations.get(lastIndex);
+                Task<?> parent = parents == null ? null : parents.get(lastIndex);
+                @Nullable String encodedPayload = merger == null && encoded.containsKey(last)
+                    ? encoded.get(last)
+                    : encodePayload(topic, codec, payload);
                 TaskStore.NewTask newTask = TaskStore.NewTask.builder(identifier)
-                    .payload(encodePayload(topic, codec, payload), codec.type())
+                    .payload(encodedPayload, codec.type())
                     .reference(reference)
                     .delay(last.delay())
                     .suspended(last.suspended())
                     .priority(last.priority())
                     .dedupKey(last.dedupKey())
+                    .flow(parent == null ? null : parent.id(), parent == null ? null : parent.flowRootId())
                     .headers(headers)
                     .runAt(last.runAt())
                     .build();
-                if (existing.isPresent()) {
-                    updates.add(new PlannedUpdate(existing.get().id(), newTask, indexes));
+                if (existing != null) {
+                    updates.add(new PlannedUpdate(existing.id(), newTask, indexes));
                 } else {
                     inserts.add(new PlannedInsert(newTask, indexes));
                 }
@@ -509,22 +526,28 @@ final class DefaultTasks implements Tasks {
             TaskStore.WakeUp wakeUp = ready == null ? TaskStore.WakeUp.AT_COMMIT : TaskStore.WakeUp.BY_CALLER;
             @Nullable Pushed[] results = new @Nullable Pushed[creations.size()];
             boolean anyReady = false;
-            for (PlannedUpdate update : updates) {
-                if (store.updateWaiting(transaction, topicId, update.taskId(), update.task(), wakeUp)) {
-                    Pushed coalesced = new Pushed(update.task().identifier(), Pushed.Status.COALESCED, update.taskId());
-                    for (int index : update.indexes()) {
-                        results[index] = coalesced;
+            if (!updates.isEmpty()) {
+                List<TaskStore.WaitingUpdate> batch = updates.stream()
+                    .map(update -> TaskStore.WaitingUpdate.of(update.taskId(), update.task()))
+                    .toList();
+                Set<Long> updatedIds = store.updateWaiting(transaction, topicId, batch, wakeUp);
+                for (PlannedUpdate update : updates) {
+                    if (updatedIds.contains(update.taskId())) {
+                        Pushed coalesced = new Pushed(update.task().identifier(), Pushed.Status.COALESCED, update.taskId());
+                        for (int index : update.indexes()) {
+                            results[index] = coalesced;
+                        }
+                        if (!update.task().suspended() && due(update.task())) {
+                            anyReady = true;
+                        }
+                    } else {
+                        inserts.add(new PlannedInsert(update.task(), update.indexes()));
                     }
-                    if (!update.task().suspended() && due(update.task())) {
-                        anyReady = true;
-                    }
-                } else {
-                    inserts.add(new PlannedInsert(update.task(), update.indexes()));
                 }
             }
             if (!inserts.isEmpty()) {
                 List<TaskStore.NewTask> toInsert = inserts.stream().map(PlannedInsert::task).toList();
-                List<Pushed> inserted = store.push(transaction, topicId, Insertion.APPEND, toInsert, wakeUp);
+                List<Pushed> inserted = store.push(transaction, TaskStore.PushRequest.of(topicId, Insertion.APPEND, toInsert).withWakeUp(wakeUp));
                 for (int i = 0; i < inserts.size(); i++) {
                     PlannedInsert insert = inserts.get(i);
                     Pushed first = inserted.get(i);

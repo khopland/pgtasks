@@ -2,11 +2,12 @@ package io.github.khopland.pgtasks.memory;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.time.Period;
+import java.util.EnumMap;
 import java.util.Locale;
 import java.util.Map;
 
 import io.github.khopland.pgtasks.Outcome;
+import io.github.khopland.pgtasks.Retention;
 
 import org.jspecify.annotations.Nullable;
 
@@ -25,13 +26,19 @@ final class Rows {
     }
 
     /**
-     * @param retention per outcome, or null if no node set it
+     * @param retention per outcome (finite or zero only), or null if no node set it
      * @param pausedAt  when it was paused, or null while it isn't
      */
-    record Topic(int id, String name, Instant createdAt, @Nullable Map<Outcome, Period> retention, @Nullable Instant pausedAt) {
+    record Topic(int id, String name, Instant createdAt, @Nullable Map<Outcome, Retention> retention, @Nullable Instant pausedAt) {
 
-        Topic withRetention(Map<Outcome, Period> retention) {
-            return new Topic(id, name, createdAt, Map.copyOf(retention), pausedAt);
+        Topic withRetention(Map<Outcome, Retention> retention) {
+            Map<Outcome, Retention> stored = new EnumMap<>(Outcome.class);
+            retention.forEach((outcome, policy) -> {
+                if (!policy.isForever()) {
+                    stored.put(outcome, policy);
+                }
+            });
+            return new Topic(id, name, createdAt, Map.copyOf(stored), pausedAt);
         }
 
         Topic withPausedAt(@Nullable Instant pausedAt) {
@@ -46,6 +53,7 @@ final class Rows {
         }
     }
 
+    /** A finished task row in history. */
     record Task(
         int topicId,
         long id,
@@ -56,41 +64,27 @@ final class Rows {
         @Nullable Long parentId,
         @Nullable Long rootId,
         Instant createdAt,
-        @Nullable String outcome,
+        String outcome,
         @Nullable String previousOutcome,
         @Nullable String output,
         @Nullable String error,
         int attempts,
-        @Nullable Instant completedAt,
+        Instant completedAt,
         Map<String, String> headers
     ) {
 
-        Task finish(String outcome, @Nullable String output, int attempts, Instant now) {
-            return new Task(topicId, id, identifier, reference, payload, payloadType, parentId, rootId, createdAt,
-                outcome, previousOutcome, output, error, attempts, now, headers);
-        }
-
-        Task redundant(Instant now) {
-            return new Task(topicId, id, identifier, reference, payload, payloadType, parentId, rootId, createdAt,
-                "redundant", previousOutcome, output, error, attempts, now, headers);
+        static Task fromQueued(Queued q, String outcome, @Nullable String output, int attempts, Instant completedAt) {
+            return new Task(q.topicId(), q.taskId(), q.identifier(), q.reference(), q.payload(), q.payloadType(),
+                q.parentId(), q.rootId(), q.createdAt(), outcome, null, output, q.error(), attempts, completedAt, q.headers());
         }
 
         Task replaced() {
             return new Task(topicId, id, identifier, reference, payload, payloadType, parentId, rootId, createdAt,
                 "redundant", outcome, output, error, attempts, completedAt, headers);
         }
-
-        Task failed(String error, int attempts) {
-            return new Task(topicId, id, identifier, reference, payload, payloadType, parentId, rootId, createdAt,
-                outcome, previousOutcome, output, error, attempts, completedAt, headers);
-        }
-
-        Task coalesced(@Nullable String payload, @Nullable String payloadType, @Nullable String reference, Map<String, String> headers) {
-            return new Task(topicId, id, identifier, reference, payload, payloadType, parentId, rootId, createdAt,
-                outcome, previousOutcome, output, error, attempts, completedAt, Map.copyOf(headers));
-        }
     }
 
+    /** Self-contained unfinished task row in the queue. */
     record Queued(
         long taskId,
         int topicId,
@@ -104,33 +98,56 @@ final class Rows {
         @Nullable String dedupKey,
         int failures,
         @Nullable Instant firstFailedAt,
-        int expiries
+        int expiries,
+        @Nullable String reference,
+        @Nullable String payload,
+        @Nullable String payloadType,
+        @Nullable Long parentId,
+        @Nullable Long rootId,
+        Map<String, String> headers,
+        @Nullable String error,
+        Instant createdAt
     ) {
 
         Queued with(State state, @Nullable Instant runAt, int attempt, @Nullable Integer nodeId, @Nullable Instant claimedAt) {
-            return new Queued(taskId, topicId, identifier, state, priority, runAt, attempt, nodeId, claimedAt, dedupKey, failures, firstFailedAt, expiries);
+            return new Queued(taskId, topicId, identifier, state, priority, runAt, attempt, nodeId, claimedAt, dedupKey,
+                failures, firstFailedAt, expiries, reference, payload, payloadType, parentId, rootId, headers, error, createdAt);
+        }
+
+        Queued withError(@Nullable String error) {
+            return new Queued(taskId, topicId, identifier, state, priority, runAt, attempt, nodeId, claimedAt, dedupKey,
+                failures, firstFailedAt, expiries, reference, payload, payloadType, parentId, rootId, headers, error, createdAt);
         }
 
         /** One more failed run, counted or not. */
-        Queued failedAt(Instant now) {
-            return new Queued(taskId, topicId, identifier, state, priority, runAt, attempt, nodeId, claimedAt, dedupKey, failures + 1,
-                firstFailedAt == null ? now : firstFailedAt, expiries);
+        Queued failedAt(Instant now, @Nullable String error) {
+            return new Queued(taskId, topicId, identifier, state, priority, runAt, attempt, nodeId, claimedAt, dedupKey,
+                failures + 1, firstFailedAt == null ? now : firstFailedAt, expiries,
+                reference, payload, payloadType, parentId, rootId, headers, error != null ? error : this.error, createdAt);
         }
 
         /** Its node died under it: a failure, and one more expiry. */
-        Queued expiredAt(Instant now) {
-            Queued failed = failedAt(now);
-            return new Queued(taskId, topicId, identifier, failed.state, priority, failed.runAt, attempt, failed.nodeId, failed.claimedAt, dedupKey,
-                failed.failures, failed.firstFailedAt, expiries + 1);
+        Queued expiredAt(Instant now, String error) {
+            return new Queued(taskId, topicId, identifier, state, priority, runAt, attempt, nodeId, claimedAt, dedupKey,
+                failures + 1, firstFailedAt == null ? now : firstFailedAt, expiries + 1,
+                reference, payload, payloadType, parentId, rootId, headers, error, createdAt);
         }
 
-        /** A run ended without failing: no failures in a row any more. Expiries stay, since they guard against tasks that take nodes down. */
+        /** A run ended without failing: no failures in a row any more. Expiries stay. */
         Queued withoutFailureStreak() {
-            return new Queued(taskId, topicId, identifier, state, priority, runAt, attempt, nodeId, claimedAt, dedupKey, 0, null, expiries);
+            return new Queued(taskId, topicId, identifier, state, priority, runAt, attempt, nodeId, claimedAt, dedupKey,
+                0, null, expiries, reference, payload, payloadType, parentId, rootId, headers, error, createdAt);
         }
 
         Queued withoutFailures() {
-            return new Queued(taskId, topicId, identifier, state, priority, runAt, attempt, nodeId, claimedAt, dedupKey, 0, null, 0);
+            return new Queued(taskId, topicId, identifier, state, priority, runAt, attempt, nodeId, claimedAt, dedupKey,
+                0, null, 0, reference, payload, payloadType, parentId, rootId, headers, error, createdAt);
+        }
+
+        Queued coalesced(State state, @Nullable Instant runAt, int priority, @Nullable String payload,
+                         @Nullable String payloadType, @Nullable String reference, Map<String, String> headers) {
+            return new Queued(taskId, topicId, identifier, state, priority, runAt, attempt, null, null, dedupKey,
+                0, null, expiries, reference, payload, payloadType, parentId, rootId, Map.copyOf(headers), error, createdAt);
         }
     }
 }

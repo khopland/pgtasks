@@ -9,6 +9,7 @@ import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.Ordering;
 import io.github.khopland.pgtasks.spi.StoreTransaction;
 import io.github.khopland.pgtasks.spi.TaskStore;
+import io.github.khopland.pgtasks.spi.TaskStore.PushRequest;
 import io.github.khopland.pgtasks.test.PostgresDatabase;
 import io.github.khopland.pgtasks.test.PostgresExtension;
 
@@ -44,17 +45,17 @@ class OrderingLocksTest {
     @Test
     void an_append_push_takes_no_lock() throws SQLException {
         try (StoreTransaction transaction = fixture.store().begin()) {
-            fixture.store().push(transaction, topic, Insertion.APPEND, List.of(task("x"), task("y"), task("x")));
+            fixture.store().push(transaction, PushRequest.of(topic, Insertion.APPEND, List.of(task("x"), task("y"), task("x"))));
 
             assertThat(advisoryLocks(transaction)).isZero();
         }
     }
 
     @ParameterizedTest
-    @EnumSource(value = Insertion.class, names = "APPEND", mode = EnumSource.Mode.EXCLUDE)
+    @EnumSource(value = Insertion.class, names = {"APPEND", "COALESCE"}, mode = EnumSource.Mode.EXCLUDE)
     void other_pushes_lock_each_identifier_once(Insertion insertion) throws SQLException {
         try (StoreTransaction transaction = fixture.store().begin()) {
-            fixture.store().push(transaction, topic, insertion, List.of(task("x"), task("y"), task("x")));
+            fixture.store().push(transaction, PushRequest.of(topic, insertion, List.of(task("x"), task("y"), task("x"))));
 
             assertThat(advisoryLocks(transaction)).as("x and y, and the topic's push lock, shared").isEqualTo(3);
         }

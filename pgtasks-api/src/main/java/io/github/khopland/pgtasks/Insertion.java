@@ -37,5 +37,12 @@ public enum Insertion {
      * finished tasks (succeeded, filtered, failed) redundant, keeping their outcome in
      * {@code previous_outcome}.
      */
-    REPLACE
+    REPLACE,
+
+    /**
+     * Updates the latest waiting ({@code ready}, {@code scheduled}, or {@code retrying}) task for
+     * the identifier in place without creating redundant history rows, or queues a new task if
+     * none is waiting. Active, suspended, and dead-lettered tasks are never modified.
+     */
+    COALESCE
 }

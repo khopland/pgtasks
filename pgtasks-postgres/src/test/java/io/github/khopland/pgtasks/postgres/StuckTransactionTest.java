@@ -15,6 +15,7 @@ import io.github.khopland.pgtasks.Ordering;
 import io.github.khopland.pgtasks.SchemaMode;
 import io.github.khopland.pgtasks.spi.StoreTransaction;
 import io.github.khopland.pgtasks.spi.TaskStore;
+import io.github.khopland.pgtasks.spi.TaskStore.PushRequest;
 import io.github.khopland.pgtasks.test.PostgresDatabase;
 import io.github.khopland.pgtasks.test.PostgresExtension;
 import io.github.khopland.pgtasks.test.tck.StoreFixture;
@@ -86,9 +87,9 @@ class StuckTransactionTest {
     void a_claim_stuck_before_its_commit_holds_its_singular_topic_only_until_the_timeout(PostgresDatabase database) throws Exception {
         PostgresTaskStore store = store(database.dataSource(), PostgresTaskStore.NETWORK_TIMEOUT);
         int topic = transact(store, transaction -> store.createTopic(transaction, "singular"));
-        int frozen = transact(store, transaction -> store.registerNode(transaction, "frozen", null));
-        int healthy = transact(store, transaction -> store.registerNode(transaction, "healthy", null));
-        transact(store, transaction -> store.push(transaction, topic, Insertion.APPEND, List.of(StoreFixture.task("a"), StoreFixture.task("b"))));
+        int frozen = transact(store, transaction -> store.registerNode(transaction, "frozen", null, null));
+        int healthy = transact(store, transaction -> store.registerNode(transaction, "healthy", null, null));
+        transact(store, transaction -> store.push(transaction, PushRequest.of(topic, Insertion.APPEND, List.of(StoreFixture.task("a"), StoreFixture.task("b")))));
         StoreTransaction stuck = store.begin();
         resources.add(stuck);
         assertThat(store.claim(stuck, TaskStore.ClaimRequest.of(topic, frozen, Ordering.SINGULAR_BY_IDENTIFIER, 1)).tasks())
@@ -105,8 +106,8 @@ class StuckTransactionTest {
     @Test
     void a_lease_renewal_stuck_before_its_commit_holds_up_other_nodes_only_until_the_timeout(PostgresDatabase database) throws Exception {
         PostgresTaskStore store = store(database.dataSource(), PostgresTaskStore.NETWORK_TIMEOUT);
-        int frozen = transact(store, transaction -> store.registerNode(transaction, "frozen", null));
-        int healthy = transact(store, transaction -> store.registerNode(transaction, "healthy", null));
+        int frozen = transact(store, transaction -> store.registerNode(transaction, "frozen", null, null));
+        int healthy = transact(store, transaction -> store.registerNode(transaction, "healthy", null, null));
         StoreTransaction stuck = store.begin();
         resources.add(stuck);
         assertThat(store.lead(stuck, "housekeeping", frozen, Duration.ofMillis(1))).as("takes the row, and never commits").isTrue();
@@ -129,7 +130,7 @@ class StuckTransactionTest {
         resources.add(pool);
         PostgresTaskStore store = store(pool, Duration.ofSeconds(1));
         int topic = transact(store, transaction -> store.createTopic(transaction, "work"));
-        int node = transact(store, transaction -> store.registerNode(transaction, "node", null));
+        int node = transact(store, transaction -> store.registerNode(transaction, "node", null, null));
         StoreTransaction transaction = store.begin();
         resources.add(transaction);
         store.topics(transaction);

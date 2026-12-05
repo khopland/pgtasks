@@ -2,12 +2,12 @@ package io.github.khopland.pgtasks.postgres;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.time.Period;
 import java.util.List;
 import java.util.Map;
 
 import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.Outcome;
+import io.github.khopland.pgtasks.Retention;
 import io.github.khopland.pgtasks.spi.TaskStore.ClaimedTask;
 import io.github.khopland.pgtasks.spi.TaskStore.NewTask;
 import io.github.khopland.pgtasks.spi.TaskStore.Resolution;
@@ -39,7 +39,7 @@ final class UpgradeSeed {
         int topic = fixture.topic(TOPIC);
         int node = fixture.node(NODE);
         fixture.inTransaction(transaction -> {
-            fixture.store().setRetention(transaction, topic, Map.of(Outcome.SUCCEEDED, Period.ofDays(30)));
+            fixture.store().setRetention(transaction, topic, Map.of(Outcome.SUCCEEDED, Retention.ofDays(30)));
             return null;
         });
 

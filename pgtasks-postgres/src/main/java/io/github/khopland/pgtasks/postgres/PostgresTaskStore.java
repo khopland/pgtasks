@@ -9,12 +9,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
 import java.time.OffsetDateTime;
-import java.time.Period;
 import java.time.ZoneOffset;
-import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -27,13 +26,17 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import javax.sql.DataSource;
 
 import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.Ordering;
+import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.Pushed;
+import io.github.khopland.pgtasks.Retention;
 import io.github.khopland.pgtasks.SchemaMode;
 import io.github.khopland.pgtasks.admin.NodeView;
 import io.github.khopland.pgtasks.admin.QueueCounts;
@@ -53,10 +56,10 @@ import org.slf4j.LoggerFactory;
 
 /**
  * The task store on the pgtasks schema, {@value TaskSchema#DEFAULT_SCHEMA} unless named otherwise
- * (see {@link TaskSchema}). Every operation is one
- * statement, except a claim: it first pins its plan with transaction-local planner settings, and
- * a SINGULAR_* claim takes the topic's advisory lock. When an engine starts, the store migrates or
- * validates the schema according to its {@link SchemaMode}.
+ * (see {@link TaskSchema}). Unfinished tasks live in full inside the hot {@code pgtasks.queue}
+ * table; {@code pgtasks.task} is append-only finished history (optionally time-partitioned via
+ * {@link PostgresHistory#partitioned()}). Ephemeral completions and {@code APPEND} pushes never
+ * touch {@code pgtasks.task}.
  */
 public final class PostgresTaskStore implements TaskStore {
 
@@ -68,31 +71,55 @@ public final class PostgresTaskStore implements TaskStore {
     /** The first key of the advisory lock non-APPEND pushes take per topic, shared or exclusive; never a topic id either. */
     private static final int PUSH_LOCK = -0x7075_7368;
 
+    /** Batch size for unpartitioned retention purges in {@link #maintainHistory}. */
+    private static final int PURGE_BATCH = 1_000;
+
     /**
      * The most identifiers a non-APPEND push locks one by one. Each advisory lock takes a slot in
      * the server's shared lock table, which holds about {@code max_locks_per_transaction} (64) times
-     * {@code max_connections} for every session together: a push of 100,000 identifiers failed with
-     * "out of shared memory", and one of a few thousand could make other sessions' queries fail
-     * the same way at the same moment. A push of more locks its whole topic instead.
+     * {@code max_connections} for every session together. A push of more locks its whole topic instead.
      */
     static final int MAX_IDENTIFIER_LOCKS = 256;
+
+    /**
+     * How long the store's own transactions that hold locks others wait for may sit idle between
+     * statements: past this, Postgres ends the session and its locks go with it.
+     */
+    public static final Duration STUCK_TRANSACTION_TIMEOUT = Duration.ofMinutes(1);
+
+    /**
+     * How long a statement of the store's own transactions may wait for the database's reply.
+     */
+    public static final Duration NETWORK_TIMEOUT = Duration.ofMinutes(5);
 
     private final DataSource dataSource;
     private final Duration networkTimeout;
     private final SchemaMode mode;
     private final String schema;
+    private final PostgresHistory history;
     private final DatabaseClock clock = new DatabaseClock();
     /** What extensions keep in memory next to the store, by type; see {@link #shared}. */
     private final Map<Class<?>, Object> shared = new ConcurrentHashMap<>();
+    /** Last topic where an unpartitioned retention run exhausted its budget, for round-robin fairness. */
+    private volatile @Nullable Integer purgeStoppedAt;
+
     private final NamedSql createTopic, findTopic, listTopics, pauseTopic, resumeTopic, registerNode, heartbeat;
-    private final NamedSql finish, finishKeepingOutput, wait, noteError, promote, expire, findTask, countQueue, activeClaims, settledClaims, purge, snapshot, snapshots, claimPlanning;
-    private final NamedSql lockWaiting, updateWaiting;
-    private final NamedSql deadLetters, revive, discard, notifyReady, notifyChannel, purgeAll, lockTopic, topicHasTasks, deleteTopic;
+    private final NamedSql finish, finishKeepingOutput, wait, noteError, promote, expire, findQueued, findHistory;
+    private final NamedSql countQueue, activeClaims, settledClaims, purge, purgeAll, snapshot, snapshots, claimPlanning;
+    private final NamedSql lockWaiting, updateWaiting, updateWaitingByCaller;
+    private final NamedSql deadLetters, revive, discard, notifyReady, notifyChannel, lockTopic, topicHasTasks, deleteTopic;
     private final NamedSql searchTasks, makeReady, cancel;
     private final NamedSql deleteDeadNodes, deregisterNode, listNodes;
     private final NamedSql lead, resign, setRetention, retention;
     private final NamedSql extensionEntry, extensionEntries;
     private final Guarded putExtensionEntry, insertExtensionEntry, updateExtensionEntry, deleteExtensionEntry, deleteExtensionEntryAt;
+    private final NamedSql singularClaimLock, identifierLocks, identifierLocksGuarded, topicLock, topicLockGuarded;
+    private final Map<PushKey, NamedSql> pushes = new HashMap<>();
+    private final Map<Ordering, NamedSql> polls = new EnumMap<>(Ordering.class);
+    private final Map<Ordering, NamedSql> pollsWithPreviousOutput = new EnumMap<>(Ordering.class);
+
+    private record PushKey(Insertion insertion, WakeUp wakeUp, boolean keepRedundantHistory) {
+    }
 
     /**
      * A statement in two forms: with the guard that bounds how long the transaction may then sit
@@ -106,15 +133,52 @@ public final class PostgresTaskStore implements TaskStore {
         }
     }
 
-    /** {@code text} with {@code %s} as the guard, or as a plain {@code 1} for transactions the store joined. */
     private Guarded guarded(String text, String guard) {
         return new Guarded(sql(text.formatted(guard)), sql(text.formatted("1")));
     }
-    private final NamedSql singularClaimLock, identifierLocks, identifierLocksGuarded, topicLock, topicLockGuarded;
-    private final Map<Insertion, NamedSql> pushes = new EnumMap<>(Insertion.class);
-    private final Map<Insertion, NamedSql> pushesWokenByCaller = new EnumMap<>(Insertion.class);
-    private final Map<Ordering, NamedSql> polls = new EnumMap<>(Ordering.class);
-    private final Map<Ordering, NamedSql> pollsWithPreviousOutput = new EnumMap<>(Ordering.class);
+
+    /** Starts building a {@link PostgresTaskStore} for {@code dataSource}. */
+    public static Builder builder(DataSource dataSource) {
+        return new Builder(dataSource);
+    }
+
+    /** Builds a {@link PostgresTaskStore}. */
+    public static final class Builder {
+
+        private final DataSource dataSource;
+        private SchemaMode mode = SchemaMode.MIGRATE;
+        private String schema = TaskSchema.DEFAULT_SCHEMA;
+        private PostgresHistory history = PostgresHistory.unpartitioned();
+        private Duration stuckTransactionTimeout = STUCK_TRANSACTION_TIMEOUT;
+        private Duration networkTimeout = NETWORK_TIMEOUT;
+
+        private Builder(DataSource dataSource) {
+            this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
+        }
+
+        /** How the store prepares its schema at startup; {@link SchemaMode#MIGRATE} by default. */
+        public Builder schemaMode(SchemaMode mode) {
+            this.mode = Objects.requireNonNull(mode, "mode");
+            return this;
+        }
+
+        /** The Postgres schema name; {@value TaskSchema#DEFAULT_SCHEMA} by default. */
+        public Builder schema(String schema) {
+            this.schema = TaskSchema.validName(schema);
+            return this;
+        }
+
+        /** Unpartitioned (default) or time-range partitioned history layout. */
+        public Builder history(PostgresHistory history) {
+            this.history = Objects.requireNonNull(history, "history");
+            return this;
+        }
+
+        /** Builds the store. */
+        public PostgresTaskStore build() {
+            return new PostgresTaskStore(dataSource, mode, schema, history, stuckTransactionTimeout, networkTimeout);
+        }
+    }
 
     /** A store that migrates the schema with the built-in runner when an engine starts. */
     public PostgresTaskStore(DataSource dataSource) {
@@ -132,302 +196,143 @@ public final class PostgresTaskStore implements TaskStore {
      * @throws IllegalArgumentException if the name isn't a plain lowercase identifier
      */
     public PostgresTaskStore(DataSource dataSource, SchemaMode mode, String schema) {
-        this(dataSource, mode, schema, STUCK_TRANSACTION_TIMEOUT, NETWORK_TIMEOUT);
+        this(dataSource, mode, schema, PostgresHistory.unpartitioned());
     }
 
     /**
-     * How long the store's own transactions that hold locks others wait for may sit idle between
-     * statements: a claim, which under a SINGULAR_* ordering holds its topic's lock until it
-     * commits, a lease renewal, and a push of the store's own that locks identifiers (the
-     * downstream work of a completion). A node that dies silently there (a frozen VM, a network
-     * that drops packets without closing the connection) left its transaction open, and the locks
-     * held, until the server's TCP keepalive gave up on it: hours, by default. Every node's claims
-     * on that topic, or the other nodes' heartbeats, waited as long. Past this, Postgres ends the
-     * session and its locks go with it.
+     * @param schema  the schema's name, {@value TaskSchema#DEFAULT_SCHEMA} by default
+     * @param history how finished task history is stored and maintained
+     * @throws IllegalArgumentException if the schema name isn't a plain lowercase identifier
      */
-    public static final Duration STUCK_TRANSACTION_TIMEOUT = Duration.ofMinutes(1);
+    public PostgresTaskStore(DataSource dataSource, SchemaMode mode, String schema, PostgresHistory history) {
+        this(dataSource, mode, schema, history, STUCK_TRANSACTION_TIMEOUT, NETWORK_TIMEOUT);
+    }
 
-    /**
-     * How long a statement of the store's own transactions may wait for the database's reply. A
-     * reply lost on a connection the network dropped without closing never arrives, and without a
-     * bound the thread waiting for it, a topic's poller or a completion, waited forever. Generous,
-     * since a statement may rightly wait for a lock an application transaction holds.
-     */
-    public static final Duration NETWORK_TIMEOUT = Duration.ofMinutes(5);
-
-    /** With other timeouts, for tests that don't want to wait minutes. */
+    /** With custom timeouts, for tests that don't want to wait minutes. */
     PostgresTaskStore(DataSource dataSource, SchemaMode mode, String schema, Duration stuckTransactionTimeout, Duration networkTimeout) {
+        this(dataSource, mode, schema, PostgresHistory.unpartitioned(), stuckTransactionTimeout, networkTimeout);
+    }
+
+    private PostgresTaskStore(DataSource dataSource, SchemaMode mode, String schema, PostgresHistory history,
+                              Duration stuckTransactionTimeout, Duration networkTimeout) {
         if (!stuckTransactionTimeout.isPositive() || !networkTimeout.isPositive()) {
             throw new IllegalArgumentException("Timeouts must be positive");
         }
         this.networkTimeout = networkTimeout;
-        // Set by the first statement of the transactions it guards, so it costs no round trip of its own.
         String guard = "set_config('idle_in_transaction_session_timeout', '" + stuckTransactionTimeout.toMillis() + "', true)";
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
         this.mode = Objects.requireNonNull(mode, "mode");
         this.schema = TaskSchema.validName(schema);
-        // The SQL below is written for the default schema; sql() qualifies it with this one.
-        // The queue's statistics are often those of an empty table: autovacuum tends to analyze
-        // it right after a burst drained, and until the next analyze the planner expects no rows
-        // at all. Every plan then looks free, and the cheapest-looking one can compare each queued
-        // task with each task of a batch. So statements on the queue leave the planner no such
-        // choice: rows a claim, promotion or expiry selected and locked are changed by ctid (a
-        // TID scan; nothing else can move them while the lock is held, and a row that a
-        // concurrent commit moved is skipped, which only delays it), other rows by
-        // "task_id = ANY (array)" (pushes keep task_id so a superseded row moved by a concurrent
-        // commit is still found), the per-identifier check in claims is fenced (pollSql), and a
-        // claim pins its plan (claimPlanning). ClaimPlanTest drains a burst on a queue analyzed
-        // while empty.
-        // Task rows are found the same way whatever the topic's history: by "t.id = ANY (array)",
-        // one primary key lookup per id, with no topic condition next to it. With one, a planner
-        // without statistics walked task_completed_idx by topic and matched the ids in a filter,
-        // reading the topic's whole history on every completion (NOTIFY benchmark). A history
-        // lookup by identifier binds both columns of task_identifier_idx, and compares the outcome
-        // as text so task_completed_idx (topic_id, outcome) can't look narrower. It takes the topic
-        // from a subquery, so the planner estimates an average topic's share of the history: given
-        // the value, statistics analyzed before the topic had history say it has none, and walking
-        // task_completed_idx by topic alone looked as cheap as looking up each identifier. No statement
-        // runs on a cached generic plan (NamedSql). CompletionPlanTest finishes tasks every way
-        // next to 50,000 finished tasks of the same topic.
+        this.history = Objects.requireNonNull(history, "history");
+
         createTopic = sql("SELECT pgtasks.create_topic(:name)");
         findTopic = sql("SELECT id FROM pgtasks.topic WHERE name = :name");
         listTopics = sql("SELECT id, name, paused_at FROM pgtasks.topic ORDER BY id");
         pauseTopic = sql("UPDATE pgtasks.topic SET paused_at = now() WHERE id = :topic::integer AND paused_at IS NULL");
         resumeTopic = sql("UPDATE pgtasks.topic SET paused_at = NULL WHERE id = :topic::integer AND paused_at IS NOT NULL");
-        // Both also read the database's time, which sets this store's clock (DatabaseClock).
         registerNode = sql("""
             INSERT INTO pgtasks.node (name, version, expiry) VALUES (:name, :version, :expiry::bigint * interval '1 millisecond')
             RETURNING id, clock_timestamp()
             """);
         heartbeat = sql("UPDATE pgtasks.node SET heartbeat_at = now() WHERE id = :node RETURNING clock_timestamp()");
-        // An APPEND push only inserts, so its generic plan can't go wrong, and it is the statement run
-        // most often: a producer may push one task per transaction. The others look up older tasks.
-        for (Insertion insertion : Insertion.values()) {
-            NamedSql atCommit = sql(pushSql(insertion, WakeUp.AT_COMMIT)), byCaller = sql(pushSql(insertion, WakeUp.BY_CALLER));
-            pushes.put(insertion, insertion == Insertion.APPEND ? atCommit.withGenericPlans() : atCommit);
-            pushesWokenByCaller.put(insertion, insertion == Insertion.APPEND ? byCaller.withGenericPlans() : byCaller);
+
+        for (Insertion insertion : List.of(Insertion.APPEND, Insertion.SUPERSEDE, Insertion.REPLACE)) {
+            for (WakeUp wakeUp : WakeUp.values()) {
+                for (boolean keepRedundant : new boolean[] {true, false}) {
+                    NamedSql stmt = sql(pushSql(insertion, wakeUp, keepRedundant));
+                    if (insertion == Insertion.APPEND) {
+                        stmt = stmt.withGenericPlans();
+                    }
+                    pushes.put(new PushKey(insertion, wakeUp, keepRedundant), stmt);
+                }
+            }
         }
-        // Order per identifier is task-id order, and ids are drawn before commit. Two pushes for one
-        // identifier could commit out of id order, and the one that commits first can't see the
-        // other's task to supersede or replace it: an older task would then outlive, or run
-        // after, a newer one. So a push that does more than append locks each of its identifiers,
-        // in one order so two pushes can't deadlock on them, before its statement draws ids, and
-        // holds the locks until it commits; the next push's statement takes its snapshot after
-        // that. APPEND pushes take no lock (they don't touch earlier tasks, and are the hot path),
-        // so concurrent APPEND pushes for one identifier may still commit out of id order.
-        // These are single-bigint keys, a keyspace apart from the two-integer keys of claims;
-        // topics share a hash only by chance, which merely serializes those pushes.
-        // A push of up to MAX_IDENTIFIER_LOCKS identifiers takes its topic's push lock shared, then
-        // each identifier's; a larger one takes the topic's exclusive, and no identifier's. The topic
-        // lock comes first (the one-time filter runs before the keys are locked), so the two kinds
-        // can't deadlock on each other, and a larger push waits for the topic's smaller ones in
-        // flight, and they for it.
+
         String identifierKeys = """
             FROM (SELECT DISTINCT hashtextextended(identifier, :topic::bigint) AS key FROM unnest(:identifiers::text[]) AS identifier ORDER BY 1) keys
             """;
         String topicShared = "WHERE (SELECT count(*) FROM (SELECT pg_advisory_xact_lock_shared(" + PUSH_LOCK + ", :topic::integer)) AS topic) = 1\n";
         identifierLocks = sql("SELECT count(pg_advisory_xact_lock(key))\n" + identifierKeys + topicShared);
         topicLock = sql("SELECT pg_advisory_xact_lock(" + PUSH_LOCK + ", :topic::integer)");
-        // In the store's own transactions only: an application's transaction is the application's.
         identifierLocksGuarded = sql("SELECT count(pg_advisory_xact_lock(key)), max(guard)\n" + identifierKeys
             + "CROSS JOIN (SELECT " + guard + " AS guard) AS guard\n" + topicShared);
         topicLockGuarded = sql("SELECT pg_advisory_xact_lock(" + PUSH_LOCK + ", :topic::integer), " + guard);
+
         for (Ordering ordering : Ordering.values()) {
             polls.put(ordering, sql(pollSql(ordering, false)));
             pollsWithPreviousOutput.put(ordering, sql(pollSql(ordering, true)));
         }
-        // Finds and row-locks the latest waiting task for one identifier without SKIP LOCKED, so a
-        // producer waiting behind a concurrent claim sees it become active under READ COMMITTED
-        // re-evaluation and inserts a fresh follow-up instead of racing on an active row. ORDER BY
-        // task_id + 0 DESC prevents queue_pkey from competing with queue_identifier_idx when queue
-        // statistics say empty.
+
+        // Batched row-lock of waiting tasks for identifiers without SKIP LOCKED, so a producer
+        // waiting behind a concurrent claim sees it become active under READ COMMITTED re-evaluation.
+        // ORDER BY task_id + 0 keeps queue_pkey from competing with queue_identifier_idx when stats say empty.
         lockWaiting = sql("""
-            WITH waiting AS MATERIALIZED (
-                SELECT q.task_id, q.identifier, q.priority
-                FROM pgtasks.queue q
-                WHERE q.topic_id = :topic::integer
-                  AND q.identifier = :identifier::text
-                  AND q.state IN ('ready', 'scheduled', 'retrying')
-                ORDER BY q.task_id + 0 DESC
-                LIMIT 1
-                FOR UPDATE OF q
-            )
-            SELECT w.task_id, w.identifier, w.priority,
-                   t.payload, t.payload_type, t.reference, t.headers::text AS headers
-            FROM waiting w
-            JOIN pgtasks.task t ON t.id = w.task_id
-            WHERE t.id = ANY (ARRAY(SELECT task_id FROM waiting))
+            SELECT q.task_id, q.identifier, q.priority,
+                   q.payload, q.payload_type, q.reference, q.headers::text AS headers
+            FROM pgtasks.queue q
+            WHERE q.topic_id = :topic::integer
+              AND q.identifier = ANY (:identifiers::text[])
+              AND q.state IN ('ready', 'scheduled', 'retrying')
+            ORDER BY q.task_id + 0
+            FOR UPDATE OF q
             """);
-        updateWaiting = sql("""
-            WITH updated AS (
-                UPDATE pgtasks.queue q
-                SET state = CASE WHEN :state = 'scheduled' AND d.due <= statement_timestamp() THEN 'ready' ELSE :state END::pgtasks.queue_state,
-                    run_at = CASE WHEN :state = 'scheduled' AND d.due > statement_timestamp() THEN d.due END,
-                    priority = :priority::integer,
-                    failures = 0,
-                    first_failed_at = NULL
-                FROM (SELECT coalesce(:run_at::timestamptz, statement_timestamp() + :delay::bigint * interval '1 millisecond') AS due) AS d
-                WHERE q.task_id = :task_id::bigint
-                  AND q.topic_id = :topic::integer
-                  AND q.identifier = :identifier::text
-                  AND q.state IN ('ready', 'scheduled', 'retrying')
-                RETURNING q.task_id
-            ),
-            updated_task AS (
-                UPDATE pgtasks.task t
-                SET payload = :payload,
-                    payload_type = :type,
-                    reference = :reference,
-                    headers = :headers::jsonb
-                WHERE t.id = ANY (ARRAY(SELECT task_id FROM updated))
-                RETURNING t.id
-            )
-            SELECT task_id FROM updated
-            """);
-        // A claim has one right plan: walk queue_ready_idx in order, look up each candidate's
-        // identifier, update the picked rows by ctid, read their payloads by primary key. While
-        // the queue's statistics say it is empty, the planner can't tell that plan from a bitmap
-        // scan of the whole topic followed by a sort, which looks up every ready task's
-        // identifier on every claim (the Phase 2 benchmark: 4 times slower at 20,000 tasks, and
-        // quadratic in the size of a burst). So the claim's own transaction rules the others out.
+        updateWaiting = sql(updateWaitingSql(WakeUp.AT_COMMIT));
+        updateWaitingByCaller = sql(updateWaitingSql(WakeUp.BY_CALLER));
+
         claimPlanning = sql("""
             SELECT set_config('enable_seqscan', 'off', true), set_config('enable_bitmapscan', 'off', true),
                    set_config('enable_sort', 'off', true), set_config('enable_hashjoin', 'off', true),
                    set_config('enable_mergejoin', 'off', true), %s
             """.formatted(guard));
-        // A SINGULAR_* poll checks other tasks for each candidate's identifier in its statement
-        // snapshot, where another node's uncommitted claim still looks ready: with an earlier task
-        // turned ready meanwhile (a promotion, a release), both nodes would claim one identifier.
-        // So SINGULAR_* claims on a topic take turns until commit, and each poll's snapshot shows
-        // the previous claim. FIFO claims don't wait.
         singularClaimLock = sql("SELECT pg_advisory_xact_lock(" + SINGULAR_CLAIM_LOCK + ", :topic::integer)");
-        // Fenced: only rows still active under this node with the claimed attempt match.
-        finish = sql("""
-            WITH d AS (
-                SELECT * FROM unnest(:ids::bigint[], :attempts::integer[], :outcomes::text[], :outputs::text[])
-                    AS d(task_id, attempt, outcome, output)
-            ),
-            done AS (
-                DELETE FROM pgtasks.queue q
-                USING d
-                WHERE q.task_id = ANY (:ids::bigint[])
-                  AND q.task_id = d.task_id
-                  AND q.attempt = d.attempt
-                  AND q.node_id = :node::integer
-                  AND q.topic_id = :topic::integer
-                  AND q.state = 'active'
-                RETURNING q.task_id, q.attempt, d.outcome, d.output
-            )
-            UPDATE pgtasks.task t
-            SET outcome = done.outcome::pgtasks.task_outcome,
-                output = done.output,
-                attempts = done.attempt,
-                completed_at = now()
-            FROM done
-            WHERE t.id = ANY (ARRAY(SELECT task_id FROM done))
-              AND t.id = done.task_id
-            RETURNING t.id
-            """);
-        finishKeepingOutput = sql("""
-            WITH d AS (
-                SELECT * FROM unnest(:ids::bigint[], :attempts::integer[], :outcomes::text[], :outputs::text[])
-                    AS d(task_id, attempt, outcome, output)
-            ),
-            done AS (
-                DELETE FROM pgtasks.queue q
-                USING d
-                WHERE q.task_id = ANY (:ids::bigint[])
-                  AND q.task_id = d.task_id
-                  AND q.attempt = d.attempt
-                  AND q.node_id = :node::integer
-                  AND q.topic_id = :topic::integer
-                  AND q.state = 'active'
-                RETURNING q.task_id, q.identifier, q.attempt, d.outcome, d.output
-            ),
-            saved_state AS (
-                INSERT INTO pgtasks.identifier_state (topic_id, identifier, last_output, updated_at)
-                SELECT DISTINCT ON (done.identifier) :topic::integer, done.identifier, done.output, now()
-                FROM done
-                WHERE done.outcome = 'succeeded' AND done.output IS NOT NULL
-                ORDER BY done.identifier, done.task_id DESC
-                ON CONFLICT (topic_id, identifier) DO UPDATE
-                SET last_output = excluded.last_output, updated_at = excluded.updated_at
-            )
-            UPDATE pgtasks.task t
-            SET outcome = done.outcome::pgtasks.task_outcome,
-                output = done.output,
-                attempts = done.attempt,
-                completed_at = now()
-            FROM done
-            WHERE t.id = ANY (ARRAY(SELECT task_id FROM done))
-              AND t.id = done.task_id
-            RETURNING t.id
-            """);
-        // Non-counted waits (suspended, later, uncounted failures) give the attempt back. That is safe for
-        // fencing: only the current owner can do it, so a stale claim's attempt never comes back.
+
+        finish = sql(finishSql(false));
+        finishKeepingOutput = sql(finishSql(true));
+
+        // Pure queue update: zero writes to pgtasks.task while retrying, suspended, or dead-lettered.
         wait = sql("""
             WITH d AS (
                 SELECT * FROM unnest(:ids::bigint[], :attempts::integer[], :states::text[], :delays::bigint[],
                                      :uncounted::integer[], :errors::text[])
                     AS d(task_id, attempt, state, delay_ms, uncounted, error)
-            ),
-            moved AS (
-                UPDATE pgtasks.queue q
-                SET state = d.state::pgtasks.queue_state,
-                    run_at = CASE WHEN d.delay_ms IS NULL THEN NULL ELSE now() + d.delay_ms * interval '1 millisecond' END,
-                    node_id = NULL,
-                    claimed_at = NULL,
-                    attempt = q.attempt - d.uncounted,
-                    -- A run that ends waiting by its own decision (later, suspended) didn't fail, so
-                    -- the failures in a row end there; a release (no error, retrying) isn't a run's end.
-                    failures = CASE WHEN d.error IS NOT NULL THEN q.failures + 1
-                                    WHEN d.state IN ('scheduled', 'suspended') THEN 0 ELSE q.failures END,
-                    first_failed_at = CASE WHEN d.error IS NOT NULL THEN coalesce(q.first_failed_at, now())
-                                           WHEN d.state IN ('scheduled', 'suspended') THEN NULL ELSE q.first_failed_at END
-                FROM d
-                WHERE q.task_id = ANY (:ids::bigint[])
-                  AND q.task_id = d.task_id
-                  AND q.attempt = d.attempt
-                  AND q.node_id = :node::integer
-                  AND q.topic_id = :topic::integer
-                  AND q.state = 'active'
-                RETURNING q.task_id, q.state, q.attempt
-            ),
-            -- Every failure, counted or not, leaves its error on the task, so what is failing shows
-            -- while it retries, not only once it is dead.
-            last_error AS (
-                UPDATE pgtasks.task t
-                SET error = d.error::jsonb, attempts = m.attempt
-                FROM moved m JOIN d ON d.task_id = m.task_id
-                WHERE t.id = ANY (ARRAY(SELECT task_id FROM moved))
-                  AND t.id = m.task_id AND d.error IS NOT NULL
             )
-            SELECT task_id FROM moved
+            UPDATE pgtasks.queue q
+            SET state = d.state::pgtasks.queue_state,
+                run_at = CASE WHEN d.delay_ms IS NULL THEN NULL ELSE now() + d.delay_ms * interval '1 millisecond' END,
+                node_id = NULL,
+                claimed_at = NULL,
+                attempt = q.attempt - d.uncounted,
+                failures = CASE WHEN d.error IS NOT NULL THEN q.failures + 1
+                                WHEN d.state IN ('scheduled', 'suspended') THEN 0 ELSE q.failures END,
+                first_failed_at = CASE WHEN d.error IS NOT NULL THEN coalesce(q.first_failed_at, now())
+                                       WHEN d.state IN ('scheduled', 'suspended') THEN NULL ELSE q.first_failed_at END,
+                error = CASE WHEN d.error IS NOT NULL THEN d.error::jsonb ELSE q.error END
+            FROM d
+            WHERE q.task_id = ANY (:ids::bigint[])
+              AND q.task_id = d.task_id
+              AND q.attempt = d.attempt
+              AND q.node_id = :node::integer
+              AND q.topic_id = :topic::integer
+              AND q.state = 'active'
+            RETURNING q.task_id
             """);
-        // Only the task's error: the queue row, and the claim, stay as they are. Fenced like wait.
+
         noteError = sql("""
             WITH d AS (
                 SELECT * FROM unnest(:ids::bigint[], :attempts::integer[]) AS d(task_id, attempt)
-            ),
-            held AS (
-                SELECT q.task_id FROM pgtasks.queue q
-                JOIN d ON d.task_id = q.task_id AND d.attempt = q.attempt
-                WHERE q.task_id = ANY (:ids::bigint[])
-                  AND q.node_id = :node::integer
-                  AND q.topic_id = :topic::integer
-                  AND q.state = 'active'
             )
-            UPDATE pgtasks.task t
+            UPDATE pgtasks.queue q
             SET error = :error::jsonb
-            WHERE t.id = ANY (ARRAY(SELECT task_id FROM held))
-            RETURNING t.id
+            FROM d
+            WHERE q.task_id = ANY (:ids::bigint[])
+              AND q.task_id = d.task_id
+              AND q.attempt = d.attempt
+              AND q.node_id = :node::integer
+              AND q.topic_id = :topic::integer
+              AND q.state = 'active'
+            RETURNING q.task_id
             """);
-        // A LIMIT ... FOR UPDATE SKIP LOCKED selection must be materialized: as the inner side of a
-        // semi-join it can be rescanned, and each rescan skips the rows this statement already
-        // changed and returns the next ones, so the limit stops holding. The time is read once in
-        // a subquery: compared with clock_timestamp() directly, which is volatile, run_at can't
-        // bound the index scan, and every promotion walked past every task not due yet (found by
-        // the drained-queue pass of the TCK).
+
         promote = sql("""
             WITH due AS MATERIALIZED (
                 SELECT o.ctid AS row FROM pgtasks.queue o
@@ -441,73 +346,72 @@ public final class PostgresTaskStore implements TaskStore {
             WHERE q.ctid = ANY (ARRAY(SELECT row FROM due))
             RETURNING q.topic_id
             """);
-        // The attempt is kept: an expired run counts, since a poison task can take a node down.
+
         expire = sql("""
             WITH stale AS (
                 SELECT o.ctid AS row
                 FROM pgtasks.queue o
                 WHERE o.state = 'active'
                   AND o.node_id <> :node::integer
-                  -- Each node by its own expiry, which it fences itself by; the leader's for one without.
                   AND o.node_id IN (SELECT n.id FROM pgtasks.node n
                                     WHERE n.heartbeat_at < now() - coalesce(n.expiry, :expiry::bigint * interval '1 millisecond'))
                 FOR UPDATE OF o SKIP LOCKED
-            ),
-            -- Each expiry backs off a little longer, and the deadLetterAt-th one dead-letters the task:
-            -- a task that takes its node down can't move from node to node forever.
-            requeued AS (
-                UPDATE pgtasks.queue q
-                SET state = CASE WHEN q.expiries + 1 >= :dead_at::integer THEN 'dead_letter'
-                                 WHEN :backoff::bigint = 0 THEN 'ready' ELSE 'retrying' END::pgtasks.queue_state,
-                    run_at = CASE WHEN q.expiries + 1 >= :dead_at::integer OR :backoff::bigint = 0 THEN NULL
-                                  ELSE now() + :backoff::bigint * power(2, least(q.expiries, 20)) * interval '1 millisecond' END,
-                    node_id = NULL, claimed_at = NULL,
-                    expiries = q.expiries + 1,
-                    failures = q.failures + 1,
-                    first_failed_at = coalesce(q.first_failed_at, now())
-                WHERE q.ctid = ANY (ARRAY(SELECT row FROM stale))
-                RETURNING q.task_id, q.topic_id, q.state, q.attempt, q.expiries
-            ),
-            last_error AS (
-                UPDATE pgtasks.task t
-                SET error = jsonb_build_object('message', CASE WHEN r.state = 'dead_letter'
-                        THEN 'Expired ' || r.expiries || ' times: the node running it stopped every time'
-                        ELSE 'Expired: the node running it stopped' END, 'type', 'expired'),
-                    attempts = r.attempt
-                FROM requeued r
-                WHERE t.id = ANY (ARRAY(SELECT task_id FROM requeued))
-                  AND t.id = r.task_id
             )
-            SELECT topic_id FROM requeued
+            UPDATE pgtasks.queue q
+            SET state = CASE WHEN q.expiries + 1 >= :dead_at::integer THEN 'dead_letter'
+                             WHEN :backoff::bigint = 0 THEN 'ready' ELSE 'retrying' END::pgtasks.queue_state,
+                run_at = CASE WHEN q.expiries + 1 >= :dead_at::integer OR :backoff::bigint = 0 THEN NULL
+                              ELSE now() + :backoff::bigint * power(2, least(q.expiries, 20)) * interval '1 millisecond' END,
+                node_id = NULL, claimed_at = NULL,
+                expiries = q.expiries + 1,
+                failures = q.failures + 1,
+                first_failed_at = coalesce(q.first_failed_at, now()),
+                error = jsonb_build_object('message', CASE WHEN q.expiries + 1 >= :dead_at::integer
+                        THEN 'Expired ' || (q.expiries + 1) || ' times: the node running it stopped every time'
+                        ELSE 'Expired: the node running it stopped' END, 'type', 'expired')
+            WHERE q.ctid = ANY (ARRAY(SELECT row FROM stale))
+            RETURNING q.topic_id
             """);
-        findTask = sql("""
-            SELECT tp.name AS topic, t.id, t.identifier, coalesce(q.state::text, t.outcome::text) AS state, q.task_id IS NULL AS finished,
-                   coalesce(q.attempt, t.attempts) AS attempt, q.run_at, coalesce(q.priority, 0) AS priority, q.node_id,
-                   coalesce(q.failures, 0) AS failures, q.first_failed_at,
-                   t.reference, t.parent_id, t.root_id, t.payload, t.payload_type, t.output, t.error::text AS error,
-                   t.previous_outcome::text AS previous_outcome, t.created_at, t.completed_at, t.headers::text AS headers
+
+        findQueued = sql("""
+            SELECT tp.name AS topic, q.task_id AS id, q.identifier, q.state::text AS state, false AS finished,
+                   q.attempt, q.run_at, q.priority, q.node_id, q.failures, q.first_failed_at,
+                   q.reference, q.parent_id, q.root_id, q.payload, q.payload_type, NULL::text AS output,
+                   q.error::text AS error, NULL::text AS previous_outcome, q.created_at, NULL::timestamptz AS completed_at,
+                   q.headers::text AS headers
+            FROM pgtasks.queue q
+            JOIN pgtasks.topic tp ON tp.id = q.topic_id
+            WHERE q.task_id = :id::bigint
+            """);
+        findHistory = sql("""
+            SELECT tp.name AS topic, t.id, t.identifier, t.outcome::text AS state, true AS finished,
+                   t.attempts AS attempt, NULL::timestamptz AS run_at, 0 AS priority, NULL::integer AS node_id,
+                   0 AS failures, NULL::timestamptz AS first_failed_at,
+                   t.reference, t.parent_id, t.root_id, t.payload, t.payload_type, t.output,
+                   t.error::text AS error, t.previous_outcome::text AS previous_outcome, t.created_at, t.completed_at,
+                   t.headers::text AS headers
             FROM pgtasks.task t
             JOIN pgtasks.topic tp ON tp.id = t.topic_id
-            LEFT JOIN pgtasks.queue q ON q.task_id = t.id
             WHERE t.id = :id::bigint
             """);
-        // Dead letters are few, so queue_dead_letter_idx keeps these to the topic's dead letters.
+
+        // Dead letters are few, so queue_dead_letter_idx keeps these to the topic's dead letters, with zero join to task.
         deadLetters = sql("""
-            SELECT tp.name AS topic, t.id, t.identifier, q.state::text AS state, false AS finished,
+            SELECT tp.name AS topic, q.task_id AS id, q.identifier, q.state::text AS state, false AS finished,
                    q.attempt, q.run_at, q.priority, q.node_id, q.failures, q.first_failed_at,
-                   t.reference, t.parent_id, t.root_id, t.payload, t.payload_type, t.output, t.error::text AS error,
-                   t.previous_outcome::text AS previous_outcome, t.created_at, t.completed_at, t.headers::text AS headers
+                   q.reference, q.parent_id, q.root_id, q.payload, q.payload_type, NULL::text AS output,
+                   q.error::text AS error, NULL::text AS previous_outcome, q.created_at, NULL::timestamptz AS completed_at,
+                   q.headers::text AS headers
             FROM pgtasks.queue q
-            JOIN pgtasks.task t ON t.id = q.task_id
             JOIN pgtasks.topic tp ON tp.id = q.topic_id
             WHERE q.topic_id = :topic::integer AND q.state = 'dead_letter' AND q.task_id > :after::bigint
               AND (:all::boolean OR q.task_id = ANY (:ids::bigint[]))
               AND (:identifier::text IS NULL OR q.identifier = :identifier::text)
-              AND (:reference::text IS NULL OR t.reference = :reference::text)
-              AND (:header::text IS NULL OR t.headers @> jsonb_build_object(:header::text, :header_value::text))
-              AND (:created_from::timestamptz IS NULL OR t.created_at >= :created_from::timestamptz)
-              AND (:created_until::timestamptz IS NULL OR t.created_at < :created_until::timestamptz)
-              AND (:error::text IS NULL OR coalesce(t.error->>'type', t.error->>'message', 'unknown') = :error::text)
+              AND (:reference::text IS NULL OR q.reference = :reference::text)
+              AND (:header::text IS NULL OR q.headers @> jsonb_build_object(:header::text, :header_value::text))
+              AND (:created_from::timestamptz IS NULL OR q.created_at >= :created_from::timestamptz)
+              AND (:created_until::timestamptz IS NULL OR q.created_at < :created_until::timestamptz)
+              AND (:error::text IS NULL OR coalesce(q.error->>'type', q.error->>'message', 'unknown') = :error::text)
               AND (:failed_from::timestamptz IS NULL OR q.first_failed_at >= :failed_from::timestamptz)
               AND (:failed_until::timestamptz IS NULL OR q.first_failed_at < :failed_until::timestamptz)
             ORDER BY q.task_id
@@ -516,22 +420,20 @@ public final class PostgresTaskStore implements TaskStore {
         String pickDeadLetters = """
             WITH picked AS MATERIALIZED (
                 SELECT o.ctid AS row FROM pgtasks.queue o
-                JOIN pgtasks.task t ON t.id = o.task_id
                 WHERE o.topic_id = :topic::integer AND o.state = 'dead_letter' AND o.task_id > :after::bigint
                   AND (:all::boolean OR o.task_id = ANY (:ids::bigint[]))
                   AND (:identifier::text IS NULL OR o.identifier = :identifier::text)
-                  AND (:reference::text IS NULL OR t.reference = :reference::text)
-                  AND (:header::text IS NULL OR t.headers @> jsonb_build_object(:header::text, :header_value::text))
-                  AND (:created_from::timestamptz IS NULL OR t.created_at >= :created_from::timestamptz)
-                  AND (:created_until::timestamptz IS NULL OR t.created_at < :created_until::timestamptz)
-                  AND (:error::text IS NULL OR coalesce(t.error->>'type', t.error->>'message', 'unknown') = :error::text)
+                  AND (:reference::text IS NULL OR o.reference = :reference::text)
+                  AND (:header::text IS NULL OR o.headers @> jsonb_build_object(:header::text, :header_value::text))
+                  AND (:created_from::timestamptz IS NULL OR o.created_at >= :created_from::timestamptz)
+                  AND (:created_until::timestamptz IS NULL OR o.created_at < :created_until::timestamptz)
+                  AND (:error::text IS NULL OR coalesce(o.error->>'type', o.error->>'message', 'unknown') = :error::text)
                   AND (:failed_from::timestamptz IS NULL OR o.first_failed_at >= :failed_from::timestamptz)
                   AND (:failed_until::timestamptz IS NULL OR o.first_failed_at < :failed_until::timestamptz)
                 ORDER BY o.task_id
                 LIMIT :limit::integer
                 FOR UPDATE OF o SKIP LOCKED
             )""";
-        // The statement trigger on pgtasks.queue wakes the workers.
         revive = sql(pickDeadLetters + """
             UPDATE pgtasks.queue q
             SET state = 'ready', attempt = 0, run_at = NULL, failures = 0, first_failed_at = NULL, expiries = 0
@@ -542,75 +444,48 @@ public final class PostgresTaskStore implements TaskStore {
             , gone AS (
                 DELETE FROM pgtasks.queue q
                 WHERE q.ctid = ANY (ARRAY(SELECT row FROM picked))
-                RETURNING q.task_id, q.attempt
+                RETURNING q.*
             )
-            UPDATE pgtasks.task t
-            SET outcome = 'failed', attempts = gone.attempt, completed_at = now()
+            INSERT INTO pgtasks.task (
+                id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id,
+                headers, created_at, outcome, output, error, attempts, completed_at
+            )
+            SELECT task_id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id,
+                   headers, created_at, 'failed'::pgtasks.task_outcome, NULL, error, attempt, now()
             FROM gone
-            WHERE t.id = ANY (ARRAY(SELECT task_id FROM gone))
-              AND t.id = gone.task_id
-            RETURNING t.id
+            RETURNING id
             """);
-        // An operator's search of a topic's unfinished tasks, and the actions on what it finds. Each
-        // condition is a parameter that is either null, which the plan made for these values folds
-        // away, or a value. The candidates come from the queue alone, into an array of row
-        // addresses: by the topic, in queue_identifier_idx (narrowed by the identifier if given), or
-        // by the ids, or by the tasks with the reference (task_reference_idx). The task's conditions are checked per candidate by primary key, fenced with
-        // OFFSET 0 as in the poll. The rows are then read by address (a TID scan), checked again as
-        // locked, and sorted by id; the search reads their tasks only after the limit.
-        //
-        // While the queue's statistics say it is empty (DrainedQueue), every plan looks free, and
-        // anything else let the planner walk every topic's tasks: a join of queue and task, the
-        // queue's primary key in id order for a merge join; "task_id > :after" or "ORDER BY task_id",
-        // the primary key from there or in order; the state as an enum rather than text,
-        // queue_due_idx or queue_active_idx, which aren't by topic. Without an identifier or ids
-        // this reads the topic's backlog, as counting it does, once per page or batch of 1,000; an
-        // index on (topic_id, task_id) for this alone would slow every push and claim. A row that a concurrent commit moved is
-        // skipped, which only delays acting on it, and a task claimed meanwhile fails the recheck.
+
+        // Pure queue search/actions: every filter lives directly on pgtasks.queue (zero join to task).
         String candidates = """
             o.ctid = ANY (ARRAY(
                 SELECT c.ctid FROM pgtasks.queue c
                 WHERE c.topic_id = :topic::integer AND c.task_id + 0 > :after::bigint
                   AND (:all::boolean OR c.task_id = ANY (:ids::bigint[]))
                   AND (:identifier::text IS NULL OR c.identifier = :identifier::text)
-                  AND (:reference::text IS NULL OR c.task_id = ANY (ARRAY(
-                      SELECT r.id FROM pgtasks.task r WHERE r.reference = :reference::text)))
+                  AND (:reference::text IS NULL OR c.reference = :reference::text)
                   AND (:any_state::boolean OR c.state::text = ANY (:states::text[]))
+                  AND (:header::text IS NULL OR c.headers @> jsonb_build_object(:header::text, :header_value::text))
+                  AND (:created_from::timestamptz IS NULL OR c.created_at >= :created_from::timestamptz)
+                  AND (:created_until::timestamptz IS NULL OR c.created_at < :created_until::timestamptz)
+                  AND (:error::text IS NULL OR coalesce(c.error->>'type', c.error->>'message', 'unknown') = :error::text)
                   AND (:failed_from::timestamptz IS NULL OR c.first_failed_at >= :failed_from::timestamptz)
-                  AND (:failed_until::timestamptz IS NULL OR c.first_failed_at < :failed_until::timestamptz)
-                  AND (:any_task::boolean OR EXISTS (
-                      SELECT 1 FROM pgtasks.task t
-                      WHERE t.id = c.task_id
-                        AND (:reference::text IS NULL OR t.reference = :reference::text)
-                        AND (:header::text IS NULL OR t.headers @> jsonb_build_object(:header::text, :header_value::text))
-                        AND (:created_from::timestamptz IS NULL OR t.created_at >= :created_from::timestamptz)
-                        AND (:created_until::timestamptz IS NULL OR t.created_at < :created_until::timestamptz)
-                        AND (:error::text IS NULL OR coalesce(t.error->>'type', t.error->>'message', 'unknown') = :error::text)
-                      OFFSET 0))))
+                  AND (:failed_until::timestamptz IS NULL OR c.first_failed_at < :failed_until::timestamptz)))
               AND o.task_id + 0 > :after::bigint
               AND (:any_state::boolean OR o.state::text = ANY (:states::text[]))
             """;
         searchTasks = sql("""
-            WITH found AS MATERIALIZED (
-                SELECT o.task_id, o.state, o.attempt, o.run_at, o.priority, o.node_id, o.failures, o.first_failed_at
-                FROM pgtasks.queue o
-                WHERE
+            SELECT (SELECT name FROM pgtasks.topic WHERE id = :topic::integer) AS topic, o.task_id AS id, o.identifier,
+                   o.state::text AS state, false AS finished, o.attempt, o.run_at, o.priority, o.node_id,
+                   o.failures, o.first_failed_at, o.reference, o.parent_id, o.root_id, o.payload, o.payload_type,
+                   NULL::text AS output, o.error::text AS error, NULL::text AS previous_outcome, o.created_at,
+                   NULL::timestamptz AS completed_at, o.headers::text AS headers
+            FROM pgtasks.queue o
+            WHERE
             """ + candidates + """
-                ORDER BY o.task_id + 0
-                LIMIT :limit::integer
-            )
-            SELECT (SELECT name FROM pgtasks.topic WHERE id = :topic::integer) AS topic, t.id, t.identifier, o.state::text AS state,
-                   false AS finished, o.attempt, o.run_at, o.priority, o.node_id, o.failures, o.first_failed_at,
-                   t.reference, t.parent_id, t.root_id, t.payload, t.payload_type, t.output, t.error::text AS error,
-                   t.previous_outcome::text AS previous_outcome, t.created_at, t.completed_at, t.headers::text AS headers
-            FROM found o
-            JOIN pgtasks.task t ON t.id = o.task_id
-            ORDER BY o.task_id
+            ORDER BY o.task_id + 0
+            LIMIT :limit::integer
             """);
-        // Releasing suspended tasks and running delayed or retrying ones now. The query's states are
-        // narrowed to the ones the action takes (see releaseSuspended and runNow), so the candidates
-        // and their recheck as locked take nothing else; a suspended task has no run time to clear.
-        // The update trigger on pgtasks.queue wakes the workers.
         makeReady = sql("""
             WITH picked AS MATERIALIZED (
                 SELECT o.ctid AS row FROM pgtasks.queue o
@@ -625,8 +500,6 @@ public final class PostgresTaskStore implements TaskStore {
             WHERE q.ctid = ANY (ARRAY(SELECT row FROM picked))
             RETURNING q.task_id
             """);
-        // Active tasks are never picked, whatever states the query names: a node runs them, and its
-        // completion must still find them. The state is compared as text, as in the candidates.
         cancel = sql("""
             WITH picked AS MATERIALIZED (
                 SELECT o.ctid AS row FROM pgtasks.queue o
@@ -640,20 +513,21 @@ public final class PostgresTaskStore implements TaskStore {
             gone AS (
                 DELETE FROM pgtasks.queue q
                 WHERE q.ctid = ANY (ARRAY(SELECT row FROM picked))
-                RETURNING q.task_id, q.attempt
+                RETURNING q.*
             )
-            UPDATE pgtasks.task t
-            SET outcome = 'cancelled', attempts = gone.attempt, completed_at = now()
+            INSERT INTO pgtasks.task (
+                id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id,
+                headers, created_at, outcome, output, error, attempts, completed_at
+            )
+            SELECT task_id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id,
+                   headers, created_at, 'cancelled'::pgtasks.task_outcome, NULL, error, attempt, now()
             FROM gone
-            WHERE t.id = ANY (ARRAY(SELECT task_id FROM gone))
-              AND t.id = gone.task_id
-            RETURNING t.id
+            RETURNING id
             """);
-        // A node's lease goes with it (ON DELETE CASCADE); one that still holds claims stays.
+
         deleteDeadNodes = sql("""
             DELETE FROM pgtasks.node n
             WHERE n.heartbeat_at < now() - :dead::bigint * interval '1 millisecond'
-              -- Only active rows have a node (a CHECK says so), and queue_active_idx covers those.
               AND NOT EXISTS (SELECT 1 FROM pgtasks.queue q WHERE q.node_id = n.id AND q.state = 'active')
             """);
         deregisterNode = sql("""
@@ -668,9 +542,7 @@ public final class PostgresTaskStore implements TaskStore {
             FROM pgtasks.node n
             ORDER BY n.id
             """);
-        // A discarded dead letter may have held back later tasks; no trigger sees a delete.
         notifyReady = sql("SELECT pg_notify('" + schema + "_ready', t::text) FROM unnest(:topics::integer[]) AS t");
-        // The channel name is the schema's, so another schema's nodes don't hear it.
         notifyChannel = sql("SELECT pg_notify(:channel::text, :payload::text)");
         countQueue = sql("""
             SELECT count(*) FILTER (WHERE state = 'scheduled'),
@@ -681,52 +553,54 @@ public final class PostgresTaskStore implements TaskStore {
                    count(*) FILTER (WHERE state = 'dead_letter'),
                    count(*) FILTER (WHERE state IN ('scheduled', 'retrying') AND run_at <= clock_timestamp()),
                    min(run_at),
-                   (SELECT created_at FROM pgtasks.task WHERE id = min(task_id) FILTER (WHERE state = 'ready')) AS oldest_ready_at,
+                   min(created_at) FILTER (WHERE state = 'ready') AS oldest_ready_at,
                    count(*) FILTER (WHERE failures > 0) AS failing,
                    min(first_failed_at) AS oldest_failing_at
             FROM pgtasks.queue
             WHERE topic_id = :topic::integer
             """);
-        // Materialized for the same reason as promote: otherwise the limit doesn't hold. One range
-        // of task_completed_idx (topic_id, outcome, completed_at).
+        // Matches both unpartitioned PK (id) and partitioned PK (completed_at, id).
         purge = sql("""
             WITH doomed AS MATERIALIZED (
-                SELECT d.id FROM pgtasks.task d
+                SELECT d.id, d.completed_at FROM pgtasks.task d
                 WHERE d.topic_id = :topic::integer AND d.outcome = :outcome::pgtasks.task_outcome AND d.completed_at < :before::timestamptz
                 ORDER BY d.completed_at
                 LIMIT :limit::integer
                 FOR UPDATE SKIP LOCKED
             )
             DELETE FROM pgtasks.task t
+            USING doomed
             WHERE t.id = ANY (ARRAY(SELECT id FROM doomed))
+              AND t.completed_at = doomed.completed_at
+              AND t.id = doomed.id
             """);
-        // One range of task_completed_idx too: every finished task of the topic. An unfinished one
-        // stays, held by its queue row.
         purgeAll = sql("""
             WITH doomed AS MATERIALIZED (
-                SELECT d.id FROM pgtasks.task d
-                WHERE d.topic_id = :topic::integer AND d.outcome IS NOT NULL
+                SELECT d.id, d.completed_at FROM pgtasks.task d
+                WHERE d.topic_id = :topic::integer
                 LIMIT :limit::integer
                 FOR UPDATE SKIP LOCKED
             )
             DELETE FROM pgtasks.task t
+            USING doomed
             WHERE t.id = ANY (ARRAY(SELECT id FROM doomed))
+              AND t.completed_at = doomed.completed_at
+              AND t.id = doomed.id
             """);
-        // A push's foreign key check takes a share lock on the topic row, so this waits for
-        // pushes in flight and makes later ones wait, then fail, once the row is gone.
         lockTopic = sql("SELECT name, " + guard + " FROM pgtasks.topic WHERE id = :topic::integer FOR UPDATE");
-        topicHasTasks = sql("SELECT EXISTS (SELECT 1 FROM pgtasks.task WHERE topic_id = :topic::integer)");
-        // The delete trigger on pgtasks.topic tells every node (R__notify_topic.sql).
+        topicHasTasks = sql("""
+            SELECT EXISTS (SELECT 1 FROM pgtasks.queue WHERE topic_id = :topic::integer)
+                OR EXISTS (SELECT 1 FROM pgtasks.task WHERE topic_id = :topic::integer)
+            """);
         deleteTopic = sql("""
             WITH counts AS (DELETE FROM pgtasks.topic_count WHERE topic_id = :topic::integer)
             DELETE FROM pgtasks.topic WHERE id = :topic::integer
             """);
-        // Written at every start, so it skips the write when nothing changed.
         setRetention = sql("""
             UPDATE pgtasks.topic
-            SET retention = jsonb_object(:outcomes::text[], :periods::text[])
+            SET retention = jsonb_object(:outcomes::text[], :durations::text[])
             WHERE id = :topic::integer
-              AND retention IS DISTINCT FROM jsonb_object(:outcomes::text[], :periods::text[])
+              AND retention IS DISTINCT FROM jsonb_object(:outcomes::text[], :durations::text[])
             """);
         retention = sql("""
             SELECT t.id, r.key, r.value
@@ -746,7 +620,7 @@ public final class PostgresTaskStore implements TaskStore {
                    count(q.task_id) FILTER (WHERE q.state = 'dead_letter'),
                    count(q.task_id) FILTER (WHERE q.state IN ('scheduled', 'retrying') AND q.run_at <= now()),
                    min(q.run_at),
-                   (SELECT created_at FROM pgtasks.task WHERE id = min(q.task_id) FILTER (WHERE q.state = 'ready')),
+                   min(q.created_at) FILTER (WHERE q.state = 'ready'),
                    count(q.task_id) FILTER (WHERE q.failures > 0),
                    min(q.first_failed_at)
             FROM pgtasks.topic t
@@ -757,10 +631,6 @@ public final class PostgresTaskStore implements TaskStore {
                 due = excluded.due, next_run_at = excluded.next_run_at, oldest_ready_at = excluded.oldest_ready_at,
                 failing = excluded.failing, oldest_failing_at = excluded.oldest_failing_at
             """);
-        // Takes a lease nobody holds or whose term ran out, or renews this node's own. Two nodes
-        // asking at once serialize on the row; the second sees the first's fresh term and gets nothing.
-        // Guarded: every node renews or asks for it on its heartbeat thread, so one stuck holding
-        // the row would hold up every other node's heartbeat.
         lead = sql("""
             INSERT INTO pgtasks.lease AS l (name, node_id, acquired_at, expires_at)
             SELECT :name, :node::integer, now(), now() + :term::bigint * interval '1 millisecond'
@@ -774,7 +644,6 @@ public final class PostgresTaskStore implements TaskStore {
             """.formatted(guard));
         resign = sql("DELETE FROM pgtasks.lease WHERE name = :name AND node_id = :node::integer");
         extensionEntry = sql("SELECT key, value, version, updated_at FROM pgtasks.extension_data WHERE extension = :extension AND key = :key");
-        // The key's "C" collation lets the prefix LIKE walk the primary key's index.
         extensionEntries = sql("""
             SELECT key, value, version, updated_at
             FROM pgtasks.extension_data
@@ -782,8 +651,6 @@ public final class PostgresTaskStore implements TaskStore {
             ORDER BY key
             LIMIT :limit::integer
             """);
-        // A write locks its row until the transaction ends, and other nodes' writes to it wait, such
-        // as the cluster rate limit's on every claim: guarded like the store's other locking statements.
         putExtensionEntry = guarded("""
             INSERT INTO pgtasks.extension_data AS d (extension, key, value, version, updated_at)
             SELECT :extension, :key, :value, 1, now() FROM (SELECT %s) AS guard
@@ -796,7 +663,6 @@ public final class PostgresTaskStore implements TaskStore {
             ON CONFLICT (extension, key) DO NOTHING
             RETURNING key, value, version, updated_at
             """, guard);
-        // Under READ COMMITTED a concurrent write that commits first leaves the version unmatched here.
         updateExtensionEntry = guarded("""
             UPDATE pgtasks.extension_data AS d
             SET value = :value, version = d.version + 1, updated_at = now()
@@ -825,7 +691,6 @@ public final class PostgresTaskStore implements TaskStore {
             WHERE node_id = :node::integer AND state = 'active'
             ORDER BY task_id
             """);
-        // Claims are stamped with clock_timestamp(), so their age is measured by it too.
         settledClaims = sql("""
             SELECT topic_id, task_id, attempt, claimed_at
             FROM pgtasks.queue
@@ -835,12 +700,10 @@ public final class PostgresTaskStore implements TaskStore {
             """);
     }
 
-
     @Override
     public void prepare() throws SQLException {
-        TaskSchema.prepare(dataSource, mode, schema);
+        TaskSchema.prepare(dataSource, mode, schema, history);
         if (mode == SchemaMode.NONE) {
-            // Does nothing, and the schema may not exist yet; the leader's count snapshots still check.
             return;
         }
         try (Connection connection = dataSource.getConnection()) {
@@ -849,7 +712,6 @@ public final class PostgresTaskStore implements TaskStore {
         }
     }
 
-    /** Sets the clock to the database's time at once, for engines that push before their first heartbeat, or never start. */
     private void sampleClock(Connection connection) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement("SELECT clock_timestamp()")) {
             long before = clock.nanos();
@@ -861,25 +723,25 @@ public final class PostgresTaskStore implements TaskStore {
     }
 
     /**
-     * Statistics that say the task table has pages but no rows (analyzed right after retention
-     * emptied it) make every index path on it look free, and equally so: the planner then picks
-     * by tie, and a claim, completion or lookup can read every task (the TCK's EMPTIED pass). No
-     * statement rewrite helps a tie, so the statistics are repaired instead: at prepare and with
-     * every count snapshot on the leader (prepare skips it in SchemaMode.NONE), an ANALYZE when they say empty and a row exists. Rarely
-     * true, and false again once analyzed; the queue isn't touched, its statements are built for
-     * "analyzed while empty". A role that doesn't own the table gets a warning from Postgres and
-     * nothing else; an error is rolled back to before the check, so the caller's work stands.
+     * Repairs statistics on {@code pgtasks.task} (or any child partition if partitioned) when
+     * Postgres believes it has pages but zero rows while rows exist.
      */
     private void analyzeTasksIfStatisticsSayEmpty(Connection connection) throws SQLException {
         boolean autoCommit = connection.getAutoCommit();
         Savepoint before = autoCommit ? null : connection.setSavepoint();
         try {
-            boolean empty;
+            String relkind = null;
+            boolean empty = false;
             try (PreparedStatement statement = connection.prepareStatement(TaskSchema.qualify(TASK_STATISTICS_SAY_EMPTY, schema));
                  ResultSet resultSet = statement.executeQuery()) {
-                empty = resultSet.next() && resultSet.getBoolean(1);
+                if (resultSet.next()) {
+                    relkind = resultSet.getString(1);
+                    empty = resultSet.getBoolean(2);
+                }
             }
-            if (empty) {
+            if ("p".equals(relkind)) {
+                analyzeEmptyPartitions(connection);
+            } else if (empty) {
                 try (PreparedStatement statement = connection.prepareStatement(TaskSchema.qualify("ANALYZE pgtasks.task", schema))) {
                     statement.execute();
                 }
@@ -895,18 +757,45 @@ public final class PostgresTaskStore implements TaskStore {
         }
     }
 
-    /** The CASE keeps the table from being read unless its statistics say it is empty. */
+    private void analyzeEmptyPartitions(Connection connection) throws SQLException {
+        List<String> candidates = new ArrayList<>();
+        try (PreparedStatement statement = connection.prepareStatement(TaskSchema.qualify(EMPTY_TASK_PARTITIONS, schema));
+             ResultSet resultSet = statement.executeQuery()) {
+            while (resultSet.next()) {
+                candidates.add(resultSet.getString(1));
+            }
+        }
+        for (String partition : candidates) {
+            boolean hasRows;
+            try (PreparedStatement check = connection.prepareStatement("SELECT EXISTS (SELECT 1 FROM " + partition + ")");
+                 ResultSet resultSet = check.executeQuery()) {
+                hasRows = resultSet.next() && resultSet.getBoolean(1);
+            }
+            if (hasRows) {
+                try (PreparedStatement analyze = connection.prepareStatement("ANALYZE " + partition)) {
+                    analyze.execute();
+                }
+            }
+        }
+    }
+
     private static final String TASK_STATISTICS_SAY_EMPTY = """
-        SELECT CASE WHEN c.reltuples = 0 AND c.relpages > 0 THEN EXISTS (SELECT 1 FROM pgtasks.task) ELSE false END
+        SELECT c.relkind::text,
+               CASE WHEN c.relkind <> 'p' AND c.reltuples = 0 AND c.relpages > 0 THEN EXISTS (SELECT 1 FROM pgtasks.task) ELSE false END
         FROM pg_class c
         WHERE c.oid = 'pgtasks.task'::regclass
         """;
 
-    /**
-     * The database's time, read at each heartbeat and node registration and moved on by the JVM's
-     * monotonic clock in between, so the engine's comparisons with times the database stamped agree
-     * with the database even when this node's wall clock is off. See {@link DatabaseClock}.
-     */
+    private static final String EMPTY_TASK_PARTITIONS = """
+        SELECT format('%I.%I', n.nspname, child.relname)
+        FROM pg_inherits i
+        JOIN pg_class child ON child.oid = i.inhrelid
+        JOIN pg_namespace n ON n.oid = child.relnamespace
+        WHERE i.inhparent = 'pgtasks.task'::regclass
+          AND child.reltuples = 0
+          AND child.relpages > 0
+        """;
+
     @Override
     public InstantSource clock() {
         return clock;
@@ -925,6 +814,11 @@ public final class PostgresTaskStore implements TaskStore {
     /** The store's DataSource, for extensions that apply their own SQL files to the same database. */
     public DataSource dataSource() {
         return dataSource;
+    }
+
+    /** The history layout configured on this store. */
+    public PostgresHistory history() {
+        return history;
     }
 
     @Override
@@ -946,74 +840,95 @@ public final class PostgresTaskStore implements TaskStore {
         return NamedSql.parse(TaskSchema.qualify(text, schema));
     }
 
-    private static String pushSql(Insertion insertion, WakeUp wakeUp) {
-        // One statement: ids are drawn in input order, queue rows are inserted first so a dedup
-        // conflict also skips the task row, then older rows are handled for the identifiers
-        // that were actually queued. Every CTE sees the snapshot from before the statement, so
-        // none of them can touch the rows this statement inserts.
-        //
-        // Older queue rows are deleted by task_id, and also by topic and identifier, which never
-        // change: by task_id alone, a planner that believes the queue is empty may look them up in
-        // queue_identifier_idx, where task_id is the last column, and walk the whole index on every
-        // push (found by the drained-queue pass of the TCK). REPLACE marks earlier finished tasks
-        // by one array of ids, so it reaches the task table by primary key, as every statement does.
-        String cleanup = switch (insertion) {
-            case APPEND -> "";
-            case SUPERSEDE -> """
-                ,
-                superseded AS (
-                    DELETE FROM pgtasks.queue q
-                    WHERE q.topic_id = :topic::integer
-                      AND q.identifier = ANY (ARRAY(SELECT identifier FROM queued))
-                      AND q.task_id = ANY (ARRAY(
-                        SELECT o.task_id FROM pgtasks.queue o
-                        WHERE o.topic_id = :topic::integer
-                          AND o.identifier = ANY (ARRAY(SELECT identifier FROM queued))
-                          AND o.state IN ('ready', 'scheduled', 'retrying')
-                        FOR UPDATE OF o SKIP LOCKED))
-                    RETURNING q.task_id
-                ),
-                superseded_tasks AS (
-                    UPDATE pgtasks.task t SET outcome = 'redundant', completed_at = statement_timestamp()
-                    WHERE t.id = ANY (ARRAY(SELECT task_id FROM superseded))
-                )
-                """;
-            case REPLACE -> """
-                ,
-                replaced AS (
-                    DELETE FROM pgtasks.queue q
-                    WHERE q.topic_id = :topic::integer
-                      AND q.identifier = ANY (ARRAY(SELECT identifier FROM queued))
-                      AND q.task_id = ANY (ARRAY(
-                        SELECT o.task_id FROM pgtasks.queue o
-                        WHERE o.topic_id = :topic::integer
-                          AND o.identifier = ANY (ARRAY(SELECT identifier FROM queued))
-                          AND o.state <> 'active'
-                        FOR UPDATE OF o SKIP LOCKED))
-                    RETURNING q.task_id
-                ),
-                replaced_open AS (
-                    UPDATE pgtasks.task t SET outcome = 'redundant', completed_at = statement_timestamp()
-                    WHERE t.id = ANY (ARRAY(SELECT task_id FROM replaced))
-                ),
-                replaced_done AS (
-                    UPDATE pgtasks.task t SET previous_outcome = t.outcome, outcome = 'redundant'
-                    WHERE t.id = ANY (ARRAY(
-                        SELECT d.id FROM pgtasks.task d
-                        WHERE d.topic_id = (SELECT :topic::integer)
-                          AND d.identifier = ANY (ARRAY(SELECT identifier FROM queued))
-                          AND d.outcome::text IN ('succeeded', 'filtered', 'failed')
-                        FOR UPDATE OF d SKIP LOCKED))
-                )
-                """;
-        };
-        // Woken by the caller: the flag tells the queue's insert trigger, which runs at the end of
-        // this statement, to skip its notification; the trigger clears it, so it covers this
-        // statement only (R__notify_ready.sql).
+    private static String pushSql(Insertion insertion, WakeUp wakeUp, boolean keepRedundantHistory) {
         String quiet = switch (wakeUp) {
             case AT_COMMIT -> "";
             case BY_CALLER -> "\n    CROSS JOIN (SELECT set_config('pgtasks.notify_after_commit', 'on', true)) AS quiet";
         };
+        if (insertion == Insertion.APPEND) {
+            // Pure queue insert: zero touches to pgtasks.task.
+            return """
+                WITH input AS MATERIALIZED (
+                    SELECT nextval('pgtasks.task_id_seq') AS id, i.*
+                    FROM unnest(:identifiers::text[], :payloads::text[], :types::text[], :references::text[],
+                                :parents::bigint[], :roots::bigint[], :states::text[], :delays::bigint[],
+                                :priorities::integer[], :dedup::text[], :headers::text[], :run_ats::text[])
+                        WITH ORDINALITY AS i(identifier, payload, payload_type, reference, parent_id, root_id,
+                                             state, delay_ms, priority, dedup_key, headers, run_at, ord)""" + quiet + """
+
+                ),
+                queued AS (
+                    INSERT INTO pgtasks.queue (
+                        task_id, topic_id, identifier, state, priority, run_at, dedup_key,
+                        reference, payload, payload_type, parent_id, root_id, headers, created_at
+                    )
+                    SELECT id, :topic::integer, identifier,
+                           CASE WHEN state = 'scheduled' AND due <= statement_timestamp() THEN 'ready' ELSE state END::pgtasks.queue_state,
+                           priority,
+                           CASE WHEN state = 'scheduled' AND due > statement_timestamp() THEN due END,
+                           dedup_key,
+                           reference, payload, payload_type, parent_id, root_id, headers::jsonb, statement_timestamp()
+                    FROM input
+                    CROSS JOIN LATERAL (SELECT coalesce(run_at::timestamptz, statement_timestamp() + delay_ms * interval '1 millisecond') AS due) AS d
+                    WHERE state IS NOT NULL
+                    ORDER BY ord
+                    ON CONFLICT (topic_id, dedup_key) WHERE dedup_key IS NOT NULL DO NOTHING
+                    RETURNING task_id
+                )
+                SELECT id, false AS redundant, id IN (SELECT task_id FROM queued) AS queued
+                FROM input
+                ORDER BY ord
+                """;
+        }
+
+        String inBatchHistory = keepRedundantHistory ? """
+            ,
+            in_batch_redundant AS (
+                INSERT INTO pgtasks.task (
+                    id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id,
+                    headers, created_at, outcome, attempts, completed_at
+                )
+                SELECT id, :topic::integer, identifier, reference, payload, payload_type, parent_id, root_id,
+                       headers::jsonb, statement_timestamp(), 'redundant'::pgtasks.task_outcome, 0, statement_timestamp()
+                FROM input
+                WHERE state IS NULL
+                ORDER BY ord
+            )""" : "";
+
+        String supersededStateFilter = insertion == Insertion.SUPERSEDE
+            ? "o.state IN ('ready', 'scheduled', 'retrying')"
+            : "o.state <> 'active'";
+
+        String supersededHistory = keepRedundantHistory ? """
+            ,
+            superseded_history AS (
+                INSERT INTO pgtasks.task (
+                    id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id,
+                    headers, created_at, outcome, error, attempts, completed_at
+                )
+                SELECT task_id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id,
+                       headers, created_at, 'redundant'::pgtasks.task_outcome, error, attempt, statement_timestamp()
+                FROM superseded
+            )""" : "";
+
+        String replaceDone = insertion == Insertion.REPLACE ? """
+            ,
+            replaced_done_ids AS MATERIALIZED (
+                SELECT d.id, d.completed_at FROM pgtasks.task d
+                WHERE d.topic_id = (SELECT :topic::integer)
+                  AND d.identifier = ANY (ARRAY(SELECT identifier FROM queued))
+                  AND d.outcome::text IN ('succeeded', 'filtered', 'failed')
+                FOR UPDATE OF d SKIP LOCKED
+            ),
+            replaced_done AS (
+                UPDATE pgtasks.task t
+                SET previous_outcome = t.outcome, outcome = 'redundant'
+                FROM replaced_done_ids r
+                WHERE t.id = ANY (ARRAY(SELECT id FROM replaced_done_ids))
+                  AND t.completed_at = r.completed_at
+                  AND t.id = r.id
+            )""" : "";
+
         return """
             WITH input AS MATERIALIZED (
                 SELECT nextval('pgtasks.task_id_seq') AS id, i.*
@@ -1024,36 +939,122 @@ public final class PostgresTaskStore implements TaskStore {
                                          state, delay_ms, priority, dedup_key, headers, run_at, ord)""" + quiet + """
 
             ),
-            -- A delayed task waits for its run time: given, or the delay from now. One that has come,
-            -- by the clock of the database, is ready at once.
             queued AS (
-                INSERT INTO pgtasks.queue (task_id, topic_id, identifier, state, priority, run_at, dedup_key)
+                INSERT INTO pgtasks.queue (
+                    task_id, topic_id, identifier, state, priority, run_at, dedup_key,
+                    reference, payload, payload_type, parent_id, root_id, headers, created_at
+                )
                 SELECT id, :topic::integer, identifier,
-                       CASE WHEN state = 'scheduled' AND due <= statement_timestamp() THEN 'ready' ELSE state END::pgtasks.queue_state, priority,
+                       CASE WHEN state = 'scheduled' AND due <= statement_timestamp() THEN 'ready' ELSE state END::pgtasks.queue_state,
+                       priority,
                        CASE WHEN state = 'scheduled' AND due > statement_timestamp() THEN due END,
-                       dedup_key
+                       dedup_key,
+                       reference, payload, payload_type, parent_id, root_id, headers::jsonb, statement_timestamp()
                 FROM input
                 CROSS JOIN LATERAL (SELECT coalesce(run_at::timestamptz, statement_timestamp() + delay_ms * interval '1 millisecond') AS due) AS d
                 WHERE state IS NOT NULL
                 ORDER BY ord
                 ON CONFLICT (topic_id, dedup_key) WHERE dedup_key IS NOT NULL DO NOTHING
                 RETURNING task_id, identifier
-            ),
-            stored AS (
-                INSERT INTO pgtasks.task (topic_id, id, identifier, reference, payload, payload_type, parent_id, root_id, headers,
-                                        created_at, outcome, completed_at)
-                SELECT :topic::integer, id, identifier, reference, payload, payload_type, parent_id, root_id, headers::jsonb,
-                       statement_timestamp(),
-                       CASE WHEN state IS NULL THEN 'redundant'::pgtasks.task_outcome END,
-                       CASE WHEN state IS NULL THEN statement_timestamp() END
-                FROM input
-                WHERE state IS NULL OR id IN (SELECT task_id FROM queued)
-                ORDER BY ord
-            )
-            """ + cleanup + """
+            )""" + inBatchHistory + """
+            ,
+            superseded AS (
+                DELETE FROM pgtasks.queue q
+                WHERE q.topic_id = :topic::integer
+                  AND q.identifier = ANY (ARRAY(SELECT identifier FROM queued))
+                  AND q.task_id = ANY (ARRAY(
+                    SELECT o.task_id FROM pgtasks.queue o
+                    WHERE o.topic_id = :topic::integer
+                      AND o.identifier = ANY (ARRAY(SELECT identifier FROM queued))
+                      AND (""" + supersededStateFilter + """
+                    )
+                    FOR UPDATE OF o SKIP LOCKED))
+                RETURNING q.*
+            )""" + supersededHistory + replaceDone + """
+
             SELECT id, state IS NULL AS redundant, id IN (SELECT task_id FROM queued) AS queued
             FROM input
             ORDER BY ord
+            """;
+    }
+
+    private static String updateWaitingSql(WakeUp wakeUp) {
+        String quiet = switch (wakeUp) {
+            case AT_COMMIT -> "";
+            case BY_CALLER -> "\n    CROSS JOIN (SELECT set_config('pgtasks.notify_after_commit', 'on', true)) AS quiet";
+        };
+        return """
+            WITH d AS MATERIALIZED (
+                SELECT * FROM unnest(
+                    :ids::bigint[], :identifiers::text[], :states::text[], :delays::bigint[],
+                    :run_ats::text[], :priorities::integer[], :payloads::text[], :types::text[],
+                    :references::text[], :headers::text[]
+                ) AS d(task_id, identifier, state, delay_ms, run_at, priority, payload, payload_type, reference, headers)""" + quiet + """
+
+            )
+            UPDATE pgtasks.queue q
+            SET state = CASE WHEN d.state = 'scheduled' AND due.at <= statement_timestamp() THEN 'ready' ELSE d.state END::pgtasks.queue_state,
+                run_at = CASE WHEN d.state = 'scheduled' AND due.at > statement_timestamp() THEN due.at END,
+                priority = d.priority,
+                failures = 0,
+                first_failed_at = NULL,
+                payload = d.payload,
+                payload_type = d.payload_type,
+                reference = d.reference,
+                headers = d.headers::jsonb
+            FROM d
+            CROSS JOIN LATERAL (SELECT coalesce(d.run_at::timestamptz, statement_timestamp() + d.delay_ms * interval '1 millisecond') AS at) AS due
+            WHERE q.task_id = ANY (:ids::bigint[])
+              AND q.task_id = d.task_id
+              AND q.topic_id = :topic::integer
+              AND q.identifier = d.identifier
+              AND q.state IN ('ready', 'scheduled', 'retrying')
+            RETURNING q.task_id
+            """;
+    }
+
+    private static String finishSql(boolean keepLastOutput) {
+        String savedState = keepLastOutput ? """
+            ,
+            saved_state AS (
+                INSERT INTO pgtasks.identifier_state (topic_id, identifier, last_output, updated_at)
+                SELECT DISTINCT ON (done.identifier) :topic::integer, done.identifier, done.output, now()
+                FROM done
+                WHERE done.outcome = 'succeeded' AND done.output IS NOT NULL
+                ORDER BY done.identifier, done.task_id DESC
+                ON CONFLICT (topic_id, identifier) DO UPDATE
+                SET last_output = excluded.last_output, updated_at = excluded.updated_at
+            )""" : "";
+        return """
+            WITH d AS (
+                SELECT * FROM unnest(:ids::bigint[], :attempts::integer[], :outcomes::text[], :outputs::text[], :keep_history::boolean[])
+                    AS d(task_id, attempt, outcome, output, keep_history)
+            ),
+            done AS (
+                DELETE FROM pgtasks.queue q
+                USING d
+                WHERE q.task_id = ANY (:ids::bigint[])
+                  AND q.task_id = d.task_id
+                  AND q.attempt = d.attempt
+                  AND q.node_id = :node::integer
+                  AND q.topic_id = :topic::integer
+                  AND q.state = 'active'
+                RETURNING q.task_id, q.topic_id, q.identifier, q.reference, q.payload, q.payload_type,
+                          q.parent_id, q.root_id, q.headers, q.error, q.created_at, q.attempt,
+                          d.outcome, d.output, d.keep_history
+            ),
+            archived AS (
+                INSERT INTO pgtasks.task (
+                    id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id,
+                    headers, created_at, outcome, output, error, attempts, completed_at
+                )
+                SELECT task_id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id,
+                       headers, created_at, outcome::pgtasks.task_outcome, output, error, attempt, now()
+                FROM done
+                WHERE keep_history
+            )""" + savedState + """
+
+            SELECT task_id FROM done
             """;
     }
 
@@ -1064,19 +1065,6 @@ public final class PostgresTaskStore implements TaskStore {
             case SINGULAR_BY_IDENTIFIER_ON_FAILURE -> "'ready', 'retrying', 'dead_letter'";
             case SINGULAR_BY_IDENTIFIER_UNTIL_SUCCESS -> "'ready', 'retrying', 'dead_letter', 'suspended', 'scheduled'";
         };
-        // Only tasks in the same topic count, and only earlier ones, except that an active task
-        // blocks its identifier in both directions.
-        //
-        // The check must be one lookup of the candidate's identifier in queue_identifier_idx,
-        // whatever the statistics say:
-        // - OFFSET 0 keeps it a subplan run per candidate, with the identifier as a parameter.
-        //   As a NOT EXISTS anti-join the planner may scan the whole topic per candidate instead,
-        //   and does when the statistics say the queue is empty, which they do whenever
-        //   autovacuum analyzed it right after a burst drained (ClaimPlanTest: about 30 s
-        //   instead of 2 for 20,000 tasks).
-        // - CASE instead of OR: an OR on the state lets the planner add a bitmap arm that scans
-        //   queue_active_idx, every active task of every topic, once per candidate (the Phase 2
-        //   benchmark's SINGULAR scenario: 13 ms claims, 5 times slower).
         String condition = blocking == null ? "" : """
                   AND NOT EXISTS (
                       SELECT 1 FROM pgtasks.queue b
@@ -1098,7 +1086,6 @@ public final class PostgresTaskStore implements TaskStore {
                 FROM pgtasks.queue c
                 WHERE c.topic_id = :topic::integer
                   AND c.state = 'ready'
-                  -- A paused topic claims nothing: one primary key lookup per claim, not per row.
                   AND NOT EXISTS (SELECT 1 FROM pgtasks.topic p WHERE p.id = :topic::integer AND p.paused_at IS NOT NULL)
             """ + condition + """
                 ORDER BY c.priority DESC, c.task_id
@@ -1109,13 +1096,13 @@ public final class PostgresTaskStore implements TaskStore {
                 UPDATE pgtasks.queue q
                 SET state = 'active', node_id = :node::integer, attempt = q.attempt + 1, claimed_at = clock_timestamp()
                 WHERE q.ctid = ANY (ARRAY(SELECT row FROM picked))
-                RETURNING q.task_id, q.identifier, q.attempt, q.priority, q.claimed_at, q.failures, q.first_failed_at
+                RETURNING q.task_id, q.identifier, q.attempt, q.priority, q.claimed_at, q.failures, q.first_failed_at,
+                          q.payload, q.payload_type, q.reference, q.parent_id, q.root_id, q.created_at, q.headers::text AS headers
             )
             SELECT c.task_id, c.identifier, c.attempt, c.priority, c.claimed_at, c.failures, c.first_failed_at,
-                   t.payload, t.payload_type, t.reference, t.parent_id, t.root_id, t.created_at, t.headers::text AS headers""" + previousColumn + """
+                   c.payload, c.payload_type, c.reference, c.parent_id, c.root_id, c.created_at, c.headers""" + previousColumn + """
 
-            FROM claimed c
-            JOIN pgtasks.task t ON t.id = c.task_id""" + previousJoin + """
+            FROM claimed c""" + previousJoin + """
 
             ORDER BY c.priority DESC, c.task_id
             """;
@@ -1146,7 +1133,8 @@ public final class PostgresTaskStore implements TaskStore {
         try (PreparedStatement statement = listTopics.prepare(transaction.connection(), NamedSql.parameters());
              ResultSet resultSet = statement.executeQuery()) {
             while (resultSet.next()) {
-                topics.add(new TopicInfo(resultSet.getInt(1), resultSet.getString(2), instant(resultSet, "paused_at")));
+                topics.add(TopicInfo.of(resultSet.getInt(1), resultSet.getString(2))
+                    .withPausedAt(instant(resultSet, "paused_at")));
             }
         }
         return topics;
@@ -1166,43 +1154,32 @@ public final class PostgresTaskStore implements TaskStore {
             resumed = statement.executeUpdate() > 0;
         }
         if (resumed) {
-            // Its ready tasks waited for this: every node's worker claims at once, not at its next poll.
             notifyReady(transaction, List.of(topicId));
         }
         return resumed;
     }
 
     @Override
-    public List<Pushed> push(StoreTransaction transaction, int topicId, Insertion insertion, List<NewTask> tasks) throws SQLException {
-        return push(transaction, topicId, insertion, tasks, WakeUp.AT_COMMIT);
-    }
-
-    /** {@link WakeUp#BY_CALLER} leaves the notification to {@link #notifyReady}, so the push's commit doesn't queue for the notify lock. */
-    @Override
-    public List<Pushed> push(StoreTransaction transaction, int topicId, Insertion insertion, List<NewTask> tasks, WakeUp wakeUp) throws SQLException {
+    public List<Pushed> push(StoreTransaction transaction, PushRequest request) throws SQLException {
         Connection connection = transaction.connection();
+        List<NewTask> tasks = request.tasks();
         if (tasks.isEmpty()) {
             return List.of();
         }
-        // Within one push, SUPERSEDE and REPLACE keep earlier duplicates as redundant history.
+        int topicId = request.topicId();
+        Insertion insertion = request.insertion();
         Map<String, Integer> last = new HashMap<>();
         for (int index = 0; index < tasks.size(); index++) {
             last.put(tasks.get(index).identifier(), index);
         }
-        List<NewTask> stored = new ArrayList<>(tasks.size());
-        List<String> states = new ArrayList<>(tasks.size());
-        for (int index = 0; index < tasks.size(); index++) {
-            NewTask task = tasks.get(index);
-            boolean superseded = insertion != Insertion.APPEND && last.getOrDefault(task.identifier(), index) != index;
-            stored.add(task);
-            states.add(superseded ? null : task.suspended() ? "suspended" : task.delayed() ? "scheduled" : "ready");
-        }
-        int size = stored.size();
+        int size = tasks.size();
         @Nullable Object[] identifiers = new @Nullable Object[size], payloads = new @Nullable Object[size], types = new @Nullable Object[size], references = new @Nullable Object[size];
         @Nullable Object[] parents = new @Nullable Object[size], roots = new @Nullable Object[size], delays = new @Nullable Object[size], priorities = new @Nullable Object[size], dedup = new @Nullable Object[size];
-        @Nullable Object[] headers = new @Nullable Object[size], runAts = new @Nullable Object[size];
+        @Nullable Object[] headers = new @Nullable Object[size], runAts = new @Nullable Object[size], states = new @Nullable Object[size];
         for (int index = 0; index < size; index++) {
-            NewTask task = stored.get(index);
+            NewTask task = tasks.get(index);
+            boolean superseded = insertion != Insertion.APPEND && last.getOrDefault(task.identifier(), index) != index;
+            states[index] = superseded ? null : task.suspended() ? "suspended" : task.delayed() ? "scheduled" : "ready";
             identifiers[index] = task.identifier();
             payloads[index] = task.payload();
             types[index] = task.payloadType();
@@ -1223,7 +1200,7 @@ public final class PostgresTaskStore implements TaskStore {
             .array("references", "text", references)
             .array("parents", "bigint", parents)
             .array("roots", "bigint", roots)
-            .array("states", "text", states.toArray())
+            .array("states", "text", states)
             .array("delays", "bigint", delays)
             .array("priorities", "integer", priorities)
             .array("dedup", "text", dedup)
@@ -1232,17 +1209,18 @@ public final class PostgresTaskStore implements TaskStore {
         if (insertion != Insertion.APPEND) {
             acquireIdentifierLocks(transaction, connection, topicId, identifiers);
         }
-        List<Pushed> results = new ArrayList<>(tasks.size());
-        try (PreparedStatement statement = Objects.requireNonNull((wakeUp == WakeUp.BY_CALLER ? pushesWokenByCaller : pushes).get(insertion)).prepare(connection, parameters);
+        NamedSql pushStmt = Objects.requireNonNull(pushes.get(new PushKey(insertion, request.wakeUp(), request.keepRedundantHistory())));
+        List<Pushed> results = new ArrayList<>(size);
+        try (PreparedStatement statement = pushStmt.prepare(connection, parameters);
              ResultSet resultSet = statement.executeQuery()) {
-            for (int index = 0; index < tasks.size(); index++) {
+            for (int index = 0; index < size; index++) {
                 String identifier = tasks.get(index).identifier();
                 if (!resultSet.next()) {
                     throw new IllegalStateException("Push returned fewer rows than it was given");
                 }
                 long id = resultSet.getLong("id");
                 if (resultSet.getBoolean("redundant")) {
-                    results.add(new Pushed(identifier, Pushed.Status.REDUNDANT, id));
+                    results.add(new Pushed(identifier, Pushed.Status.REDUNDANT, request.keepRedundantHistory() ? id : null));
                 } else if (resultSet.getBoolean("queued")) {
                     results.add(new Pushed(identifier, Pushed.Status.QUEUED, id));
                 } else {
@@ -1272,53 +1250,72 @@ public final class PostgresTaskStore implements TaskStore {
     }
 
     @Override
-    public Optional<WaitingTask> lockWaiting(StoreTransaction transaction, int topicId, String identifier) throws SQLException {
+    public Map<String, WaitingTask> lockWaiting(StoreTransaction transaction, int topicId, Collection<String> identifiers) throws SQLException {
+        if (identifiers.isEmpty()) {
+            return Map.of();
+        }
         NamedSql.Parameters parameters = NamedSql.parameters()
             .set("topic", topicId)
-            .set("identifier", identifier);
+            .array("identifiers", "text", identifiers.toArray());
+        Map<String, WaitingTask> latest = new LinkedHashMap<>();
         try (PreparedStatement statement = lockWaiting.prepare(transaction.connection(), parameters);
              ResultSet resultSet = statement.executeQuery()) {
-            if (!resultSet.next()) {
-                return Optional.empty();
+            while (resultSet.next()) {
+                long taskId = resultSet.getLong("task_id");
+                String identifier = resultSet.getString("identifier");
+                // Rows are ordered by ascending task_id, so later rows overwrite earlier ones.
+                latest.put(identifier, WaitingTask.builder(taskId, identifier)
+                    .payload(resultSet.getString("payload"), resultSet.getString("payload_type"))
+                    .reference(resultSet.getString("reference"))
+                    .priority(resultSet.getInt("priority"))
+                    .headers(HeaderJson.readOrNone(taskId, resultSet.getString("headers")))
+                    .build());
             }
-            long taskId = resultSet.getLong("task_id");
-            return Optional.of(new WaitingTask(
-                taskId,
-                resultSet.getString("identifier"),
-                resultSet.getString("payload"),
-                resultSet.getString("payload_type"),
-                resultSet.getString("reference"),
-                resultSet.getInt("priority"),
-                HeaderJson.readOrNone(taskId, resultSet.getString("headers"))
-            ));
         }
+        return latest;
     }
 
     @Override
-    public boolean updateWaiting(StoreTransaction transaction, int topicId, long taskId, NewTask replacement, WakeUp wakeUp) throws SQLException {
-        String state = replacement.suspended() ? "suspended" : replacement.delayed() ? "scheduled" : "ready";
-        NamedSql.Parameters parameters = NamedSql.parameters()
-            .set("task_id", taskId)
-            .set("topic", topicId)
-            .set("identifier", replacement.identifier())
-            .set("state", state)
-            .set("delay", replacement.delay() == null ? null : replacement.delay().toMillis())
-            .set("run_at", replacement.runAt() == null ? null : replacement.runAt().toString())
-            .set("priority", replacement.priority())
-            .set("payload", replacement.payload())
-            .set("type", replacement.payloadType())
-            .set("reference", replacement.reference())
-            .set("headers", HeaderJson.write(replacement.headers()));
-        try (PreparedStatement statement = updateWaiting.prepare(transaction.connection(), parameters);
-             ResultSet resultSet = statement.executeQuery()) {
-            return resultSet.next();
+    public Set<Long> updateWaiting(StoreTransaction transaction, int topicId, List<WaitingUpdate> updates, WakeUp wakeUp) throws SQLException {
+        if (updates.isEmpty()) {
+            return Set.of();
         }
+        int size = updates.size();
+        @Nullable Object[] ids = new @Nullable Object[size], identifiers = new @Nullable Object[size], states = new @Nullable Object[size];
+        @Nullable Object[] delays = new @Nullable Object[size], runAts = new @Nullable Object[size], priorities = new @Nullable Object[size];
+        @Nullable Object[] payloads = new @Nullable Object[size], types = new @Nullable Object[size], references = new @Nullable Object[size], headers = new @Nullable Object[size];
+        for (int index = 0; index < size; index++) {
+            WaitingUpdate update = updates.get(index);
+            NewTask replacement = update.replacement();
+            ids[index] = update.taskId();
+            identifiers[index] = replacement.identifier();
+            states[index] = replacement.suspended() ? "suspended" : replacement.delayed() ? "scheduled" : "ready";
+            delays[index] = replacement.delay() == null ? null : replacement.delay().toMillis();
+            runAts[index] = replacement.runAt() == null ? null : replacement.runAt().toString();
+            priorities[index] = replacement.priority();
+            payloads[index] = replacement.payload();
+            types[index] = replacement.payloadType();
+            references[index] = replacement.reference();
+            headers[index] = HeaderJson.write(replacement.headers());
+        }
+        NamedSql.Parameters parameters = NamedSql.parameters()
+            .set("topic", topicId)
+            .array("ids", "bigint", ids)
+            .array("identifiers", "text", identifiers)
+            .array("states", "text", states)
+            .array("delays", "bigint", delays)
+            .array("run_ats", "text", runAts)
+            .array("priorities", "integer", priorities)
+            .array("payloads", "text", payloads)
+            .array("types", "text", types)
+            .array("references", "text", references)
+            .array("headers", "text", headers);
+        NamedSql stmt = wakeUp == WakeUp.BY_CALLER ? updateWaitingByCaller : updateWaiting;
+        Set<Long> updated = new LinkedHashSet<>();
+        collect(stmt, transaction.connection(), parameters, updated);
+        return updated;
     }
 
-    /**
-     * Claims in the given transaction, which the engine starts for the claim alone: the claim sets
-     * transaction-local planner settings that pin its plan (see {@code claimPlanning}).
-     */
     @Override
     public Claim claim(StoreTransaction transaction, ClaimRequest request) throws SQLException {
         Connection connection = transaction.connection();
@@ -1357,14 +1354,9 @@ public final class PostgresTaskStore implements TaskStore {
     }
 
     @Override
-    public void complete(StoreTransaction transaction, int topicId, int nodeId, List<Completion> completions) throws SQLException {
-        complete(transaction, topicId, nodeId, completions, false);
-    }
-
-    @Override
-    public void complete(StoreTransaction transaction, int topicId, int nodeId, List<Completion> completions, boolean keepLastOutput) throws SQLException {
-        Connection connection = transaction.connection();
-        Set<Long> matched = apply(connection, topicId, nodeId, completions, keepLastOutput);
+    public void complete(StoreTransaction transaction, CompleteRequest request) throws SQLException {
+        Set<Long> matched = apply(transaction.connection(), request);
+        List<Completion> completions = request.completions();
         if (matched.size() != completions.size()) {
             Set<Long> lost = new LinkedHashSet<>();
             completions.forEach(completion -> {
@@ -1377,9 +1369,8 @@ public final class PostgresTaskStore implements TaskStore {
     }
 
     @Override
-    public int completeMatching(StoreTransaction transaction, int topicId, int nodeId, List<Completion> completions) throws SQLException {
-        Connection connection = transaction.connection();
-        return apply(connection, topicId, nodeId, completions, false).size();
+    public int completeMatching(StoreTransaction transaction, CompleteRequest request) throws SQLException {
+        return apply(transaction.connection(), request).size();
     }
 
     @Override
@@ -1398,10 +1389,12 @@ public final class PostgresTaskStore implements TaskStore {
         return marked.size();
     }
 
-    private Set<Long> apply(Connection connection, int topicId, int nodeId, List<Completion> completions, boolean keepLastOutput) throws SQLException {
+    private Set<Long> apply(Connection connection, CompleteRequest request) throws SQLException {
+        int topicId = request.topicId();
+        int nodeId = request.nodeId();
         List<Completion> finished = new ArrayList<>(), waiting = new ArrayList<>();
         Set<Long> unique = new HashSet<>();
-        for (Completion completion : completions) {
+        for (Completion completion : request.completions()) {
             if (!unique.add(completion.taskId())) {
                 throw new IllegalArgumentException("Task " + completion.taskId() + " is completed twice");
             }
@@ -1410,7 +1403,8 @@ public final class PostgresTaskStore implements TaskStore {
         Set<Long> matched = new HashSet<>();
         if (!finished.isEmpty()) {
             int size = finished.size();
-            @Nullable Object[] ids = new @Nullable Object[size], attempts = new @Nullable Object[size], outcomes = new @Nullable Object[size], outputs = new @Nullable Object[size];
+            @Nullable Object[] ids = new @Nullable Object[size], attempts = new @Nullable Object[size], outcomes = new @Nullable Object[size];
+            @Nullable Object[] outputs = new @Nullable Object[size], keepHistory = new @Nullable Object[size];
             for (int index = 0; index < size; index++) {
                 Completion completion = finished.get(index);
                 Resolution.Finished resolution = (Resolution.Finished) completion.resolution();
@@ -1418,6 +1412,7 @@ public final class PostgresTaskStore implements TaskStore {
                 attempts[index] = completion.attempt();
                 outcomes[index] = resolution.outcome().label();
                 outputs[index] = storable(resolution.output());
+                keepHistory[index] = resolution.keepHistory();
             }
             NamedSql.Parameters parameters = NamedSql.parameters()
                 .set("topic", topicId)
@@ -1425,8 +1420,9 @@ public final class PostgresTaskStore implements TaskStore {
                 .array("ids", "bigint", ids)
                 .array("attempts", "integer", attempts)
                 .array("outcomes", "text", outcomes)
-                .array("outputs", "text", outputs);
-            collect(keepLastOutput ? finishKeepingOutput : finish, connection, parameters, matched);
+                .array("outputs", "text", outputs)
+                .array("keep_history", "boolean", keepHistory);
+            collect(request.keepLastOutput() ? finishKeepingOutput : finish, connection, parameters, matched);
         }
         if (!waiting.isEmpty()) {
             int size = waiting.size();
@@ -1461,11 +1457,6 @@ public final class PostgresTaskStore implements TaskStore {
         return matched;
     }
 
-    /**
-     * A task's output, filter reason or error as Postgres can store it: text and jsonb can't hold
-     * a NUL character, and one in a single task's message would fail the completion of its whole
-     * batch. It becomes U+FFFD; the text is for people, so nothing reads it back as data.
-     */
     private static @Nullable String storable(@Nullable String text) {
         return text == null || text.indexOf('\0') < 0 ? text : text.replace('\0', '\uFFFD');
     }
@@ -1591,17 +1582,86 @@ public final class PostgresTaskStore implements TaskStore {
     }
 
     private static ExtensionEntry entry(ResultSet resultSet) throws SQLException {
-        return new ExtensionEntry(resultSet.getString("key"), resultSet.getString("value"), resultSet.getLong("version"),
-            requiredInstant(resultSet, "updated_at"));
+        return new ExtensionEntry(resultSet.getString("key"), resultSet.getString("value"),
+            resultSet.getLong("version"), requiredInstant(resultSet, "updated_at"));
     }
 
-    /** A LIKE pattern for keys starting with the prefix, taken literally. */
-    static String likePrefix(String prefix) {
-        return prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
+    private static String likePrefix(String prefix) {
+        StringBuilder escaped = new StringBuilder(prefix.length() + 1);
+        for (int index = 0; index < prefix.length(); index++) {
+            char c = prefix.charAt(index);
+            if (c == '\\' || c == '%' || c == '_') {
+                escaped.append('\\');
+            }
+            escaped.append(c);
+        }
+        return escaped.append('%').toString();
     }
 
     @Override
-    public int purge(StoreTransaction transaction, int topicId, io.github.khopland.pgtasks.Outcome outcome, Instant completedBefore, int limit) throws SQLException {
+    public MaintenanceReport maintainHistory(Instant now, Duration budget, BooleanSupplier stillLeading) throws SQLException {
+        Objects.requireNonNull(now, "now");
+        Objects.requireNonNull(budget, "budget");
+        Objects.requireNonNull(stillLeading, "stillLeading");
+        MaintenanceReport partitioned = PartitionedHistoryManager.maintain(dataSource, schema, history, now, budget, stillLeading);
+        if (partitioned != null) {
+            return partitioned;
+        }
+        long deadline = System.nanoTime() + budget.toNanos();
+        Map<Integer, Map<Outcome, Retention>> policies;
+        try (StoreTransaction tx = begin()) {
+            policies = new TreeMap<>(retention(tx));
+            tx.commit();
+        }
+        List<Integer> order = new ArrayList<>(policies.keySet());
+        Integer stoppedAt = purgeStoppedAt;
+        if (stoppedAt != null) {
+            int start = (int) order.stream().filter(id -> id <= stoppedAt).count();
+            Collections.rotate(order, -start);
+        }
+        purgeStoppedAt = null;
+        long totalDeleted = 0L;
+        for (int topic : order) {
+            for (Map.Entry<Outcome, Retention> kept : Objects.requireNonNull(policies.get(topic)).entrySet()) {
+                Retention policy = kept.getValue();
+                if (policy.isForever()) {
+                    continue;
+                }
+                Instant cutoff = now.minus(Objects.requireNonNull(policy.duration()));
+                try {
+                    int deleted;
+                    do {
+                        try (StoreTransaction tx = begin()) {
+                            deleted = purge(tx, topic, kept.getKey(), cutoff, PURGE_BATCH);
+                            tx.commit();
+                        }
+                        totalDeleted += deleted;
+                        if (System.nanoTime() > deadline) {
+                            purgeStoppedAt = topic;
+                            return MaintenanceReport.builder()
+                                .deletedRows(totalDeleted)
+                                .completedWithinBudget(false)
+                                .build();
+                        }
+                    } while (deleted == PURGE_BATCH && stillLeading.getAsBoolean());
+                } catch (SQLException e) {
+                    String state = e.getSQLState();
+                    if (state != null && (state.startsWith("08") || state.startsWith("40") || state.startsWith("53") || state.startsWith("57"))) {
+                        throw e;
+                    }
+                    LOGGER.warn("Could not apply retention of {} ({}) to topic {}; continuing with remaining topics",
+                        kept.getKey().label(), policy, topic, e);
+                }
+            }
+        }
+        return MaintenanceReport.builder()
+            .deletedRows(totalDeleted)
+            .completedWithinBudget(true)
+            .build();
+    }
+
+    @Override
+    public int purge(StoreTransaction transaction, int topicId, Outcome outcome, Instant completedBefore, int limit) throws SQLException {
         NamedSql.Parameters parameters = NamedSql.parameters()
             .set("topic", topicId)
             .set("outcome", outcome.label())
@@ -1640,40 +1700,44 @@ public final class PostgresTaskStore implements TaskStore {
     }
 
     @Override
-    public void setRetention(StoreTransaction transaction, int topicId, Map<io.github.khopland.pgtasks.Outcome, Period> retention) throws SQLException {
-        List<io.github.khopland.pgtasks.Outcome> outcomes = retention.keySet().stream().sorted().toList();
+    public void setRetention(StoreTransaction transaction, int topicId, Map<Outcome, Retention> retention) throws SQLException {
+        List<Outcome> outcomes = retention.entrySet().stream()
+            .filter(entry -> !entry.getValue().isForever())
+            .map(Map.Entry::getKey)
+            .sorted()
+            .toList();
         NamedSql.Parameters parameters = NamedSql.parameters()
             .set("topic", topicId)
-            .array("outcomes", "text", outcomes.stream().map(io.github.khopland.pgtasks.Outcome::label).toArray())
-            .array("periods", "text", outcomes.stream().map(outcome -> String.valueOf(retention.get(outcome))).toArray());
+            .array("outcomes", "text", outcomes.stream().map(Outcome::label).toArray())
+            .array("durations", "text", outcomes.stream().map(outcome -> Objects.requireNonNull(retention.get(outcome)).format()).toArray());
         try (PreparedStatement statement = setRetention.prepare(transaction.connection(), parameters)) {
             statement.executeUpdate();
         }
     }
 
     @Override
-    public Map<Integer, Map<io.github.khopland.pgtasks.Outcome, Period>> retention(StoreTransaction transaction) throws SQLException {
-        Map<Integer, Map<io.github.khopland.pgtasks.Outcome, Period>> result = new LinkedHashMap<>();
+    public Map<Integer, Map<Outcome, Retention>> retention(StoreTransaction transaction) throws SQLException {
+        Map<Integer, Map<Outcome, Retention>> result = new LinkedHashMap<>();
         try (PreparedStatement statement = retention.prepare(transaction.connection(), NamedSql.parameters());
              ResultSet resultSet = statement.executeQuery()) {
             while (resultSet.next()) {
-                // Skips outcomes this version doesn't know, set by a newer node during a rolling deploy.
                 String label = resultSet.getString(2);
-                Optional<io.github.khopland.pgtasks.Outcome> outcome = Arrays.stream(io.github.khopland.pgtasks.Outcome.values())
+                Optional<Outcome> outcome = Arrays.stream(Outcome.values())
                     .filter(candidate -> candidate.label().equals(label))
                     .findFirst();
                 if (outcome.isPresent()) {
-                    Period period;
+                    Retention parsed;
                     try {
-                        period = Period.parse(resultSet.getString(3));
-                    } catch (DateTimeParseException e) {
-                        // Only an edit by hand stores one; the topic's other outcomes and the other topics go on.
-                        LOGGER.warn("Topic {} keeps its {} tasks forever: its retention '{}' is not an ISO period", resultSet.getInt(1), label,
+                        parsed = Retention.parse(resultSet.getString(3));
+                    } catch (IllegalArgumentException e) {
+                        LOGGER.warn("Topic {} keeps its {} tasks forever: its retention '{}' is invalid", resultSet.getInt(1), label,
                             resultSet.getString(3));
                         continue;
                     }
-                    result.computeIfAbsent(resultSet.getInt(1), ignored -> new EnumMap<>(io.github.khopland.pgtasks.Outcome.class))
-                        .put(outcome.get(), period);
+                    if (!parsed.isForever()) {
+                        result.computeIfAbsent(resultSet.getInt(1), ignored -> new EnumMap<>(Outcome.class))
+                            .put(outcome.get(), parsed);
+                    }
                 }
             }
         }
@@ -1694,29 +1758,30 @@ public final class PostgresTaskStore implements TaskStore {
         try (PreparedStatement statement = snapshots.prepare(transaction.connection(), NamedSql.parameters());
              ResultSet resultSet = statement.executeQuery()) {
             while (resultSet.next()) {
-                result.add(new TopicSnapshot(resultSet.getString(1), new QueueCounts(resultSet.getLong(2), resultSet.getLong(3), resultSet.getLong(4),
-                    resultSet.getLong(5), resultSet.getLong(6), resultSet.getLong(7), resultSet.getLong(8), instant(resultSet, "next_run_at"),
-                    instant(resultSet, "oldest_ready_at"), resultSet.getLong("failing"), instant(resultSet, "oldest_failing_at")),
-                    requiredInstant(resultSet, "taken_at")));
+                QueueCounts counts = QueueCounts.builder()
+                    .scheduled(resultSet.getLong(2))
+                    .retrying(resultSet.getLong(3))
+                    .ready(resultSet.getLong(4))
+                    .active(resultSet.getLong(5))
+                    .suspended(resultSet.getLong(6))
+                    .deadLetters(resultSet.getLong(7))
+                    .due(resultSet.getLong(8))
+                    .nextRunAt(instant(resultSet, "next_run_at"))
+                    .oldestReadyAt(instant(resultSet, "oldest_ready_at"))
+                    .failing(resultSet.getLong("failing"))
+                    .oldestFailingAt(instant(resultSet, "oldest_failing_at"))
+                    .build();
+                result.add(new TopicSnapshot(resultSet.getString(1), counts, requiredInstant(resultSet, "taken_at")));
             }
         }
         return result;
     }
 
     @Override
-    public List<ActiveClaim> activeClaims(StoreTransaction transaction, int nodeId) throws SQLException {
-        return activeClaims(activeClaims.prepare(transaction.connection(), NamedSql.parameters().set("node", nodeId)));
-    }
-
-    @Override
     public List<ActiveClaim> activeClaims(StoreTransaction transaction, int nodeId, Duration claimedFor) throws SQLException {
-        if (claimedFor.isZero()) {
-            return activeClaims(transaction, nodeId);
-        }
-        return activeClaims(settledClaims.prepare(transaction.connection(), NamedSql.parameters().set("node", nodeId).set("age", claimedFor.toMillis())));
-    }
-
-    private static List<ActiveClaim> activeClaims(PreparedStatement prepared) throws SQLException {
+        PreparedStatement prepared = claimedFor.isZero()
+            ? activeClaims.prepare(transaction.connection(), NamedSql.parameters().set("node", nodeId))
+            : settledClaims.prepare(transaction.connection(), NamedSql.parameters().set("node", nodeId).set("age", claimedFor.toMillis()));
         List<ActiveClaim> claims = new ArrayList<>();
         try (PreparedStatement statement = prepared;
              ResultSet resultSet = statement.executeQuery()) {
@@ -1761,7 +1826,15 @@ public final class PostgresTaskStore implements TaskStore {
 
     @Override
     public Optional<TaskView> find(StoreTransaction transaction, long taskId) throws SQLException {
-        try (PreparedStatement statement = findTask.prepare(transaction.connection(), NamedSql.parameters().set("id", taskId));
+        Connection connection = transaction.connection();
+        NamedSql.Parameters params = NamedSql.parameters().set("id", taskId);
+        try (PreparedStatement statement = findQueued.prepare(connection, params);
+             ResultSet resultSet = statement.executeQuery()) {
+            if (resultSet.next()) {
+                return Optional.of(taskView(resultSet));
+            }
+        }
+        try (PreparedStatement statement = findHistory.prepare(connection, params);
              ResultSet resultSet = statement.executeQuery()) {
             return resultSet.next() ? Optional.of(taskView(resultSet)) : Optional.empty();
         }
@@ -1822,7 +1895,6 @@ public final class PostgresTaskStore implements TaskStore {
         return ids(makeReady, transaction, query(query.inStates(waiting), topicId, limit));
     }
 
-    /** Cancelled tasks may have held back later ones under an ordering; no trigger sees a delete. */
     @Override
     public List<Long> cancel(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException {
         List<Long> cancelled = ids(cancel, transaction, query(query, topicId, limit));
@@ -1861,8 +1933,6 @@ public final class PostgresTaskStore implements TaskStore {
             .set("all", query.taskIds() == null)
             .array("ids", "bigint", query.taskIds() == null ? new Object[0] : query.taskIds().toArray())
             .set("identifier", query.identifier())
-            .set("any_task", query.reference() == null && query.headerName() == null && query.createdFrom() == null
-                && query.createdUntil() == null && query.error() == null)
             .set("reference", query.reference())
             .set("any_state", query.states().isEmpty())
             .array("states", "text", query.states().stream().map(QueueState::label).toArray())
@@ -1876,7 +1946,6 @@ public final class PostgresTaskStore implements TaskStore {
             .set("limit", query.taskIds() == null ? limit : Math.min(limit, query.taskIds().size()));
     }
 
-    /** Runs a statement that returns task ids, and sorts them. */
     private static List<Long> ids(NamedSql sql, StoreTransaction transaction, NamedSql.Parameters parameters) throws SQLException {
         List<Long> ids = new ArrayList<>();
         try (PreparedStatement statement = sql.prepare(transaction.connection(), parameters);
@@ -1932,9 +2001,19 @@ public final class PostgresTaskStore implements TaskStore {
         try (PreparedStatement statement = countQueue.prepare(transaction.connection(), NamedSql.parameters().set("topic", topicId));
              ResultSet resultSet = statement.executeQuery()) {
             resultSet.next();
-            return new QueueCounts(resultSet.getLong(1), resultSet.getLong(2), resultSet.getLong(3), resultSet.getLong(4),
-                resultSet.getLong(5), resultSet.getLong(6), resultSet.getLong(7), instant(resultSet, "min"), instant(resultSet, "oldest_ready_at"),
-                resultSet.getLong("failing"), instant(resultSet, "oldest_failing_at"));
+            return QueueCounts.builder()
+                .scheduled(resultSet.getLong(1))
+                .retrying(resultSet.getLong(2))
+                .ready(resultSet.getLong(3))
+                .active(resultSet.getLong(4))
+                .suspended(resultSet.getLong(5))
+                .deadLetters(resultSet.getLong(6))
+                .due(resultSet.getLong(7))
+                .nextRunAt(instant(resultSet, "min"))
+                .oldestReadyAt(instant(resultSet, "oldest_ready_at"))
+                .failing(resultSet.getLong("failing"))
+                .oldestFailingAt(instant(resultSet, "oldest_failing_at"))
+                .build();
         }
     }
 
@@ -1953,7 +2032,6 @@ public final class PostgresTaskStore implements TaskStore {
         return nodes;
     }
 
-    /** A timestamp of a NOT NULL column. */
     private static Instant requiredInstant(ResultSet resultSet, String column) throws SQLException {
         return Objects.requireNonNull(instant(resultSet, column), column);
     }
@@ -1963,7 +2041,6 @@ public final class PostgresTaskStore implements TaskStore {
         return value == null ? null : value.toInstant();
     }
 
-    /** LISTEN/NOTIFY on a connection outside the pool when the pool says how; see {@link NotifierConnections}. */
     @Override
     public Notifier notifier() {
         return new PostgresNotifier(NotifierConnections.of(dataSource), schema);
@@ -1971,6 +2048,7 @@ public final class PostgresTaskStore implements TaskStore {
 
     @Override
     public String toString() {
-        return "PostgresTaskStore[" + dataSource + ", " + mode + ", " + schema + "]";
+        return "PostgresTaskStore[" + dataSource + ", " + mode + ", " + schema
+            + (history.isPartitioned() ? ", partitioned" : "") + "]";
     }
 }

@@ -101,7 +101,7 @@ class SliceApplicationTest {
 
         assertThatThrownBy(() -> feed.readPageThenFail(10)).hasMessage("the feed job failed after reading its page");
         Thread.sleep(300);
-        assertThat(DATABASE.count("SELECT count(*) FROM pgtasks.task")).isZero();
+        assertThat(DATABASE.count("SELECT count(*) FROM pgtasks.task_view")).isZero();
         assertThat(DATABASE.count("SELECT position FROM feed_pointer")).isZero();
         assertThat(ledger.calls).hasValue(0);
 

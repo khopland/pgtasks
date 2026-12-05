@@ -45,7 +45,7 @@ class TopicsCreatedOnPushTest {
     }
 
     private long stored(String topic) {
-        return fixture.count("SELECT count(*) FROM pgtasks.task t JOIN pgtasks.topic p ON p.id = t.topic_id WHERE p.name = ?", topic);
+        return fixture.count("SELECT count(*) FROM pgtasks.queue q JOIN pgtasks.topic p ON p.id = q.topic_id WHERE p.name = ?", topic);
     }
 
     @Test

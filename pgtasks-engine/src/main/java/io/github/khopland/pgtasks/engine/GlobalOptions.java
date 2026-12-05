@@ -1,10 +1,10 @@
 package io.github.khopland.pgtasks.engine;
 
 import java.time.Duration;
-import java.time.Period;
 import java.util.function.Consumer;
 
 import io.github.khopland.pgtasks.Outcome;
+import io.github.khopland.pgtasks.Retention;
 
 /** Settings shared by every module. */
 public interface GlobalOptions {
@@ -32,10 +32,17 @@ public interface GlobalOptions {
     interface HousekeepingOptions {
 
         /** How long finished tasks with this outcome are kept, counted from completion. */
-        HousekeepingOptions retain(Outcome outcome, Period period);
+        HousekeepingOptions retain(Outcome outcome, Retention retention);
 
         /** Keeps finished tasks with this outcome for good. */
         HousekeepingOptions retainForever(Outcome outcome);
+
+        /**
+         * Defaults every topic to ephemeral: sets {@link Retention#none()} on {@link Outcome#SUCCEEDED},
+         * {@link Outcome#FILTERED}, and {@link Outcome#REDUNDANT}. Individual topics can override
+         * any outcome with {@link TopicOptions#retain(Outcome, Retention)}.
+         */
+        HousekeepingOptions ephemeral();
 
         /** How often delayed and retrying tasks whose time has come become ready; 1 s by default. */
         HousekeepingOptions promoteEvery(Duration interval);

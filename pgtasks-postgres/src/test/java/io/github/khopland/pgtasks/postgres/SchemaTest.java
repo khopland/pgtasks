@@ -8,6 +8,7 @@ import java.util.List;
 import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.SchemaMode;
 import io.github.khopland.pgtasks.spi.StoreTransaction;
+import io.github.khopland.pgtasks.spi.TaskStore.PushRequest;
 import io.github.khopland.pgtasks.test.PostgresDatabase;
 import io.github.khopland.pgtasks.test.PostgresExtension;
 import io.github.khopland.pgtasks.test.tck.StoreFixture;
@@ -65,13 +66,9 @@ class SchemaTest {
     void creates_every_table_and_records_its_version(PostgresDatabase database) {
         assertThat(database.count(sql("SELECT count(*) FROM information_schema.tables WHERE table_schema = 'pgtasks' AND table_name IN ('queue', 'task', 'topic', 'node', 'topic_count', 'lease', 'extension_data', 'identifier_state', 'meta', 'schema_history')")))
             .isEqualTo(10);
-        assertThat(database.rows(sql("SELECT version, compatible_from FROM pgtasks.meta"))).containsExactly(List.of(5, 1));
+        assertThat(database.rows(sql("SELECT version, compatible_from FROM pgtasks.meta"))).containsExactly(List.of(1, 1));
         assertThat(database.rows(sql("SELECT version, script FROM pgtasks.schema_history ORDER BY installed_rank"))).containsExactly(
             Arrays.asList(1, "V001__tasks_schema.sql"),
-            Arrays.asList(2, "V002__cancelled_outcome.sql"),
-            Arrays.asList(3, "V003__extension_data.sql"),
-            Arrays.asList(4, "V004__topic_pause.sql"),
-            Arrays.asList(5, "V005__identifier_state.sql"),
             Arrays.asList(null, "R__create_topic.sql"),
             Arrays.asList(null, "R__notify_ready.sql"),
             Arrays.asList(null, "R__notify_topic.sql"),
@@ -84,7 +81,7 @@ class SchemaTest {
         assertThat(database.rows(sql("SELECT enum_range(NULL::pgtasks.queue_state)::text")).getFirst().getFirst())
             .isEqualTo("{scheduled,retrying,ready,active,suspended,dead_letter}");
         assertThat(database.rows(sql("SELECT enum_range(NULL::pgtasks.task_outcome)::text")).getFirst().getFirst())
-            .isEqualTo("{succeeded,filtered,failed,redundant,recreated,cancelled}");
+            .isEqualTo("{succeeded,filtered,failed,redundant,cancelled}");
         assertThat(database.count(sql("SELECT count(*) FROM information_schema.columns WHERE table_schema = 'pgtasks' AND data_type = 'timestamp without time zone'")))
             .isZero();
     }
@@ -115,7 +112,7 @@ class SchemaTest {
         assertThat(database.rows(sql("SELECT indexname FROM pg_indexes WHERE schemaname = 'pgtasks' AND tablename IN ('queue', 'task') ORDER BY indexname")))
             .extracting(row -> (String) row.getFirst())
             .contains(
-                "queue_ready_idx", "queue_identifier_idx", "queue_due_idx", "queue_active_idx", "queue_dedup_idx",
+                "queue_ready_idx", "queue_identifier_idx", "queue_due_idx", "queue_active_idx", "queue_dedup_idx", "queue_reference_idx",
                 "task_identifier_idx", "task_reference_idx", "task_root_idx", "task_created_brin", "task_completed_idx"
             );
         assertThat((String) database.rows(sql("SELECT indexdef FROM pg_indexes WHERE indexname = 'queue_ready_idx'")).getFirst().getFirst())
@@ -142,7 +139,7 @@ class SchemaTest {
             store.prepare();
             try (StoreTransaction transaction = store.begin()) {
                 int topic = store.createTopic(transaction, "created-at-runtime");
-                assertThat(store.push(transaction, topic, Insertion.APPEND, List.of(StoreFixture.task("person-1")))).hasSize(1);
+                assertThat(store.push(transaction, PushRequest.of(topic, Insertion.APPEND, List.of(StoreFixture.task("person-1"))))).hasSize(1);
                 transaction.commit();
             }
         } finally {

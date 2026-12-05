@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import io.github.khopland.pgtasks.Insertion;
+import io.github.khopland.pgtasks.spi.TaskStore.PushRequest;
 import io.github.khopland.pgtasks.spi.TaskStore.WakeUp;
 import io.github.khopland.pgtasks.test.PostgresDatabase;
 import io.github.khopland.pgtasks.test.PostgresExtension;
@@ -55,7 +56,7 @@ class PostgresWakeUpTest {
         int topic = fixture.topic("quiet");
         listen(schema);
 
-        fixture.inTransaction(transaction -> fixture.store().push(transaction, topic, Insertion.APPEND, List.of(task("a")), WakeUp.BY_CALLER));
+        fixture.inTransaction(transaction -> fixture.store().push(transaction, PushRequest.of(topic, Insertion.APPEND, List.of(task("a"))).withWakeUp(WakeUp.BY_CALLER)));
         assertThat(heard(300)).as("the commit sent nothing").isEmpty();
 
         fixture.inTransaction(transaction -> {
@@ -72,7 +73,7 @@ class PostgresWakeUpTest {
         int topic = fixture.topic("loud");
         listen(schema);
 
-        fixture.inTransaction(transaction -> fixture.store().push(transaction, topic, Insertion.APPEND, List.of(task("a"))));
+        fixture.inTransaction(transaction -> fixture.store().push(transaction, PushRequest.of(topic, Insertion.APPEND, List.of(task("a")))));
 
         assertThat(heard(5_000)).containsExactly(String.valueOf(topic));
     }
@@ -87,15 +88,14 @@ class PostgresWakeUpTest {
         listen(schema);
 
         fixture.inTransaction(transaction -> {
-            fixture.store().push(transaction, quiet, Insertion.APPEND, List.of(task("a")), WakeUp.BY_CALLER);
-            fixture.store().push(transaction, loud, Insertion.APPEND, List.of(task("b")));
-            fixture.store().push(transaction, quiet, Insertion.SUPERSEDE, List.of(task("c")), WakeUp.BY_CALLER);
+            fixture.store().push(transaction, PushRequest.of(quiet, Insertion.APPEND, List.of(task("a"))).withWakeUp(WakeUp.BY_CALLER));
+            fixture.store().push(transaction, PushRequest.of(loud, Insertion.APPEND, List.of(task("b"))));
+            fixture.store().push(transaction, PushRequest.of(quiet, Insertion.SUPERSEDE, List.of(task("c"))).withWakeUp(WakeUp.BY_CALLER));
             // An application's own insert later in the same transaction.
             try (Statement statement = transaction.connection().createStatement()) {
                 statement.execute(TaskSchema.qualify("""
-                    INSERT INTO pgtasks.task (topic_id, id, identifier) VALUES (%d, nextval('pgtasks.task_id_seq'), 'd');
-                    INSERT INTO pgtasks.queue (task_id, topic_id, identifier, state) VALUES (currval('pgtasks.task_id_seq'), %d, 'd', 'ready');
-                    """.formatted(raw, raw), schema));
+                    INSERT INTO pgtasks.queue (topic_id, identifier, state) VALUES (%d, 'd', 'ready');
+                    """.formatted(raw), schema));
             }
             return null;
         });
@@ -109,17 +109,17 @@ class PostgresWakeUpTest {
     void promotions_still_notify_after_a_quiet_push(String schema) throws Exception {
         PostgresStoreFixture fixture = fixture(schema);
         int topic = fixture.topic("later");
-        fixture.inTransaction(transaction -> fixture.store().push(transaction, topic, Insertion.APPEND,
-            List.of(delayed("a", java.time.Duration.ofSeconds(1))), WakeUp.BY_CALLER));
+        fixture.inTransaction(transaction -> fixture.store().push(transaction, PushRequest.of(topic, Insertion.APPEND,
+            List.of(delayed("a", java.time.Duration.ofSeconds(1)))).withWakeUp(WakeUp.BY_CALLER)));
         fixture.advance(java.time.Duration.ofSeconds(2));
         listen(schema);
 
         fixture.inTransaction(transaction -> {
-            fixture.store().push(transaction, topic, Insertion.APPEND, List.of(task("b")), WakeUp.BY_CALLER);
+            fixture.store().push(transaction, PushRequest.of(topic, Insertion.APPEND, List.of(task("b"))).withWakeUp(WakeUp.BY_CALLER));
             return fixture.store().promoteDue(transaction, 100);
         });
 
-        assertThat(heard(5_000)).as("the update trigger ignores the flag").containsExactly(String.valueOf(topic));
+        assertThat(heard(5_000)).as("the push cleared the flag before the promotion ran").containsExactly(String.valueOf(topic));
     }
 
     private PostgresStoreFixture fixture(String schema) throws SQLException {

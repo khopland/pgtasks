@@ -268,7 +268,7 @@ public abstract class PollOrderingTck extends StoreTck {
         List<ClaimedTask> a;
         CompletableFuture<List<ClaimedTask>> b;
         try (StoreTransaction push = fixture.store().begin()) {
-            fixture.store().push(push, topic, Insertion.APPEND, List.of(task("x")));
+            fixture.store().push(push, TaskStore.PushRequest.of(topic, Insertion.APPEND, List.of(task("x"))));
             fixture.push(topic, "x");
             try (StoreTransaction first = fixture.store().begin()) {
                 a = fixture.store().claim(first, TaskStore.ClaimRequest.of(topic, node, ordering, 10)).tasks();

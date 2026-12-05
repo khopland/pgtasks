@@ -16,6 +16,7 @@ import io.github.khopland.pgtasks.admin.TaskView;
 import io.github.khopland.pgtasks.spi.ExtensionEntry;
 import io.github.khopland.pgtasks.spi.TaskStore;
 import io.github.khopland.pgtasks.spi.TaskStore.ClaimedTask;
+import io.github.khopland.pgtasks.spi.TaskStore.CompleteRequest;
 import io.github.khopland.pgtasks.spi.TaskStore.NewTask;
 import io.github.khopland.pgtasks.spi.TaskStore.Resolution;
 import io.github.khopland.pgtasks.test.PostgresDatabase;
@@ -100,7 +101,7 @@ class SchemaUpgradeTest {
         fixture.promoteDue();
         long dead = id(fixture, topic, "dead");
         fixture.inTransaction(transaction -> {
-            fixture.store().revive(transaction, topic, List.of(dead), 10);
+            fixture.store().revive(transaction, topic, TaskQuery.ids(List.of(dead)), 10);
             fixture.store().releaseSuspended(transaction, topic, TaskQuery.ALL.withIdentifier("suspended"), 10);
             return null;
         });
@@ -143,8 +144,8 @@ class SchemaUpgradeTest {
             .claim(transaction, TaskStore.ClaimRequest.of(topic, afterUpgrade, Ordering.FIFO, 10).withIncludePreviousOutput(true)).tasks()).getFirst();
         assertThat(firstCarried.previousOutput()).isNull();
         fixture.inTransaction(transaction -> {
-            fixture.store().complete(transaction, topic, afterUpgrade,
-                List.of(StoreFixture.completion(firstCarried, Resolution.Finished.of(Outcome.SUCCEEDED, "v1"))), true);
+            fixture.store().complete(transaction, CompleteRequest.of(topic, afterUpgrade,
+                List.of(StoreFixture.completion(firstCarried, Resolution.Finished.of(Outcome.SUCCEEDED, "v1")))).withKeepLastOutput(true));
             return null;
         });
         fixture.push(topic, "carried");
@@ -167,7 +168,9 @@ class SchemaUpgradeTest {
     }
 
     private static List<TaskView> views(PostgresStoreFixture fixture, int topic, String identifier) throws Exception {
-        List<Long> ids = fixture.database.rows("SELECT id FROM pgtasks.task WHERE topic_id = ? AND identifier = ? ORDER BY id", topic, identifier)
+        List<Long> ids = fixture.database.rows(
+                "SELECT id FROM pgtasks.task WHERE topic_id = ? AND identifier = ? UNION ALL SELECT task_id FROM pgtasks.queue WHERE topic_id = ? AND identifier = ? ORDER BY 1",
+                topic, identifier, topic, identifier)
             .stream().map(row -> ((Number) row.getFirst()).longValue()).toList();
         assertThat(ids).as("tasks named " + identifier).isNotEmpty();
         return ids.stream().map(id -> {

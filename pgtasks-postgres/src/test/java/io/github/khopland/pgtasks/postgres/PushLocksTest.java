@@ -14,6 +14,7 @@ import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.Pushed;
 import io.github.khopland.pgtasks.spi.StoreTransaction;
 import io.github.khopland.pgtasks.spi.TaskStore.NewTask;
+import io.github.khopland.pgtasks.spi.TaskStore.PushRequest;
 import io.github.khopland.pgtasks.test.PostgresDatabase;
 import io.github.khopland.pgtasks.test.PostgresExtension;
 import io.github.khopland.pgtasks.test.tck.StoreFixture;
@@ -71,7 +72,7 @@ class PushLocksTest {
         int topic = StoreFixtureSupport.topic(store, "work");
         StoreTransaction transaction = begin(store);
 
-        List<Pushed> pushed = store.push(transaction, topic, Insertion.SUPERSEDE, List.of(tasks("many-", 100_000)));
+        List<Pushed> pushed = store.push(transaction, PushRequest.of(topic, Insertion.SUPERSEDE, List.of(tasks("many-", 100_000))));
 
         assertThat(pushed).hasSize(100_000).allMatch(each -> each.status() == Pushed.Status.QUEUED);
         assertThat(advisoryLocks(database, pid(transaction), true)).isEqualTo(1);
@@ -84,7 +85,7 @@ class PushLocksTest {
         int topic = StoreFixtureSupport.topic(store, "work");
         StoreTransaction transaction = begin(store);
 
-        store.push(transaction, topic, Insertion.REPLACE, List.of(tasks("few-", PostgresTaskStore.MAX_IDENTIFIER_LOCKS)));
+        store.push(transaction, PushRequest.of(topic, Insertion.REPLACE, List.of(tasks("few-", PostgresTaskStore.MAX_IDENTIFIER_LOCKS))));
 
         assertThat(advisoryLocks(database, pid(transaction), true)).isEqualTo(PostgresTaskStore.MAX_IDENTIFIER_LOCKS + 1);
     }
@@ -95,17 +96,17 @@ class PushLocksTest {
         int topic = StoreFixtureSupport.topic(store, "work");
         int other = StoreFixtureSupport.topic(store, "other");
         StoreTransaction large = begin(store);
-        store.push(large, topic, Insertion.SUPERSEDE, List.of(tasks("large-", PostgresTaskStore.MAX_IDENTIFIER_LOCKS + 1)));
+        store.push(large, PushRequest.of(topic, Insertion.SUPERSEDE, List.of(tasks("large-", PostgresTaskStore.MAX_IDENTIFIER_LOCKS + 1))));
 
         StoreTransaction elsewhere = begin(store);
-        store.push(elsewhere, other, Insertion.SUPERSEDE, List.of(tasks("large-", 3)));
+        store.push(elsewhere, PushRequest.of(other, Insertion.SUPERSEDE, List.of(tasks("large-", 3))));
         elsewhere.commit();
 
         StoreTransaction small = begin(store);
         int waiting = pid(small);
         CompletableFuture<List<Pushed>> blocked = CompletableFuture.supplyAsync(() -> {
             try {
-                return store.push(small, topic, Insertion.SUPERSEDE, List.of(tasks("large-", 2)));
+                return store.push(small, PushRequest.of(topic, Insertion.SUPERSEDE, List.of(tasks("large-", 2))));
             } catch (SQLException e) {
                 throw new IllegalStateException(e);
             }

@@ -39,15 +39,17 @@ public abstract class DeadLetterTck extends StoreTck {
     }
 
     private List<TaskView> deadLetters(StoreFixture fixture, int topic, long after, int limit) throws SQLException {
-        return fixture.inTransaction(transaction -> fixture.store().deadLetters(transaction, topic, after, limit));
+        return fixture.inTransaction(transaction -> fixture.store().deadLetters(transaction, topic, TaskQuery.ALL.after(after), limit));
     }
 
     private List<Long> revive(StoreFixture fixture, @Nullable Collection<Long> ids, int limit) throws SQLException {
-        return fixture.inTransaction(transaction -> fixture.store().revive(transaction, topic, ids, limit));
+        TaskQuery query = ids == null ? TaskQuery.ALL : TaskQuery.ids(ids);
+        return fixture.inTransaction(transaction -> fixture.store().revive(transaction, topic, query, limit));
     }
 
     private List<Long> discard(StoreFixture fixture, @Nullable Collection<Long> ids, int limit) throws SQLException {
-        return fixture.inTransaction(transaction -> fixture.store().discard(transaction, topic, ids, limit));
+        TaskQuery query = ids == null ? TaskQuery.ALL : TaskQuery.ids(ids);
+        return fixture.inTransaction(transaction -> fixture.store().discard(transaction, topic, query, limit));
     }
 
     @Test

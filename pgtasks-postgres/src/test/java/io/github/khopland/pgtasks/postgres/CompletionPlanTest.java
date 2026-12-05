@@ -8,6 +8,7 @@ import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.Ordering;
 import io.github.khopland.pgtasks.admin.TaskQuery;
 import io.github.khopland.pgtasks.spi.TaskStore.ClaimedTask;
+import io.github.khopland.pgtasks.spi.TaskStore.CompleteRequest;
 import io.github.khopland.pgtasks.spi.TaskStore.Resolution;
 import io.github.khopland.pgtasks.test.PostgresDatabase;
 import io.github.khopland.pgtasks.test.PostgresExtension;
@@ -77,8 +78,8 @@ class CompletionPlanTest {
 
         // The topic's finished history, which nothing that finishes a new task needs to read.
         database.execute("""
-            INSERT INTO pgtasks.task (topic_id, identifier, payload, outcome, completed_at)
-            SELECT %d, 'history-' || g, 'x', 'succeeded', now() - interval '1 day'
+            INSERT INTO pgtasks.task (id, topic_id, identifier, payload, created_at, outcome, completed_at)
+            SELECT nextval('pgtasks.task_id_seq'), %d, 'history-' || g, 'x', now() - interval '1 day', 'succeeded', now() - interval '1 day'
             FROM generate_series(1, %d) AS g
             """.formatted(topic, HISTORY));
         int before = audit.audited();
@@ -120,7 +121,7 @@ class CompletionPlanTest {
         List<ClaimedTask> tasks = fixture.claim(topic, node, Ordering.FIFO, BATCH);
         assertThat(tasks).hasSize(BATCH);
         fixture.inTransaction(transaction -> {
-            fixture.store().complete(transaction, topic, node, tasks.stream().map(task -> StoreFixture.completion(task, resolution)).toList());
+            fixture.store().complete(transaction, CompleteRequest.of(topic, node, tasks.stream().map(task -> StoreFixture.completion(task, resolution)).toList()));
             return null;
         });
     }

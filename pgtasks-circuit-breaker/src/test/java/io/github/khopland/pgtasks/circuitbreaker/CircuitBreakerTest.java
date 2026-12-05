@@ -154,14 +154,15 @@ final class CircuitBreakerTest {
         // attempts, as when the last one expired with its node. Due once the breaker is open.
         long spent = engine.tasks().independently().push(WORK, "spent", "payload").id();
         int topicId = transact(store, transaction -> store.findTopic(transaction, "work").orElseThrow());
-        int other = transact(store, transaction -> store.registerNode(transaction, "other", null));
+        int other = transact(store, transaction -> store.registerNode(transaction, "other", null, null));
         for (int attempt = 1; attempt <= 2; attempt++) {
             Duration delay = Duration.ofSeconds(attempt == 1 ? 1 : 60);
             TaskStore.ClaimedTask claim = transact(store, transaction -> store.claim(transaction,
                 TaskStore.ClaimRequest.of(topicId, other, Ordering.FIFO, 1))).tasks().getFirst();
             transact(store, transaction -> {
-                store.complete(transaction, topicId, other, List.of(new TaskStore.Completion(claim.id(), claim.attempt(), claim.claimedAt(),
-                    TaskStore.Resolution.Waiting.of(TaskStore.WaitState.RETRYING, delay, true, null))));
+                store.complete(transaction, TaskStore.CompleteRequest.of(topicId, other,
+                    List.of(TaskStore.Completion.of(claim.id(), claim.attempt(), claim.claimedAt(),
+                        TaskStore.Resolution.Waiting.of(TaskStore.WaitState.RETRYING, delay, true, null)))));
                 return null;
             });
             if (attempt == 1) {

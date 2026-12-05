@@ -2,17 +2,12 @@ package io.github.khopland.pgtasks.engine;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.time.Period;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
@@ -23,7 +18,6 @@ import java.util.function.BooleanSupplier;
 import java.util.function.IntConsumer;
 import java.util.function.IntSupplier;
 
-import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.engine.extension.HousekeepingJob;
 import io.github.khopland.pgtasks.spi.TaskStore;
 
@@ -133,11 +127,9 @@ final class Housekeeper {
      * an extension can't hold up the engine's own.
      */
     private final List<ScheduledExecutorService> executors = new ArrayList<>();
-    /** How long one retention run may delete before it leaves the rest to the next run. */
+    /** How long one retention run may take before it leaves the rest to the next run. */
     static final Duration PURGE_BUDGET = Duration.ofSeconds(30);
     private final Duration purgeBudget;
-    /** The topic a retention run ran out of time in; the next run starts with the one after it. */
-    private @Nullable Integer purgeStoppedAt;
 
     /**
      * @param nodeId       this node's id now
@@ -533,53 +525,19 @@ final class Housekeeper {
     }
 
     /**
-     * Deletes finished tasks past their retention, counted from completion, a batch at a time,
-     * for at most {@link #PURGE_BUDGET}: after downtime, or after retention was shortened, the rest
-     * waits for the next run rather than holding the job. A run that runs out of time leaves the
-     * next run to start with the following topic, so a topic with a large backlog can't keep the
-     * others from ever being purged. A topic whose retention fails for another reason than the
-     * store being out of reach is logged and passed over, so it can't stop the topics after it.
+     * Delegates finished-task history maintenance to the store, bounded by {@link #PURGE_BUDGET}:
+     * unpartitioned stores run batched retention deletes; partitioned stores pre-create upcoming
+     * partitions, evacuate forever/archive rows, and drop expired partitions.
      */
     private void purge() throws Exception {
-        Instant now = store.clock().instant();
-        long deadline = System.nanoTime() + purgeBudget.toNanos();
-        Map<Integer, Map<Outcome, Period>> retention = new TreeMap<>(EngineCore.transact(store, store::retention));
-        List<Integer> order = new ArrayList<>(retention.keySet());
-        Integer stoppedAt = purgeStoppedAt;
-        if (stoppedAt != null) {
-            int start = (int) order.stream().filter(id -> id <= stoppedAt).count();
-            Collections.rotate(order, -start);
+        TaskStore.MaintenanceReport report = store.maintainHistory(store.clock().instant(), purgeBudget, this::leading);
+        if (!report.completedWithinBudget()) {
+            LOGGER.info("Retention used its {} for this run; it goes on in {}", purgeBudget, settings.purgeInterval());
         }
-        purgeStoppedAt = null;
-        for (int topic : order) {
-            for (Map.Entry<Outcome, Period> kept : Objects.requireNonNull(retention.get(topic)).entrySet()) {
-                try {
-                    if (!purge(topic, kept.getKey(), kept.getValue(), now, deadline)) {
-                        purgeStoppedAt = topic;
-                        LOGGER.info("Retention used its {} for this run; it goes on in {}", purgeBudget, settings.purgeInterval());
-                        return;
-                    }
-                } catch (Exception e) {
-                    if (Transient.is(e)) {
-                        throw e;
-                    }
-                    LOGGER.warn("Could not apply the retention of {} ({}) to topic {}; the other topics go on", kept.getKey().label(), kept.getValue(), topic, e);
-                }
-            }
+        if (report.partitionsCreated() > 0 || report.partitionsDropped() > 0 || report.archivedRows() > 0) {
+            LOGGER.info("History maintenance: created {} partition(s), dropped {} partition(s), archived {} row(s)",
+                report.partitionsCreated(), report.partitionsDropped(), report.archivedRows());
         }
-    }
-
-    /** Deletes one outcome's expired tasks of a topic; false once the run's time is up. */
-    private boolean purge(int topic, Outcome outcome, Period period, Instant now, long deadline) throws Exception {
-        Instant cutoff = now.atZone(ZoneOffset.UTC).minus(period).toInstant();
-        int deleted;
-        do {
-            deleted = EngineCore.transact(store, transaction -> store.purge(transaction, topic, outcome, cutoff, BATCH));
-            if (System.nanoTime() > deadline) {
-                return false;
-            }
-        } while (deleted == BATCH && leading());
-        return true;
     }
 
     private void snapshot() throws Exception {

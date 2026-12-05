@@ -61,4 +61,14 @@ public interface Work<T> {
      * {@code pushesTo}.
      */
     <C> void push(TopicRef<C> topic, Insertion insertion, Creation<C> creation);
+
+    /** Stages a coalesced downstream task; see {@link Insertion#COALESCE}. */
+    default <C> void coalesce(TopicRef<C> topic, String identifier, C payload) {
+        push(topic, Insertion.COALESCE, Creation.of(identifier, payload));
+    }
+
+    /** Stages a coalesced downstream creation; see {@link Insertion#COALESCE}. */
+    default <C> void coalesce(TopicRef<C> topic, Creation<C> creation) {
+        push(topic, Insertion.COALESCE, creation);
+    }
 }

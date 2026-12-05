@@ -449,7 +449,8 @@ class EngineTest {
         // Claimed for this node in the store, but the engine never saw the claim.
         try (var transaction = engines.store.begin()) {
             int topicId = engines.store.findTopic(transaction, TOPIC.name()).orElseThrow();
-            id = engines.store.push(transaction, topicId, Insertion.APPEND, List.of(TaskStore.NewTask.builder("lost").build())).getFirst().id();
+            id = engines.store.push(transaction, TaskStore.PushRequest.of(topicId, Insertion.APPEND,
+                List.of(TaskStore.NewTask.builder("lost").build()))).getFirst().id();
             engines.store.claim(transaction, TaskStore.ClaimRequest.of(topicId, engine.nodeId(), Ordering.FIFO, 1));
             transaction.commit();
         }

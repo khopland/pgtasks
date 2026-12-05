@@ -135,7 +135,7 @@ class TextLimitsTest {
         TaskView tooLong = engine.admin().find(ids.get(1)).orElseThrow();
         assertThat(tooLong.state()).isEqualTo("dead_letter");
         assertThat(tooLong.error()).contains("identifier is 2049 bytes");
-        assertThat(database.count("SELECT count(*) FROM pgtasks.task t JOIN pgtasks.topic tp ON tp.id = t.topic_id WHERE tp.name = 'items'"))
+        assertThat(database.count("SELECT count(*) FROM pgtasks.queue q JOIN pgtasks.topic tp ON tp.id = q.topic_id WHERE tp.name = 'items'"))
             .as("both pushes with keys at the limit stored").isEqualTo(2);
     }
 
@@ -220,8 +220,8 @@ class TextLimitsTest {
         List<Long> ids = engine.tasks().independently().push(WORK, Insertion.APPEND, List.of(
             Creation.of("nested", "x"), Creation.of("unnamed", "x"), Creation.of("after", "x")))
             .stream().map(pushed -> pushed.id()).toList();
-        database.execute("UPDATE pgtasks.task SET headers = '{\"a\": {\"b\": 1}}' WHERE id = " + ids.get(0));
-        database.execute("UPDATE pgtasks.task SET headers = '{\"\": \"no name\", \"kept\": \"yes\"}' WHERE id = " + ids.get(1));
+        database.execute("UPDATE pgtasks.queue SET headers = '{\"a\": {\"b\": 1}}' WHERE task_id = " + ids.get(0));
+        database.execute("UPDATE pgtasks.queue SET headers = '{\"\": \"no name\", \"kept\": \"yes\"}' WHERE task_id = " + ids.get(1));
         engine.start();
 
         EngineFixture.await("every task to run", Duration.ofSeconds(10), () -> seen.size() == 3);

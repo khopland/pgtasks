@@ -58,7 +58,7 @@ class CompletionIsolationTest {
                 END IF;
                 RETURN NEW;
             END $$;
-            CREATE TRIGGER refuse_poison BEFORE INSERT ON pgtasks.task FOR EACH ROW EXECUTE FUNCTION pgtasks.refuse_poison();
+            CREATE TRIGGER refuse_poison BEFORE INSERT ON pgtasks.queue FOR EACH ROW EXECUTE FUNCTION pgtasks.refuse_poison();
             """);
         Map<String, AtomicInteger> runs = new ConcurrentHashMap<>();
         Topic<String> work = Topic.of(WORK, batch -> batch.decide(task -> {
@@ -88,7 +88,7 @@ class CompletionIsolationTest {
         assertThat(bad.state()).as("dead-lettered once its attempts are used up").isEqualTo("dead_letter");
         assertThat(bad.attempt()).isEqualTo(3);
         assertThat(bad.error()).contains("refused: poison");
-        assertThat(database.count("SELECT count(*) FROM pgtasks.task t JOIN pgtasks.topic tp ON tp.id = t.topic_id WHERE tp.name = 'items'"))
+        assertThat(database.count("SELECT count(*) FROM pgtasks.queue q JOIN pgtasks.topic tp ON tp.id = q.topic_id WHERE tp.name = 'items'"))
             .as("the nine good tasks' downstream work, once each").isEqualTo(9);
     }
 }
