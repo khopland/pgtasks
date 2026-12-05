@@ -119,7 +119,8 @@ or migration of their own. `SELECT extension, key, value, version, updated_at FR
 pgtasks.extension_data` shows what each extension keeps, such as the cluster rate limit's counters
 and runtime overrides (`extension = 'ClusterRateLimit'`, `<topic>` for counters and
 `override/<topic>` for active overrides), recurring tasks' schedules
-(`extension = 'Recurring'`), and daily outcome rollups (`extension = 'OutcomeRollup'`); the rows are the extension's, so change them through the extension
+(`extension = 'Recurring'`), daily outcome rollups (`extension = 'OutcomeRollup'`), cluster circuit
+breakers (`extension = 'CircuitBreaker'`), and fan-in barriers (`extension = 'FanIn'`); the rows are the extension's, so change them through the extension
 rather than by hand. A write holds its row's lock until its transaction ends, so the store's own
 transactions that write extension data are bound like its other locking ones: a node that goes
 silent in one is cut off after a minute.
@@ -356,6 +357,32 @@ ingress (route it only through an internal one, or reach it with `kubectl port-f
 shows the same topics, counts, dead letters and nodes, since they come from the database;
 "running" is that pod's own.
 
+### Without Spring Boot (`pgtasks-http`)
+
+Non-Spring applications (plain Java, Quarkus, Micronaut, Ktor, Dropwizard) can serve the same
+operator API and web dashboard with `pgtasks-http`, built on `jdk.httpserver` with no framework
+dependencies:
+
+```java
+TaskHttpServer ops = TaskHttpServer.builder(engine)
+    .bind("127.0.0.1", 8081)
+    .basePath("/pgtasks")      // dashboard at /pgtasks/, API at /pgtasks/api/...
+    .readOnly(false)           // set true to disable POST/DELETE mutations
+    .showValues(false)         // masks payloads, outputs, headers and errors by default
+    .build()
+    .start();
+```
+
+`TaskHttpServer` binds to loopback (`127.0.0.1`) by default and exposes `TaskHttpHandler` if you
+prefer mounting the handler on an existing `com.sun.net.httpserver.HttpServer`.
+
+### Spring AOT and GraalVM Native Image
+
+`pgtasks-spring-boot-starter` ships `TaskRuntimeHints` (registered automatically via
+`@ImportRuntimeHints` on `TaskAutoConfiguration`) to register the Postgres SQL migration resources,
+the dashboard static assets, the `StoreProvider` `ServiceLoader` metadata, and reflection hints for
+Spring AOT and GraalVM native images.
+
 ## Metrics and alerts
 
 With Micrometer (Spring Boot Actuator sets it up), the engine records:
@@ -403,7 +430,8 @@ which can close it, and as the warning each node logs when one opens.
 With [`pgtasks-rate-limit`](extensions.md#shipped-extensions), `ClusterRateLimit` exposes the
 `rate-limit` view in the endpoint (`GET /actuator/tasks/extensions/rate-limit`) and dashboard,
 listing every limited or overridden topic with its mode (`sliding` or `strict`), effective limit,
-current shared usage, and override version, and offering `clear-override` on overridden topics.
+current shared usage, and override version, and offering parameterized `set-override` and
+`clear-override` actions directly from the dashboard.
 
 ## Tracing and correlation
 

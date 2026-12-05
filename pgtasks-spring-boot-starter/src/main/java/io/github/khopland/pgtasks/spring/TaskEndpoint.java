@@ -335,15 +335,29 @@ public class TaskEndpoint {
      * Topic actions: revive, discard, release, run-now, cancel, pause, resume, purge; and an
      * extension's actions, on one of its view's rows ({@code key}) or on a topic ({@code topic}).
      */
+    public WebEndpointResponse<Object> act(String kind, String name, String action,
+                                           @Nullable String ids, @Nullable String outcome, @Nullable String before,
+                                           @Nullable String error, @Nullable String failedFrom, @Nullable String failedUntil,
+                                           @Nullable String all, @Nullable String identifier, @Nullable String key,
+                                           @Nullable String topic, @Nullable SecurityContext security) throws Exception {
+        return act(kind, name, action, ids, outcome, before, error, failedFrom, failedUntil, all, identifier, key, topic, null, security);
+    }
+
+    /**
+     * Topic actions: revive, discard, release, run-now, cancel, pause, resume, purge; and an
+     * extension's actions, on one of its view's rows ({@code key}) or on a topic ({@code topic}),
+     * with optional {@code params} for parameterized extension actions.
+     */
     @WriteOperation
     public WebEndpointResponse<Object> act(@Selector String kind, @Selector String name, @Selector String action,
                                            @Nullable String ids, @Nullable String outcome, @Nullable String before,
                                            @Nullable String error, @Nullable String failedFrom, @Nullable String failedUntil,
                                            @Nullable String all, @Nullable String identifier, @Nullable String key,
-                                           @Nullable String topic, @Nullable SecurityContext security) throws Exception {
+                                           @Nullable String topic, @Nullable Map<String, String> params,
+                                           @Nullable SecurityContext security) throws Exception {
         SecurityContext effective = effectiveSecurity(security);
         if (kind.equals("extensions")) {
-            return extensionAction(name, action, blankToNull(key), blankToNull(topic), effective);
+            return extensionAction(name, action, blankToNull(key), blankToNull(topic), params == null ? Map.of() : params, effective);
         }
         if (!kind.equals("topics")) {
             return notFound();
@@ -431,7 +445,7 @@ public class TaskEndpoint {
      * message when it fails.
      */
     private WebEndpointResponse<Object> extensionAction(String viewName, String action, @Nullable String key, @Nullable String topic,
-                                                        SecurityContext security) {
+                                                        Map<String, String> params, SecurityContext security) {
         TaskOperationRequest request = TaskOperationRequest.mutateExtension(viewName, action, topic);
         Map<String, Object> auditParams = new LinkedHashMap<>();
         auditParams.put("view", viewName);
@@ -440,6 +454,9 @@ public class TaskEndpoint {
         }
         if (key != null) {
             auditParams.put("key", key);
+        }
+        if (!params.isEmpty()) {
+            auditParams.put("paramKeys", List.copyOf(params.keySet()));
         }
         if (!authorizer.isAllowed(request, security)) {
             emitAudit(new TaskAuditEvent(Instant.now(), actor(security), TaskOperation.MUTATE_EXTENSION, topic, action, auditParams, false, "forbidden"));
@@ -473,9 +490,30 @@ public class TaskEndpoint {
         if (!offered) {
             return notFound();
         }
+        OperatorView.Action chosen = performed.get();
+        Map<String, String> validated = new LinkedHashMap<>();
+        Set<String> allowedParamNames = new LinkedHashSet<>();
+        for (OperatorView.Parameter spec : chosen.parameters()) {
+            allowedParamNames.add(spec.name());
+            String value = params.get(spec.name());
+            if (spec.required() && (value == null || value.isBlank())) {
+                return badRequest("Missing required parameter '" + spec.name() + "'");
+            }
+            if (value != null && !value.isBlank()) {
+                if (!spec.options().isEmpty() && !spec.options().contains(value)) {
+                    return badRequest("Invalid value for '" + spec.name() + "': expected one of " + spec.options());
+                }
+                validated.put(spec.name(), value);
+            }
+        }
+        for (String given : params.keySet()) {
+            if (!allowedParamNames.contains(given)) {
+                return badRequest("Unknown parameter '" + given + "' for action '" + action + "'");
+            }
+        }
         String target = topic != null ? topic : Objects.requireNonNull(key);
         try {
-            performed.get().perform().perform(target);
+            chosen.execute(target, Map.copyOf(validated));
         } catch (Exception e) {
             Map<String, Object> failure = error(e.getMessage());
             emitAudit(new TaskAuditEvent(Instant.now(), actor(security), TaskOperation.MUTATE_EXTENSION, topic, action, auditParams, true, failure));
@@ -538,6 +576,18 @@ public class TaskEndpoint {
         each.put("name", action.name());
         each.put("label", action.label());
         each.put("confirm", action.confirm());
+        if (!action.parameters().isEmpty()) {
+            each.put("parameters", action.parameters().stream().map(param -> {
+                Map<String, Object> field = new LinkedHashMap<>();
+                field.put("name", param.name());
+                field.put("label", param.label());
+                field.put("required", param.required());
+                field.put("placeholder", param.placeholder());
+                field.put("options", param.options());
+                field.put("defaultValue", param.defaultValue());
+                return field;
+            }).toList());
+        }
         return each;
     }
 

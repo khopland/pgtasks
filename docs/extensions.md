@@ -270,7 +270,11 @@ says to every topic, with the label of each action it offers there. `GET
 `{"topic": "orders"}` for a topic, only where the row or topic offers it. A view that throws shows
 its `"error"` in its place, and the rest of the response as usual. The dashboard draws the table as
 a panel on the overview, the status next to the topic, and the topic's actions on its page; an
-action with `confirm` text asks the operator first, and one without runs at once.
+action with `confirm` text asks the operator first, and one without runs at once. An action can also
+declare input parameters with `Action.withParameters(name, label, confirm, parameters, perform)`
+(`OperatorView.Parameter.required(...)` / `.optional(...)`, optional placeholders, defaults, and
+allowed option lists); the endpoint validates parameters under `"params"` in the JSON request body
+and the dashboard renders a dialog form automatically.
 
 ## Extension data
 
@@ -469,7 +473,7 @@ poll intervals or restarts.
 Its `rate-limit` operator view shows every topic with a configured cluster rate limit or an active
 override in the starter's endpoint and dashboard — its mode, effective limit, current shared usage,
 and override version — with a per-topic status summary (such as `50 / 1m (strict)` or
-`10 / 1m (override)`) and a `clear-override` action when an override is active.
+`10 / 1m (override)`) and `set-override` (parameterized) and `clear-override` actions.
 
 ### Recurring tasks
 
@@ -566,6 +570,7 @@ input, an undecodable payload, and a task out of attempts. Failures the policy d
 | `breaker.window` | `50` | How many recent results count. |
 | `breaker.min-tasks` | `5` | How many different tasks must have failed among them. |
 | `breaker.probe-every` | `30s` | The wait between probes while open, by the store's clock. |
+| `breaker.scope` | `node` | `node` (per-node) or `cluster` (shared open/close state and single coordinated probe across all nodes via `extension_data`). |
 
 They layer like any setting, `options.set(CircuitBreaker.WINDOW, 20)`, and YAML overrides them:
 `pgtasks.topics.work.breaker.enabled: false`. A value out of range fails the build, whether set in
@@ -622,3 +627,29 @@ List<PeriodComparison> yoy = rollup.compareYears(2025, 2026);
 Its `outcome-history` operator view shows each topic's today, last-30-days, current-year,
 previous-year, and year-over-year totals in the endpoint and dashboard, and summarizes today's
 outcomes next to each topic (such as `"1,240 succeeded today"`).
+
+### Fan-in barriers
+
+`pgtasks-fanin` coordinates event-driven fan-out / fan-in workflows with zero polling and no extra
+tables. Register a `FanIn` extension (or Spring bean) naming the child topic, the join topic, and
+how to build the join task's payload from the barrier key:
+
+```java
+FanIn fanIn = FanIn.builder()
+    .on(LINE_ITEM)
+    .thenPush(SUMMARIZE, batchId -> new SummaryRequest(batchId))
+    .build();
+
+// Producer pushes N children tagged with the barrier key and expected count:
+Map<String, String> headers = FanIn.batch(batchId, items.size());
+for (LineItem item : items) {
+    tasks.push(LINE_ITEM, Creation.of(item.id(), item).withHeaders(headers));
+}
+```
+
+- **Transactional, zero-polling join:** `FanIn` tracks each barrier in `extension_data` via
+  `PushHook` and `CompletionHook`, deduplicating child task ids across retries, and pushes the join
+  task with `context.tasks(batch.transaction())` inside the final child's completion transaction.
+- **Operator visibility:** Its `fan-in` operator view shows open barriers, their progress
+  (`completed / expected`), and offers `trigger-now` and `discard` actions in the endpoint and
+  dashboard.

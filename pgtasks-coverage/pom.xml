@@ -36,6 +36,8 @@
     <dependency><groupId>${project.groupId}</groupId><artifactId>pgtasks-recurring</artifactId></dependency>
     <dependency><groupId>${project.groupId}</groupId><artifactId>pgtasks-circuit-breaker</artifactId></dependency>
     <dependency><groupId>${project.groupId}</groupId><artifactId>pgtasks-rollup</artifactId></dependency>
+    <dependency><groupId>${project.groupId}</groupId><artifactId>pgtasks-fanin</artifactId></dependency>
+    <dependency><groupId>${project.groupId}</groupId><artifactId>pgtasks-http</artifactId></dependency>
     <dependency><groupId>${project.groupId}</groupId><artifactId>pgtasks-micrometer</artifactId></dependency>
     <dependency><groupId>${project.groupId}</groupId><artifactId>pgtasks-jackson</artifactId></dependency>
     <dependency><groupId>${project.groupId}</groupId><artifactId>pgtasks-junit</artifactId></dependency>

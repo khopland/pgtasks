@@ -85,7 +85,7 @@ final class TaskDashboardApi implements HttpRequestHandler {
                 Map<String, Object> body = body(request);
                 yield endpoint.act(parts.get(0), parts.get(1), parts.get(2), text(body, "ids"), text(body, "outcome"), text(body, "before"),
                     text(body, "error"), text(body, "failedFrom"), text(body, "failedUntil"), text(body, "all"), text(body, "identifier"),
-                    text(body, "key"), text(body, "topic"), security);
+                    text(body, "key"), text(body, "topic"), params(body), security);
             }
             case "DELETE 2" -> endpoint.delete(parts.get(0), parts.get(1), security);
             default -> method.equals("GET") || method.equals("POST") || method.equals("DELETE")
@@ -130,6 +130,23 @@ final class TaskDashboardApi implements HttpRequestHandler {
     private static @Nullable String text(Map<String, Object> body, String key) {
         Object value = body.get(key);
         return value == null ? null : String.valueOf(value);
+    }
+
+    private static @Nullable Map<String, String> params(Map<String, Object> body) {
+        Object raw = body.get("params");
+        if (raw == null) {
+            return null;
+        }
+        if (!(raw instanceof Map<?, ?> map)) {
+            throw new BadRequest("params must be a JSON object of string values");
+        }
+        Map<String, String> result = new java.util.LinkedHashMap<>();
+        map.forEach((k, v) -> {
+            if (k != null && v != null) {
+                result.put(String.valueOf(k), String.valueOf(v));
+            }
+        });
+        return result;
     }
 
     private static @Nullable Long longValue(@Nullable String value, String name) {

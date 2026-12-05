@@ -527,18 +527,72 @@ function cell(kind, val) {
   }
 }
 
-/** Runs an extension's action on a row or a topic: at once, or after the operator confirms it if the action asks. */
+/** Runs an extension's action on a row or a topic: with a parameter form, confirmation dialog, or immediately. */
 async function extensionAction(view, action, target, what) {
-  const run = () => api("extensionAction", { view: view, action: action.name }, { body: target });
   let result;
-  if (action.confirm) {
-    result = await ask({ title: action.label + " " + what, message: action.confirm, action: action.label, run });
+  if (action.parameters && action.parameters.length) {
+    result = await dialog(({ fail }) => {
+      const inputs = action.parameters.map(param => {
+        let control;
+        if (param.options && param.options.length) {
+          control = h("select", { name: param.name, required: Boolean(param.required) },
+            param.options.map(opt => h("option", { value: opt, selected: param.defaultValue === opt }, opt === "" ? "(default)" : opt)));
+        } else {
+          control = h("input", {
+            name: param.name,
+            autocomplete: "off",
+            spellcheck: "false",
+            required: Boolean(param.required),
+            placeholder: param.placeholder || "",
+            value: param.defaultValue || "",
+          });
+        }
+        return { param, control };
+      });
+      const submit = h("button", { type: "submit", class: "primary" }, action.label);
+      return {
+        body: [
+          h("h2", null, action.label + " " + what),
+          action.confirm ? h("p", { class: "muted" }, action.confirm) : null,
+          ...inputs.map(({ param, control }) => h("label", { class: "field" }, h("span", null, param.label), control)),
+        ],
+        submit,
+        valid: () => {
+          for (const { param, control } of inputs) {
+            if (param.required && !control.value.trim()) {
+              fail(param.label + " is required.");
+              return false;
+            }
+          }
+          return true;
+        },
+        onsubmit: async () => {
+          const params = {};
+          for (const { param, control } of inputs) {
+            if (control.value.trim() !== "") {
+              params[param.name] = control.value.trim();
+            }
+          }
+          try {
+            return await api("extensionAction", { view: view, action: action.name }, { body: Object.assign({}, target, { params }) });
+          } catch (e) {
+            fail(e.message);
+            return undefined;
+          }
+        },
+      };
+    });
   } else {
-    try {
-      result = await run();
-    } catch (e) {
-      toast(action.label + " failed: " + e.message, "bad");
-      return;
+    const run = () => api("extensionAction", { view: view, action: action.name }, { body: target });
+    if (action.confirm) {
+      result = await ask({ title: action.label + " " + what, message: action.confirm, action: action.label, run });
+    } else {
+      try {
+        result = await run();
+      } catch (e) {
+        toast(action.label + " failed: " + e.message, "bad");
+        return;
+      }
     }
   }
   if (result) {

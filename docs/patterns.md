@@ -59,6 +59,12 @@ if (!lines.allDone(invoiceId)) {
 `later()` doesn't use up an attempt. The order-service example ships an order this way once it is
 both paid and reserved.
 
+When you want zero polling and know the batch size up front, use the
+[`pgtasks-fanin`](extensions.md#fan-in-barriers) extension: tag each child task with
+`FanIn.batch(barrierKey, expectedCount)` (or configure a barrier key extractor), and `FanIn` counts
+child completions in `extension_data` and pushes the join task atomically inside the final child's
+completion transaction.
+
 ## Entity reconciliation and debouncing
 
 When many updates can arrive for the same entity (an account, a search index document, an external

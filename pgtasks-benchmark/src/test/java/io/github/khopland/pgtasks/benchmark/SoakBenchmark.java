@@ -26,11 +26,18 @@ import java.util.logging.Logger;
 import javax.sql.DataSource;
 
 import io.github.khopland.pgtasks.Creation;
+import io.github.khopland.pgtasks.Decision;
 import io.github.khopland.pgtasks.Insertion;
+import io.github.khopland.pgtasks.Ordering;
+import io.github.khopland.pgtasks.Outcome;
+import io.github.khopland.pgtasks.Retention;
 import io.github.khopland.pgtasks.TopicRef;
 import io.github.khopland.pgtasks.Work;
+import io.github.khopland.pgtasks.circuitbreaker.CircuitBreaker;
 import io.github.khopland.pgtasks.engine.Retry;
 import io.github.khopland.pgtasks.engine.TaskEngine;
+import io.github.khopland.pgtasks.rollup.Counts;
+import io.github.khopland.pgtasks.rollup.OutcomeRollup;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -70,7 +77,6 @@ import static org.assertj.core.api.Assertions.assertThat;
  * (how long the queue may take to drain at the end, default 15m) and
  * {@code benchmark.data-directory} (default a temporary directory).
  */
-@EnabledIfSystemProperty(named = "benchmark.soak", matches = ".+")
 class SoakBenchmark {
 
     private static final Duration LENGTH = duration(System.getProperty("benchmark.soak", "10m"));
@@ -85,6 +91,9 @@ class SoakBenchmark {
 
     private static final TopicRef<String> WORK = TopicRef.of("soak.work", String.class);
     private static final TopicRef<String> CHILD = TopicRef.of("soak.child", String.class);
+    private static final TopicRef<String> EPHEMERAL = TopicRef.of("soak.ephemeral", String.class);
+    private static final TopicRef<String> SYNC = TopicRef.of("soak.sync", String.class);
+    private static final TopicRef<String> AUDIT = TopicRef.of("soak.audit", String.class);
     private static final List<String> EVENTS = List.of("kill", "freeze", "backends", "outage", "rolling");
 
     private final List<Node> nodes = new CopyOnWriteArrayList<>();
@@ -98,6 +107,7 @@ class SoakBenchmark {
     private HikariDataSource admin;
 
     @Test
+    @EnabledIfSystemProperty(named = "benchmark.soak", matches = ".+")
     void the_engine_survives_a_long_run_with_trouble() throws Exception {
         Path target = Path.of("target");
         Files.createDirectories(target);
@@ -117,6 +127,153 @@ class SoakBenchmark {
             jdbcUrl = postgres.getJdbcUrl("postgres", "postgres");
             admin = pool("soak-admin", 4);
             run(results);
+        } finally {
+            if (admin != null) {
+                admin.close();
+            }
+        }
+    }
+
+    /**
+     * Combined v0.3 soak scenario: runs partitioned history (with archive evacuation), an ephemeral
+     * topic, coalesced/merged entity sync with {@code keepLastOutput(true)}, {@link OutcomeRollup},
+     * and cluster-scoped {@link CircuitBreaker} simultaneously under node kills and rolling deploys.
+     *
+     * <pre>
+     * mvn -Pbenchmark -pl pgtasks-benchmark -am test -Dtest=SoakBenchmark#the_engine_survives_a_v03_feature_soak -Dsurefire.failIfNoSpecifiedTests=false -Dbenchmark.soak.v03=2m
+     * </pre>
+     */
+    @Test
+    @EnabledIfSystemProperty(named = "benchmark.soak.v03", matches = ".+")
+    void the_engine_survives_a_v03_feature_soak() throws Exception {
+        Duration length = duration(System.getProperty("benchmark.soak.v03", "2m"));
+        Duration chaosEvery = duration(System.getProperty("benchmark.soak.chaos-every", "30s"));
+        EmbeddedPostgres.Builder builder = EmbeddedPostgres.builder()
+            .setServerConfig("fsync", "on")
+            .setServerConfig("synchronous_commit", "on")
+            .setServerConfig("max_connections", "200");
+        try (EmbeddedPostgres postgres = builder.start()) {
+            jdbcUrl = postgres.getJdbcUrl("postgres", "postgres");
+            admin = pool("soak-v03-admin", 4);
+            OutcomeRollup rollup = new OutcomeRollup();
+            CircuitBreaker breaker = new CircuitBreaker();
+            AtomicLong ephemeralHandled = new AtomicLong();
+            AtomicLong syncHandled = new AtomicLong();
+            AtomicLong auditHandled = new AtomicLong();
+            List<Node> cluster = new CopyOnWriteArrayList<>();
+            java.util.function.Supplier<Node> spawn = () -> {
+                String name = "soak-v03-" + generation.incrementAndGet();
+                ChaosPool pool = new ChaosPool(pool(name, 10), name);
+                TaskEngine engine = TaskEngine.builder()
+                    .dataSource(pool)
+                    .node(name)
+                    .heartbeat(HEARTBEAT, EXPIRY)
+                    .storeOption("history", "partitioned")
+                    .storeOption("partition-duration", "PT1H")
+                    .storeOption("partitions-ahead", "2")
+                    .storeOption("evacuate-to-archive", "true")
+                    .storeOption("archive-topics", AUDIT.name())
+                    .extension(rollup)
+                    .extension(breaker)
+                    .globals(g -> g.housekeeping(h -> h.expiries(1_000, Duration.ofSeconds(1))
+                        .purgeEvery(Duration.ofSeconds(10))))
+                    .configure(tasks -> tasks
+                        .eachTask(EPHEMERAL, task -> ephemeralHandled.incrementAndGet(),
+                            o -> o.ephemeral().batchSize(50).concurrency(2)
+                                .set(CircuitBreaker.SCOPE, CircuitBreaker.Scope.CLUSTER))
+                        .topic(SYNC, batch -> batch.decide(task -> {
+                            syncHandled.incrementAndGet();
+                            int seq = task.findPreviousOutput().map(Integer::parseInt).orElse(0) + 1;
+                            return Decision.success(Integer.toString(seq));
+                        }), o -> o.ordering(Ordering.SINGULAR_BY_IDENTIFIER)
+                            .keepLastOutput(true).ephemeral().batchSize(20).concurrency(2))
+                        .eachTask(AUDIT, task -> auditHandled.incrementAndGet(),
+                            o -> o.retain(Outcome.SUCCEEDED, Retention.of(Duration.ofHours(1)))
+                                .batchSize(20).concurrency(2)))
+                    .build()
+                    .start();
+                return new Node(name, pool, engine);
+            };
+            for (int i = 0; i < NODES; i++) {
+                cluster.add(spawn.get());
+            }
+            AtomicLong ephemeralPushed = new AtomicLong();
+            AtomicLong auditPushed = new AtomicLong();
+            volatileStop: {
+                AtomicInteger stop = new AtomicInteger();
+                Thread producer = Thread.ofPlatform().name("soak-v03-producer").start(() -> {
+                    long seq = 0;
+                    while (stop.get() == 0) {
+                        List<Node> up = cluster.stream().filter(n -> n.pool.healthy()).toList();
+                        if (!up.isEmpty()) {
+                            Node target = up.get(ThreadLocalRandom.current().nextInt(up.size()));
+                            try {
+                                List<Creation<String>> ephBatch = List.of(
+                                    Creation.of("e-" + seq++, "ok"),
+                                    Creation.of("e-" + seq++, "ok"));
+                                target.engine.tasks().independently().push(EPHEMERAL, Insertion.APPEND, ephBatch);
+                                ephemeralPushed.addAndGet(ephBatch.size());
+
+                                String entity = "entity-" + (seq % 10);
+                                target.engine.tasks().independently().merge(SYNC,
+                                    Creation.of(entity, "v" + seq), (a, b) -> b);
+
+                                target.engine.tasks().independently().push(AUDIT, "a-" + seq++, "audit");
+                                auditPushed.incrementAndGet();
+                            } catch (RuntimeException ignored) {
+                                // Expected during chaos kills/restarts.
+                            }
+                        }
+                        try {
+                            Thread.sleep(50);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                    }
+                });
+                Thread chaos = Thread.ofPlatform().name("soak-v03-chaos").start(() -> {
+                    try {
+                        while (stop.get() == 0) {
+                            Thread.sleep(chaosEvery);
+                            if (stop.get() != 0 || cluster.size() < 2) {
+                                break;
+                            }
+                            Node victim = cluster.remove(0);
+                            victim.engine.stop(Duration.ofSeconds(10));
+                            victim.pool.close();
+                            cluster.add(spawn.get());
+                        }
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                });
+                Thread.sleep(length);
+                stop.set(1);
+                chaos.interrupt();
+                producer.join();
+                chaos.join();
+                break volatileStop;
+            }
+            long drainDeadline = System.nanoTime() + DRAIN.toNanos();
+            while (count("SELECT count(*) FROM pgtasks.queue WHERE state <> 'dead_letter'") > 0 && System.nanoTime() < drainDeadline) {
+                Thread.sleep(250);
+            }
+            java.time.LocalDate today = java.time.LocalDate.now(java.time.ZoneOffset.UTC);
+            java.util.Map<String, Counts> totals = rollup.totals(today.minusDays(1), today.plusDays(1));
+            for (Node node : cluster) {
+                node.engine.stop(Duration.ofSeconds(20));
+                node.pool.close();
+            }
+            assertThat(count("SELECT count(*) FROM pgtasks.queue")).as("queue fully drained").isZero();
+            assertThat(count("SELECT count(*) FROM pgtasks.task WHERE topic_id = " + topicId(EPHEMERAL)))
+                .as("ephemeral topic writes zero history rows").isZero();
+            assertThat(count("SELECT count(*) FROM pgtasks.identifier_state WHERE topic_id = " + topicId(SYNC)))
+                .as("keepLastOutput recorded state for synced entities").isPositive();
+            assertThat(totals.getOrDefault(EPHEMERAL.name(), Counts.ZERO).succeeded()).isGreaterThanOrEqualTo(ephemeralPushed.get());
+            assertThat(totals.getOrDefault(AUDIT.name(), Counts.ZERO).succeeded()).isGreaterThanOrEqualTo(auditPushed.get());
+            assertThat(syncHandled.get()).isPositive();
+            assertThat(auditHandled.get()).isGreaterThanOrEqualTo(auditPushed.get());
         } finally {
             if (admin != null) {
                 admin.close();
