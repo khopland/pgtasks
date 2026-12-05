@@ -27,8 +27,8 @@ dead letters, where an operator can revive or discard it. Nothing else needs con
 ## Status
 
 pgtasks is pre-1.0. Before 1.0, a minor version may break the API; the
-[changelog](CHANGELOG.md) says what changed. The schema only ever moves forward, with
-migrations the store applies itself.
+[changelog](CHANGELOG.md) says what changed. From 0.3.0 onward, the schema only ever moves forward,
+with migrations the store applies itself.
 
 ### Compatibility tiers (for 1.0+)
 
@@ -78,9 +78,6 @@ Import the BOM, then add modules without versions:
 | `pgtasks-test` | The store TCK, for a store of your own, and a real Postgres per test run without Docker. |
 | `pgtasks-api` | What application code sees: `TopicRef`, `Tasks`, handlers, `Decision`, operator views. |
 | `pgtasks-spi` | What stores and integrations implement. Applications never need it directly. |
-
-`pgtasks-rollup`, `pgtasks-fanin`, and `pgtasks-http` are new since `0.2.0` and are available in
-snapshots built from this repository (`mvn install`) until `0.3.0` is released.
 
 ## Quick start with Spring Boot
 

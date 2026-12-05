@@ -26,7 +26,8 @@ final class SchemaReleases {
     static final String PLACEHOLDER = "${pgtasks_schema}";
 
     /** The tables a seed holds, in the order their foreign keys need. */
-    static final List<String> TABLES = List.of("topic", "node", "task", "queue", "topic_count", "lease");
+    static final List<String> TABLES = List.of(
+        "topic", "node", "task", "task_archive", "queue", "identifier_state", "topic_count", "lease", "extension_data");
 
     private SchemaReleases() {
     }
@@ -84,6 +85,7 @@ final class SchemaReleases {
             SELECT setval(pg_get_serial_sequence('${pgtasks_schema}.node', 'id'), coalesce(max(id), 0) + 1, false) FROM ${pgtasks_schema}.node;
             SELECT setval('${pgtasks_schema}.task_id_seq', greatest(
                 coalesce((SELECT max(id) FROM ${pgtasks_schema}.task), 0),
+                coalesce((SELECT max(id) FROM ${pgtasks_schema}.task_archive), 0),
                 coalesce((SELECT max(task_id) FROM ${pgtasks_schema}.queue), 0)) + 1, false);
             """);
         return sql.toString();

@@ -140,8 +140,11 @@ tasks.topic(SYNC, batch -> batch.decide(task -> {
 
 Each `Decision.success(output)` with a non-null output upserts `(topic_id, identifier, last_output)`
 in `pgtasks.identifier_state` in the same completion transaction, so the next task for that
-identifier receives it on `task.findPreviousOutput()` even after finished history is purged. Topics
-with `keepLastOutput` off (the default) pay no extra write or join.
+identifier receives it on `task.findPreviousOutput()` even after finished history is purged. To
+bound table growth for churned identifiers, configure `lastOutputRetention(Retention)` (or
+`pgtasks.topics.<topic>.last-output-retention: 90d`) so housekeeping prunes idle rows automatically,
+or prune on demand with `engine.admin().purgeIdentifierState(topic, olderThan)`. Topics with
+`keepLastOutput` off (the default) pay no extra write or join.
 
 ### Ordering
 
@@ -280,7 +283,7 @@ Each layer overrides the one before it:
 4. The topic's own options.
 5. Overrides: `pgtasks.topics.<topic>.<setting>` in Spring, or `builder.overrides(map)`. The keys
    are `concurrency`, `batch-size`, `ordering`, `poll-interval`, `batch-deadline`,
-   `keep-last-output`, `ephemeral`, `retry.max-attempts`, `retry.give-up-after`,
+   `keep-last-output`, `last-output-retention`, `ephemeral`, `retry.max-attempts`, `retry.give-up-after`,
    `retry.first-backoff`, `retry.max-backoff` and `retain.<outcome>`. Each `retry.*` key changes
    one part of the topic's policy. Keys that contradict each other fail the build:
    `retry.max-attempts` with `retry.give-up-after`, or a first backoff above the max backoff.

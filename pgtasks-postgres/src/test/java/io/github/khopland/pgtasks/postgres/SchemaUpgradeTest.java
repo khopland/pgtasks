@@ -83,11 +83,17 @@ class SchemaUpgradeTest {
         int topic = fixture.inTransaction(transaction -> fixture.store().findTopic(transaction, UpgradeSeed.TOPIC)).orElseThrow();
         assertThat(state(fixture, topic, "succeeded")).isEqualTo("succeeded");
         assertThat(state(fixture, topic, "filtered")).isEqualTo("filtered");
+        assertThat(state(fixture, topic, "archived")).isEqualTo("succeeded");
+        assertThat(state(fixture, topic, "cancelled")).isEqualTo("cancelled");
         assertThat(states(fixture, topic, "superseding")).containsExactly("redundant", "ready");
         assertThat(state(fixture, topic, "scheduled")).isEqualTo("scheduled");
         assertThat(state(fixture, topic, "dead")).isEqualTo("dead_letter");
         assertThat(state(fixture, topic, "suspended")).isEqualTo("suspended");
         assertThat(fixture.inTransaction(transaction -> fixture.store().retention(transaction)).get(topic)).isNotEmpty();
+        assertThat(fixture.inTransaction(transaction -> fixture.store().extensionEntry(transaction, "seed", "permanent"))
+            .map(ExtensionEntry::value)).contains("v1");
+        assertThat(fixture.inTransaction(transaction -> fixture.store().extensionEntry(transaction, "seed", "expiring"))
+            .map(ExtensionEntry::expiresAt)).isPresent();
 
         // The dedup key still holds while its task is unfinished.
         NewTask again = NewTask.builder("keyed-again").dedupKey(UpgradeSeed.KEY).build();
@@ -137,9 +143,16 @@ class SchemaUpgradeTest {
         assertThat(fixture.claim(topic, fixture.node("after-pause"))).isEmpty();
         fixture.inTransaction(transaction -> fixture.store().resumeTopic(transaction, topic));
 
+        // Seeded identifier_state carries over to the next claim for "succeeded".
+        fixture.push(topic, "succeeded");
+        int afterUpgrade = fixture.node("after-upgrade");
+        ClaimedTask carriedFromSeed = fixture.inTransaction(transaction -> fixture.store()
+            .claim(transaction, TaskStore.ClaimRequest.of(topic, afterUpgrade, Ordering.FIFO, 10).withIncludePreviousOutput(true)).tasks()).getFirst();
+        assertThat(carriedFromSeed.previousOutput()).isEqualTo("v0");
+        fixture.complete(topic, afterUpgrade, carriedFromSeed, StoreFixture.succeeded());
+
         // Identifier state carries over the latest succeeded output across tasks, in a table newer than some releases.
         fixture.push(topic, "carried");
-        int afterUpgrade = fixture.node("after-upgrade");
         ClaimedTask firstCarried = fixture.inTransaction(transaction -> fixture.store()
             .claim(transaction, TaskStore.ClaimRequest.of(topic, afterUpgrade, Ordering.FIFO, 10).withIncludePreviousOutput(true)).tasks()).getFirst();
         assertThat(firstCarried.previousOutput()).isNull();
@@ -169,8 +182,10 @@ class SchemaUpgradeTest {
 
     private static List<TaskView> views(PostgresStoreFixture fixture, int topic, String identifier) throws Exception {
         List<Long> ids = fixture.database.rows(
-                "SELECT id FROM pgtasks.task WHERE topic_id = ? AND identifier = ? UNION ALL SELECT task_id FROM pgtasks.queue WHERE topic_id = ? AND identifier = ? ORDER BY 1",
-                topic, identifier, topic, identifier)
+                "SELECT id FROM pgtasks.task WHERE topic_id = ? AND identifier = ?"
+                    + " UNION ALL SELECT id FROM pgtasks.task_archive WHERE topic_id = ? AND identifier = ?"
+                    + " UNION ALL SELECT task_id FROM pgtasks.queue WHERE topic_id = ? AND identifier = ? ORDER BY 1",
+                topic, identifier, topic, identifier, topic, identifier)
             .stream().map(row -> ((Number) row.getFirst()).longValue()).toList();
         assertThat(ids).as("tasks named " + identifier).isNotEmpty();
         return ids.stream().map(id -> {
