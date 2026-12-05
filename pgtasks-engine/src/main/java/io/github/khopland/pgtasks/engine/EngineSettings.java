@@ -43,7 +43,8 @@ record EngineSettings(
     Duration snapshotInterval,
     Duration purgeInterval,
     TaskObserver observer,
-    TaskStore.Expiries expiries
+    TaskStore.Expiries expiries,
+    int maxPayloadLength
 ) {
 
     public EngineSettings {
@@ -59,6 +60,9 @@ record EngineSettings(
         codecs = Map.copyOf(codecs);
         if (maxInFlightBatches < 1) {
             throw new IllegalArgumentException("maxInFlightBatches must be at least 1");
+        }
+        if (maxPayloadLength < 0) {
+            throw new IllegalArgumentException("maxPayloadLength must not be negative, not " + maxPayloadLength);
         }
         positive("heartbeat", heartbeat);
         positive("promoteInterval", promoteInterval);
@@ -82,7 +86,7 @@ record EngineSettings(
      */
     public static EngineSettings defaults(String nodeName) {
         return new EngineSettings(nodeName, Duration.ofSeconds(15), Duration.ofMinutes(10), Duration.ofSeconds(1), 8, null, TransactionBinding.none(), Map.of(),
-            Duration.ofMinutes(1), Duration.ofMinutes(1), TaskObserver.NONE, Housekeeper.EXPIRIES);
+            Duration.ofMinutes(1), Duration.ofMinutes(1), TaskObserver.NONE, Housekeeper.EXPIRIES, 0);
     }
 
     /** How long the housekeeping lease lasts unless renewed: four heartbeats. */
@@ -91,42 +95,46 @@ record EngineSettings(
     }
 
     public EngineSettings withHeartbeat(Duration heartbeat, Duration expiry) {
-        return new EngineSettings(nodeName, heartbeat, expiry, promoteInterval, maxInFlightBatches, notifier, transactions, codecs, snapshotInterval, purgeInterval, observer, expiries);
+        return new EngineSettings(nodeName, heartbeat, expiry, promoteInterval, maxInFlightBatches, notifier, transactions, codecs, snapshotInterval, purgeInterval, observer, expiries, maxPayloadLength);
     }
 
     public EngineSettings withPromoteInterval(Duration promoteInterval) {
-        return new EngineSettings(nodeName, heartbeat, expiry, promoteInterval, maxInFlightBatches, notifier, transactions, codecs, snapshotInterval, purgeInterval, observer, expiries);
+        return new EngineSettings(nodeName, heartbeat, expiry, promoteInterval, maxInFlightBatches, notifier, transactions, codecs, snapshotInterval, purgeInterval, observer, expiries, maxPayloadLength);
     }
 
     public EngineSettings withMaxInFlightBatches(int maxInFlightBatches) {
-        return new EngineSettings(nodeName, heartbeat, expiry, promoteInterval, maxInFlightBatches, notifier, transactions, codecs, snapshotInterval, purgeInterval, observer, expiries);
+        return new EngineSettings(nodeName, heartbeat, expiry, promoteInterval, maxInFlightBatches, notifier, transactions, codecs, snapshotInterval, purgeInterval, observer, expiries, maxPayloadLength);
     }
 
     public EngineSettings withNotifier(@Nullable Notifier notifier) {
-        return new EngineSettings(nodeName, heartbeat, expiry, promoteInterval, maxInFlightBatches, notifier, transactions, codecs, snapshotInterval, purgeInterval, observer, expiries);
+        return new EngineSettings(nodeName, heartbeat, expiry, promoteInterval, maxInFlightBatches, notifier, transactions, codecs, snapshotInterval, purgeInterval, observer, expiries, maxPayloadLength);
     }
 
     public EngineSettings withTransactions(TransactionBinding transactions) {
-        return new EngineSettings(nodeName, heartbeat, expiry, promoteInterval, maxInFlightBatches, notifier, transactions, codecs, snapshotInterval, purgeInterval, observer, expiries);
+        return new EngineSettings(nodeName, heartbeat, expiry, promoteInterval, maxInFlightBatches, notifier, transactions, codecs, snapshotInterval, purgeInterval, observer, expiries, maxPayloadLength);
     }
 
     public EngineSettings withSnapshotInterval(Duration snapshotInterval) {
-        return new EngineSettings(nodeName, heartbeat, expiry, promoteInterval, maxInFlightBatches, notifier, transactions, codecs, snapshotInterval, purgeInterval, observer, expiries);
+        return new EngineSettings(nodeName, heartbeat, expiry, promoteInterval, maxInFlightBatches, notifier, transactions, codecs, snapshotInterval, purgeInterval, observer, expiries, maxPayloadLength);
     }
 
     public EngineSettings withPurgeInterval(Duration purgeInterval) {
-        return new EngineSettings(nodeName, heartbeat, expiry, promoteInterval, maxInFlightBatches, notifier, transactions, codecs, snapshotInterval, purgeInterval, observer, expiries);
+        return new EngineSettings(nodeName, heartbeat, expiry, promoteInterval, maxInFlightBatches, notifier, transactions, codecs, snapshotInterval, purgeInterval, observer, expiries, maxPayloadLength);
     }
 
     public EngineSettings withCodecs(Map<Class<?>, PayloadCodec<?>> codecs) {
-        return new EngineSettings(nodeName, heartbeat, expiry, promoteInterval, maxInFlightBatches, notifier, transactions, codecs, snapshotInterval, purgeInterval, observer, expiries);
+        return new EngineSettings(nodeName, heartbeat, expiry, promoteInterval, maxInFlightBatches, notifier, transactions, codecs, snapshotInterval, purgeInterval, observer, expiries, maxPayloadLength);
     }
 
     public EngineSettings withObserver(TaskObserver observer) {
-        return new EngineSettings(nodeName, heartbeat, expiry, promoteInterval, maxInFlightBatches, notifier, transactions, codecs, snapshotInterval, purgeInterval, observer, expiries);
+        return new EngineSettings(nodeName, heartbeat, expiry, promoteInterval, maxInFlightBatches, notifier, transactions, codecs, snapshotInterval, purgeInterval, observer, expiries, maxPayloadLength);
     }
 
     public EngineSettings withExpiries(TaskStore.Expiries expiries) {
-        return new EngineSettings(nodeName, heartbeat, expiry, promoteInterval, maxInFlightBatches, notifier, transactions, codecs, snapshotInterval, purgeInterval, observer, expiries);
+        return new EngineSettings(nodeName, heartbeat, expiry, promoteInterval, maxInFlightBatches, notifier, transactions, codecs, snapshotInterval, purgeInterval, observer, expiries, maxPayloadLength);
+    }
+
+    public EngineSettings withMaxPayloadLength(int maxPayloadLength) {
+        return new EngineSettings(nodeName, heartbeat, expiry, promoteInterval, maxInFlightBatches, notifier, transactions, codecs, snapshotInterval, purgeInterval, observer, expiries, maxPayloadLength);
     }
 }

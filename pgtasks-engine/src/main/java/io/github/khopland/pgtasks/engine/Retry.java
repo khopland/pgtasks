@@ -28,34 +28,23 @@ import org.jspecify.annotations.Nullable;
  * A short outage then costs a few quick retries, a long one a retry every half hour, and a task
  * that fails because of a bug runs again once the fix is deployed, as long as that is within the
  * budget.
- *
- * @param maxAttempts counted attempts before the task is dead-lettered; {@link Integer#MAX_VALUE}
- *                    for never, which a time budget also has
- * @param initial     backoff after the first failure
- * @param multiplier  growth per further failure
- * @param max         upper bound for the backoff
- * @param jitter      fraction of the backoff that is randomized, 0 to 1: a backoff is up to this
- *                    much shorter, so tasks that failed together don't retry together
- * @param budget      how long a task keeps trying after its first failure, if the policy is a time
- *                    budget; null if it is a number of attempts. A counted failure dead-letters
- *                    the task once its next retry would start past the budget. The clock runs
- *                    from the first of the task's failures in a row, of any kind, so a task that
- *                    failed through a long outage without using attempts gives up at its first
- *                    counted failure after the budget. A run that decides to wait
- *                    ({@code later}, {@code suspended}) didn't fail, and ends the row
- * @param notCounting failures caused by these types, anywhere in the cause chain, are the
- *                    system's, not the task's: retried with the backoff, the attempt not counted
- * @param deadLetterAt failures caused by these types go straight to the dead letters, such as
- *                    bad input that no retry will fix. Checked before {@code notCounting}
  */
-public record Retry(int maxAttempts, Duration initial, double multiplier, Duration max, double jitter, @Nullable Duration budget,
-                    List<Class<? extends Throwable>> notCounting, List<Class<? extends Throwable>> deadLetterAt) {
+public final class Retry {
 
     /** Marker for a retry policy with no fixed attempt limit. */
     public static final int FOREVER = Integer.MAX_VALUE;
 
     /** The longest backoff, as long as the longest {@link io.github.khopland.pgtasks.Decision#later} delay. */
     private static final Duration MAX_BACKOFF = Duration.ofDays(365_250);
+
+    private final int maxAttempts;
+    private final Duration initial;
+    private final double multiplier;
+    private final Duration max;
+    private final double jitter;
+    private final @Nullable Duration budget;
+    private final List<Class<? extends Throwable>> notCounting;
+    private final List<Class<? extends Throwable>> deadLetterAt;
 
     /** What a failure means for its task. */
     enum Kind {
@@ -67,11 +56,12 @@ public record Retry(int maxAttempts, Duration initial, double multiplier, Durati
         DEAD_LETTER
     }
 
-    public Retry {
+    private Retry(int maxAttempts, Duration initial, double multiplier, Duration max, double jitter, @Nullable Duration budget,
+                  List<Class<? extends Throwable>> notCounting, List<Class<? extends Throwable>> deadLetterAt) {
         Objects.requireNonNull(initial, "initial");
         Objects.requireNonNull(max, "max");
-        notCounting = List.copyOf(notCounting);
-        deadLetterAt = List.copyOf(deadLetterAt);
+        List<Class<? extends Throwable>> copiedNotCounting = List.copyOf(notCounting);
+        List<Class<? extends Throwable>> copiedDeadLetterAt = List.copyOf(deadLetterAt);
         if (maxAttempts < 1) {
             throw new IllegalArgumentException("maxAttempts must be at least 1");
         }
@@ -97,6 +87,54 @@ public record Retry(int maxAttempts, Duration initial, double multiplier, Durati
             }
             maxAttempts = FOREVER;
         }
+        this.maxAttempts = maxAttempts;
+        this.initial = initial;
+        this.multiplier = multiplier;
+        this.max = max;
+        this.jitter = jitter;
+        this.budget = budget;
+        this.notCounting = copiedNotCounting;
+        this.deadLetterAt = copiedDeadLetterAt;
+    }
+
+    /** Counted attempts before the task is dead-lettered; {@link #FOREVER} for never, which a time budget also has. */
+    public int maxAttempts() {
+        return maxAttempts;
+    }
+
+    /** Backoff after the first failure. */
+    public Duration initial() {
+        return initial;
+    }
+
+    /** Growth per further failure. */
+    public double multiplier() {
+        return multiplier;
+    }
+
+    /** Upper bound for the backoff. */
+    public Duration max() {
+        return max;
+    }
+
+    /** Fraction of the backoff that is randomized, 0 to 1. */
+    public double jitter() {
+        return jitter;
+    }
+
+    /** How long a task keeps trying after its first failure, if the policy is a time budget; null if it is a number of attempts. */
+    public @Nullable Duration budget() {
+        return budget;
+    }
+
+    /** Failures caused by these types, anywhere in the cause chain, are retried with backoff without using up an attempt. */
+    public List<Class<? extends Throwable>> notCounting() {
+        return notCounting;
+    }
+
+    /** Failures caused by these types go straight to the dead letters, checked before {@link #notCounting()}. */
+    public List<Class<? extends Throwable>> deadLetterAt() {
+        return deadLetterAt;
     }
 
     /** 10 s, doubling to a 30 min cap, with 20 % jitter; gives up after 7 days (about 343 attempts). */
@@ -288,5 +326,30 @@ public record Retry(int maxAttempts, Duration initial, double multiplier, Durati
             left -= next;
             attempts++;
         }
+    }
+
+    @Override
+    public boolean equals(@Nullable Object other) {
+        return other instanceof Retry that
+            && maxAttempts == that.maxAttempts
+            && initial.equals(that.initial)
+            && Double.compare(multiplier, that.multiplier) == 0
+            && max.equals(that.max)
+            && Double.compare(jitter, that.jitter) == 0
+            && Objects.equals(budget, that.budget)
+            && notCounting.equals(that.notCounting)
+            && deadLetterAt.equals(that.deadLetterAt);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(maxAttempts, initial, multiplier, max, jitter, budget, notCounting, deadLetterAt);
+    }
+
+    @Override
+    public String toString() {
+        return "Retry[maxAttempts=" + maxAttempts + ", initial=" + initial + ", multiplier=" + multiplier
+            + ", max=" + max + ", jitter=" + jitter + ", budget=" + budget
+            + ", notCounting=" + notCounting + ", deadLetterAt=" + deadLetterAt + "]";
     }
 }

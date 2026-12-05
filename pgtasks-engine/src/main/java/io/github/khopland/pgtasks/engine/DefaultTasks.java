@@ -66,6 +66,7 @@ final class DefaultTasks implements Tasks {
     private final TransactionBinding transactions;
     private final IntConsumer wakeLocally;
     private final Predicate<String> keepsRedundantHistory;
+    private final int maxPayloadLength;
     private final ReadyNotices notices;
     /** Set again only while extensions are installed, before anything is pushed. */
     private volatile TaskObserver taskObserver;
@@ -81,7 +82,8 @@ final class DefaultTasks implements Tasks {
         TransactionBinding transactions,
         IntConsumer wakeLocally,
         TaskObserver taskObserver,
-        Predicate<String> keepsRedundantHistory
+        Predicate<String> keepsRedundantHistory,
+        int maxPayloadLength
     ) {
         this.store = store;
         this.topics = topics;
@@ -90,6 +92,7 @@ final class DefaultTasks implements Tasks {
         this.transactions = transactions;
         this.wakeLocally = wakeLocally;
         this.keepsRedundantHistory = Objects.requireNonNull(keepsRedundantHistory, "keepsRedundantHistory");
+        this.maxPayloadLength = maxPayloadLength;
         this.notices = new ReadyNotices(store);
         this.taskObserver = taskObserver;
     }
@@ -591,7 +594,7 @@ final class DefaultTasks implements Tasks {
         return headers;
     }
 
-    private static <T> List<TaskStore.NewTask> newTasks(TopicRef<T> topic, PayloadCodec<T> codec, List<Creation<T>> creations,
+    private <T> List<TaskStore.NewTask> newTasks(TopicRef<T> topic, PayloadCodec<T> codec, List<Creation<T>> creations,
                                                        @Nullable List<? extends Task<?>> parents, List<Map<String, String>> observed,
                                                        Map<Creation<?>, @Nullable String> encoded) {
         List<TaskStore.NewTask> tasks = new ArrayList<>(creations.size());
@@ -623,11 +626,11 @@ final class DefaultTasks implements Tasks {
      * if the payload can't be stored: a NUL character can't be held in text by Postgres, and
      * fails the whole write there, so it fails here for every store alike.
      */
-    private static <T> @Nullable String encode(TopicRef<T> topic, PayloadCodec<T> codec, Creation<T> creation) {
+    private <T> @Nullable String encode(TopicRef<T> topic, PayloadCodec<T> codec, Creation<T> creation) {
         return encodePayload(topic, codec, creation.payload());
     }
 
-    private static <T> @Nullable String encodePayload(TopicRef<T> topic, PayloadCodec<T> codec, @Nullable T payload) {
+    private <T> @Nullable String encodePayload(TopicRef<T> topic, PayloadCodec<T> codec, @Nullable T payload) {
         if (payload == null) {
             return null;
         }
@@ -635,6 +638,11 @@ final class DefaultTasks implements Tasks {
         if (encoded != null && encoded.indexOf('\0') >= 0) {
             throw new IllegalArgumentException("A payload for " + topic + " encodes to text with the NUL character (\\u0000), which the store "
                 + "can't hold; encode it another way, such as with PayloadCodec.binary");
+        }
+        if (encoded != null && maxPayloadLength > 0 && encoded.length() > maxPayloadLength) {
+            throw new IllegalArgumentException("Encoded payload for " + topic + " is " + encoded.length()
+                + " characters, exceeding the limit of " + maxPayloadLength
+                + "; store large documents elsewhere and pass a reference, or wrap the codec with PayloadCodec.gzip");
         }
         return encoded;
     }

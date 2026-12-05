@@ -51,6 +51,41 @@ groups:
             Queue counts are {{ $value | humanizeDuration }} old. No node holds the housekeeping lease,
             so dead nodes' tasks aren't requeued and retention doesn't run.
 
+      - alert: PgtasksDeadLetterBurst
+        expr: sum by (topic) (increase(pgtasks_completed_tasks_total{result="dead-lettered"}[15m])) > 10
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "pgtasks topic {{ $labels.topic }} dead-lettered {{ $value | printf \"%.0f\" }} tasks in 15 minutes"
+          description: >-
+            A burst of tasks ran out of attempts or hit a deadLetterAt failure. Inspect the recent
+            dead letters in the dashboard before they accumulate.
+
+      - alert: PgtasksClaimsHeld
+        expr: max by (topic, instance) (pgtasks_claims_held_seconds) > 300
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "pgtasks topic {{ $labels.topic }} has been held back on {{ $labels.instance }} for over 5 minutes"
+          description: >-
+            A claim gate (such as an open circuit breaker or rate limit) has held claims for
+            {{ $labels.topic }} back for {{ $value | humanizeDuration }}. Check the dashboard or
+            /actuator/health for the gate and reason.
+
+      - alert: PgtasksFailingJobs
+        expr: pgtasks_jobs_failing_jobs > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "pgtasks instance {{ $labels.instance }} has {{ $value }} failing housekeeping/extension job(s)"
+          description: >-
+            One or more background jobs (housekeeping, partition maintenance, recurring schedules,
+            or rollups) have failed repeatedly on {{ $labels.instance }}. Inspect /actuator/health
+            or /actuator/tasks for the job name and error.
+
       - alert: PgtasksMetricsMissing
         expr: absent(pgtasks_queue_topics)
         for: 10m

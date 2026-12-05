@@ -130,7 +130,7 @@ class OutcomeRollupTest {
         // - failedAttempts: 1 ("retry-then-dead" 1st attempt) + 1 ("unavailable-then-ok" 1st run) = 2
         // - delayed: 1 ("delay-then-ok" 1st run)
         // - suspended: 1 ("suspend")
-        Counts expected = new Counts(4, 1, 2, 2, 1, 1);
+        Counts expected = Counts.of(4, 1, 2, 2, 1, 1);
 
         assertThat(rollup.daily(today, today)).containsExactly(new DailyCounts(today, "work", expected));
         assertThat(rollup.daily(WORK, today, today)).containsExactly(new DailyCounts(today, "work", expected));
@@ -198,7 +198,7 @@ class OutcomeRollupTest {
         vetoHook.set(false);
         engine.tasks().independently().push(WORK, "ok", "payload");
         tester.awaitIdle();
-        assertThat(rollup.totals(today, today)).containsExactlyEntriesOf(Map.of("work", new Counts(1, 0, 0, 0, 0, 0)));
+        assertThat(rollup.totals(today, today)).containsExactlyEntriesOf(Map.of("work", Counts.of(1, 0, 0, 0, 0, 0)));
     }
 
     @EveryStore
@@ -230,15 +230,15 @@ class OutcomeRollupTest {
 
         // Seed yesterday's multi-node shards after awaitIdle (which runs leader housekeeping) so we
         // can assert exact totals both before and after explicit compactNow() on both stores.
-        seedShard(store, yesterday, "work", "11111111", new Counts(10, 1, 0, 2, 0, 0));
-        seedShard(store, yesterday, "work", "22222222", new Counts(15, 2, 1, 0, 3, 0));
-        seedShard(store, yesterday, "work", "33333333", new Counts(5, 0, 0, 1, 0, 1));
-        seedShard(store, yesterday, "billing", "11111111", new Counts(7, 0, 0, 0, 0, 0));
-        seedShard(store, yesterday, "billing", "22222222", new Counts(3, 1, 0, 0, 0, 0));
+        seedShard(store, yesterday, "work", "11111111", Counts.of(10, 1, 0, 2, 0, 0));
+        seedShard(store, yesterday, "work", "22222222", Counts.of(15, 2, 1, 0, 3, 0));
+        seedShard(store, yesterday, "work", "33333333", Counts.of(5, 0, 0, 1, 0, 1));
+        seedShard(store, yesterday, "billing", "11111111", Counts.of(7, 0, 0, 0, 0, 0));
+        seedShard(store, yesterday, "billing", "22222222", Counts.of(3, 1, 0, 0, 0, 0));
 
-        Counts expectedYesterdayWork = new Counts(30, 3, 1, 3, 3, 1);
-        Counts expectedYesterdayBilling = new Counts(10, 1, 0, 0, 0, 0);
-        Counts expectedTodayWork = new Counts(totalTasks, 0, 0, 0, 0, 0);
+        Counts expectedYesterdayWork = Counts.of(30, 3, 1, 3, 3, 1);
+        Counts expectedYesterdayBilling = Counts.of(10, 1, 0, 0, 0, 0);
+        Counts expectedTodayWork = Counts.of(totalTasks, 0, 0, 0, 0, 0);
         // totals() documents topic-name order, so build the expectation with matching order.
         Map<String, Counts> expectedTotals = new TreeMap<>(Map.of(
             "billing", expectedYesterdayBilling,
@@ -313,7 +313,7 @@ class OutcomeRollupTest {
             assertThat(tester.find(item.findId().orElseThrow())).as("task history purged").isEmpty();
         }
 
-        Counts expected = new Counts(3, 2, 0, 0, 0, 0);
+        Counts expected = Counts.of(3, 2, 0, 0, 0, 0);
         assertThat(rollup.daily(today, today)).containsExactly(new DailyCounts(today, "work", expected));
         assertThat(rollup.totals(today, today)).containsExactlyEntriesOf(Map.of("work", expected));
     }
@@ -336,9 +336,9 @@ class OutcomeRollupTest {
         LocalDate lastYear = LocalDate.of(today.getYear() - 1, 6, 15);
 
         // Seed history and today's volume (1,238 seeded + 2 executed = 1,240 succeeded today).
-        seedShard(store, lastYear, "work", "hist0001", new Counts(1_000, 0, 0, 0, 0, 0));
-        seedShard(store, tenDaysAgo, "work", "hist0002", new Counts(500, 0, 0, 0, 0, 0));
-        seedShard(store, today, "work", "seed0001", new Counts(1_238, 0, 0, 0, 0, 0));
+        seedShard(store, lastYear, "work", "hist0001", Counts.of(1_000, 0, 0, 0, 0, 0));
+        seedShard(store, tenDaysAgo, "work", "hist0002", Counts.of(500, 0, 0, 0, 0, 0));
+        seedShard(store, today, "work", "seed0001", Counts.of(1_238, 0, 0, 0, 0, 0));
         rollup.compactNow();
 
         engine.tasks().independently().push(WORK, Insertion.APPEND, List.of(

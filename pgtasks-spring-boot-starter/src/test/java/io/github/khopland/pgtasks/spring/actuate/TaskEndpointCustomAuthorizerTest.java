@@ -93,18 +93,18 @@ class TaskEndpointCustomAuthorizerTest {
         assertThat(TaskOperation.MUTATE_TOPIC.isMutating()).isTrue();
         assertThat(TaskOperation.MUTATE_EXTENSION.isMutating()).isTrue();
 
-        assertThat(TaskOperationRequest.overview()).isEqualTo(new TaskOperationRequest(TaskOperation.READ_OVERVIEW, null, null, null));
-        assertThat(TaskOperationRequest.readTopic("orders")).isEqualTo(new TaskOperationRequest(TaskOperation.READ_TOPIC, "orders", null, null));
-        assertThat(TaskOperationRequest.readTask("orders")).isEqualTo(new TaskOperationRequest(TaskOperation.READ_TASK, "orders", null, null));
-        assertThat(TaskOperationRequest.readValues("orders")).isEqualTo(new TaskOperationRequest(TaskOperation.READ_VALUES, "orders", null, null));
+        assertThat(TaskOperationRequest.overview()).isEqualTo(TaskOperationRequest.of(TaskOperation.READ_OVERVIEW));
+        assertThat(TaskOperationRequest.readTopic("orders")).isEqualTo(TaskOperationRequest.of(TaskOperation.READ_TOPIC).withTopic("orders"));
+        assertThat(TaskOperationRequest.readTask("orders")).isEqualTo(TaskOperationRequest.of(TaskOperation.READ_TASK).withTopic("orders"));
+        assertThat(TaskOperationRequest.readValues("orders")).isEqualTo(TaskOperationRequest.of(TaskOperation.READ_VALUES).withTopic("orders"));
         assertThat(TaskOperationRequest.mutateTasks("orders", "revive"))
-            .isEqualTo(new TaskOperationRequest(TaskOperation.MUTATE_TASKS, "orders", "revive", null));
+            .isEqualTo(TaskOperationRequest.of(TaskOperation.MUTATE_TASKS).withTopic("orders").withAction("revive"));
         assertThat(TaskOperationRequest.mutateTopic("orders", "pause"))
-            .isEqualTo(new TaskOperationRequest(TaskOperation.MUTATE_TOPIC, "orders", "pause", null));
+            .isEqualTo(TaskOperationRequest.of(TaskOperation.MUTATE_TOPIC).withTopic("orders").withAction("pause"));
         assertThat(TaskOperationRequest.readExtension("breaker"))
-            .isEqualTo(new TaskOperationRequest(TaskOperation.READ_EXTENSION, null, null, "breaker"));
+            .isEqualTo(TaskOperationRequest.of(TaskOperation.READ_EXTENSION).withExtensionView("breaker"));
         assertThat(TaskOperationRequest.mutateExtension("breaker", "close", "orders"))
-            .isEqualTo(new TaskOperationRequest(TaskOperation.MUTATE_EXTENSION, "orders", "close", "breaker"));
+            .isEqualTo(TaskOperationRequest.of(TaskOperation.MUTATE_EXTENSION).withTopic("orders").withAction("close").withExtensionView("breaker"));
     }
 
     @Test

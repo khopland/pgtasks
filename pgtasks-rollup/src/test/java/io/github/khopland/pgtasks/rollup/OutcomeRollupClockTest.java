@@ -116,10 +116,10 @@ class OutcomeRollupClockTest {
         assertThat(entries(store, "day/2026-06-11/")).isEmpty();
 
         assertThat(rollup.daily(june10, june11)).containsExactly(
-            new DailyCounts(june10, "orders", new Counts(4, 0, 0, 0, 0, 0)),
-            new DailyCounts(june11, "orders", new Counts(2, 0, 0, 0, 0, 0)));
+            new DailyCounts(june10, "orders", Counts.of(4, 0, 0, 0, 0, 0)),
+            new DailyCounts(june11, "orders", Counts.of(2, 0, 0, 0, 0, 0)));
         assertThat(rollup.totals(june10, june11))
-            .containsExactlyEntriesOf(Map.of("orders", new Counts(6, 0, 0, 0, 0, 0)));
+            .containsExactlyEntriesOf(Map.of("orders", Counts.of(6, 0, 0, 0, 0, 0)));
     }
 
     @Test
@@ -196,10 +196,10 @@ class OutcomeRollupClockTest {
         // Verify full year-over-year comparison (2025 vs 2026).
         List<PeriodComparison> yoy = rollup.compareYears(2025, 2026);
         assertThat(yoy).containsExactly(
-            new PeriodComparison("billing", new Counts(2, 0, 0, 0, 0, 0), new Counts(1, 0, 0, 0, 0, 0)),
-            new PeriodComparison("legacy", new Counts(5, 0, 0, 0, 0, 0), Counts.ZERO),
-            new PeriodComparison("new-topic", Counts.ZERO, new Counts(4, 0, 0, 0, 0, 0)),
-            new PeriodComparison("orders", new Counts(5, 1, 0, 0, 0, 0), new Counts(9, 2, 0, 0, 0, 0)));
+            new PeriodComparison("billing", Counts.of(2, 0, 0, 0, 0, 0), Counts.of(1, 0, 0, 0, 0, 0)),
+            new PeriodComparison("legacy", Counts.of(5, 0, 0, 0, 0, 0), Counts.ZERO),
+            new PeriodComparison("new-topic", Counts.ZERO, Counts.of(4, 0, 0, 0, 0, 0)),
+            new PeriodComparison("orders", Counts.of(5, 1, 0, 0, 0, 0), Counts.of(9, 2, 0, 0, 0, 0)));
 
         PeriodComparison ordersYoy = yoy.get(3);
         assertThat(ordersYoy.succeededDelta()).isEqualTo(4);
@@ -218,10 +218,10 @@ class OutcomeRollupClockTest {
             LocalDate.of(2025, 1, 1), LocalDate.of(2025, 3, 31),
             LocalDate.of(2026, 1, 1), LocalDate.of(2026, 3, 31));
         assertThat(q1).containsExactly(
-            new PeriodComparison("billing", new Counts(2, 0, 0, 0, 0, 0), new Counts(1, 0, 0, 0, 0, 0)),
-            new PeriodComparison("legacy", new Counts(5, 0, 0, 0, 0, 0), Counts.ZERO),
-            new PeriodComparison("new-topic", Counts.ZERO, new Counts(4, 0, 0, 0, 0, 0)),
-            new PeriodComparison("orders", new Counts(3, 1, 0, 0, 0, 0), new Counts(6, 2, 0, 0, 0, 0)));
+            new PeriodComparison("billing", Counts.of(2, 0, 0, 0, 0, 0), Counts.of(1, 0, 0, 0, 0, 0)),
+            new PeriodComparison("legacy", Counts.of(5, 0, 0, 0, 0, 0), Counts.ZERO),
+            new PeriodComparison("new-topic", Counts.ZERO, Counts.of(4, 0, 0, 0, 0, 0)),
+            new PeriodComparison("orders", Counts.of(3, 1, 0, 0, 0, 0), Counts.of(6, 2, 0, 0, 0, 0)));
 
         // Verify OperatorView reflects both years cleanly on 2026-11-05.
         OperatorView view = engine.operatorViews().stream()
@@ -263,7 +263,7 @@ class OutcomeRollupClockTest {
 
         assertThat(rollup.daily(july1, july1)).isEmpty();
         assertThat(rollup.daily(july2, july2))
-            .containsExactly(new DailyCounts(july2, "orders", new Counts(1, 0, 0, 0, 0, 0)));
+            .containsExactly(new DailyCounts(july2, "orders", Counts.of(1, 0, 0, 0, 0, 0)));
 
         // Setting parsers & checks.
         assertThat(OutcomeRollup.ZONE.parse("Europe/Oslo")).isEqualTo(ZoneId.of("Europe/Oslo"));
@@ -290,7 +290,7 @@ class OutcomeRollupClockTest {
             .isInstanceOf(IllegalStateException.class)
             .hasMessageContaining("running engine");
 
-        assertThatThrownBy(() -> new Counts(-1, 0, 0, 0, 0, 0))
+        assertThatThrownBy(() -> Counts.of(-1, 0, 0, 0, 0, 0))
             .isInstanceOf(IllegalArgumentException.class);
 
         ManualClock clock = new ManualClock(Instant.parse("2026-06-15T12:00:00Z"));
@@ -323,7 +323,7 @@ class OutcomeRollupClockTest {
         StoredRollups stored = new StoredRollups(ctx[0].data());
         LocalDate closedDay = LocalDate.of(2026, 6, 14);
         ctx[0].transact("Write shard v1", tx -> {
-            stored.addToShard(tx, closedDay, "orders", "aaaa1111", new Counts(10, 0, 0, 0, 0, 0));
+            stored.addToShard(tx, closedDay, "orders", "aaaa1111", Counts.of(10, 0, 0, 0, 0, 0));
             return null;
         });
         ExtensionEntry staleSnapshot = entries(isolated, "shard/2026-06-14/orders/aaaa1111").getFirst();
@@ -331,7 +331,7 @@ class OutcomeRollupClockTest {
 
         // Simulate a concurrent completion bumping the shard from version 1 to version 2.
         ctx[0].transact("Write shard v2", tx -> {
-            stored.addToShard(tx, closedDay, "orders", "aaaa1111", new Counts(5, 0, 0, 0, 0, 0));
+            stored.addToShard(tx, closedDay, "orders", "aaaa1111", Counts.of(5, 0, 0, 0, 0, 0));
             return null;
         });
         ExtensionEntry freshSnapshot = entries(isolated, "shard/2026-06-14/orders/aaaa1111").getFirst();
@@ -342,7 +342,7 @@ class OutcomeRollupClockTest {
             stored.compactGroup(tx, new StoredRollups.DayTopic(closedDay, "orders"), List.of(staleSnapshot)));
         assertThat(skipped).isZero();
         List<DailyCounts> afterSkip = ctx[0].transact("Read daily", tx -> stored.daily(tx, null, closedDay, closedDay));
-        assertThat(afterSkip).containsExactly(new DailyCounts(closedDay, "orders", new Counts(15, 0, 0, 0, 0, 0)));
+        assertThat(afterSkip).containsExactly(new DailyCounts(closedDay, "orders", Counts.of(15, 0, 0, 0, 0, 0)));
 
         // Compacting with the fresh v2 snapshot folds cleanly into day/2026-06-14/orders.
         int folded = ctx[0].transact("Compact fresh snapshot", tx ->
@@ -352,7 +352,7 @@ class OutcomeRollupClockTest {
         assertThat(entries(isolated, "day/2026-06-14/")).extracting(ExtensionEntry::key)
             .containsExactly("day/2026-06-14/orders");
         List<DailyCounts> afterFold = ctx[0].transact("Read daily", tx -> stored.daily(tx, null, closedDay, closedDay));
-        assertThat(afterFold).containsExactly(new DailyCounts(closedDay, "orders", new Counts(15, 0, 0, 0, 0, 0)));
+        assertThat(afterFold).containsExactly(new DailyCounts(closedDay, "orders", Counts.of(15, 0, 0, 0, 0, 0)));
 
         // Verify prefix narrowing helper across single day, month, year, and cross-millennium boundaries.
         assertThat(StoredRollups.datePrefix(LocalDate.of(2026, 6, 14), LocalDate.of(2026, 6, 14))).isEqualTo("2026-06-14/");

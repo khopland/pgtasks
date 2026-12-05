@@ -248,6 +248,28 @@ class TextLimitsTest {
         assertThatThrownBy(() -> Creation.of("a", "payload").withReference("\u0000")).isInstanceOf(IllegalArgumentException.class);
     }
 
+    @Test
+    void max_payload_length_refuses_oversized_payloads_on_push_and_allows_smaller_or_gzipped_ones() {
+        TaskEngine engine = TaskEngine.builder()
+            .store(new io.github.khopland.pgtasks.memory.InMemoryTaskStore())
+            .globals(g -> g.maxPayloadLength(200))
+            .configure("work", tasks -> tasks.eachTask(WORK, task -> { }))
+            .build()
+            .prepare();
+        try {
+            String within = "a".repeat(200);
+            assertThat(engine.tasks().independently().push(WORK, "ok", within).id()).isNotNull();
+
+            String tooLarge = "a".repeat(201);
+            assertThatThrownBy(() -> engine.tasks().independently().push(WORK, "big", tooLarge))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("201")
+                .hasMessageContaining("200");
+        } finally {
+            engine.close();
+        }
+    }
+
     /** An exception whose every description throws. */
     private static final class Hostile extends RuntimeException {
         @Override

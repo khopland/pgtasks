@@ -282,4 +282,31 @@ public abstract class OperatorTck extends StoreTck {
 
         assertThat(fixture.claim(topic, node, Ordering.SINGULAR_BY_IDENTIFIER, 10)).extracting(ClaimedTask::id).containsExactly(next);
     }
+
+    @Test
+    void flow_returns_root_and_descendants_across_topics_both_finished_and_unfinished() throws SQLException {
+        StoreFixture fixture = setUp();
+        int downstream = fixture.topic("downstream");
+        long unrelated = fixture.push(topic, "other");
+        long root = fixture.push(topic, "order-1");
+        ClaimedTask claimedRoot = fixture.claim(topic, node).stream().filter(t -> t.id() == root).findFirst().orElseThrow();
+        fixture.complete(topic, node, claimedRoot, StoreFixture.succeeded());
+
+        long childA = StoreFixture.id(fixture.push(downstream, Insertion.APPEND, NewTask.builder("order-1")
+            .flow(root, root).build()).getFirst());
+        long childB = StoreFixture.id(fixture.push(downstream, Insertion.APPEND, NewTask.builder("order-1-b")
+            .flow(root, root).build()).getFirst());
+        ClaimedTask claimedChildA = fixture.claim(downstream, node).stream().filter(t -> t.id() == childA).findFirst().orElseThrow();
+        fixture.complete(downstream, node, claimedChildA, StoreFixture.succeeded());
+        long grandchild = StoreFixture.id(fixture.push(topic, Insertion.APPEND, NewTask.builder("order-1-done")
+            .flow(childA, root).build()).getFirst());
+
+        List<TaskView> flow = fixture.inTransaction(tx -> fixture.store().flow(tx, root, 10));
+        assertThat(flow).extracting(TaskView::id).containsExactly(root, childA, childB, grandchild).doesNotContain(unrelated);
+        assertThat(flow).extracting(TaskView::finished).containsExactly(true, true, false, false);
+        List<TaskView> limited = fixture.inTransaction(tx -> fixture.store().flow(tx, root, 2));
+        assertThat(limited).extracting(TaskView::id).containsExactly(root, childA);
+        List<TaskView> missing = fixture.inTransaction(tx -> fixture.store().flow(tx, 999_999L, 10));
+        assertThat(missing).isEmpty();
+    }
 }

@@ -186,11 +186,84 @@ public final class Recurring implements Extension {
 
     /**
      * A stored schedule as an operator sees it.
-     *
-     * @param declared whether this node declares it; one no running node declares doesn't fire,
-     *                 and is deleted 30 days after a node last declared it
      */
-    public record Status(String topic, String name, String cron, String zone, Instant nextRunAt, @Nullable Instant lastRunAt, boolean declared) {
+    public static final class Status {
+
+        private final String topic;
+        private final String name;
+        private final String cron;
+        private final String zone;
+        private final Instant nextRunAt;
+        private final @Nullable Instant lastRunAt;
+        private final boolean declared;
+
+        Status(String topic, String name, String cron, String zone, Instant nextRunAt, @Nullable Instant lastRunAt, boolean declared) {
+            this.topic = Objects.requireNonNull(topic, "topic");
+            this.name = Objects.requireNonNull(name, "name");
+            this.cron = Objects.requireNonNull(cron, "cron");
+            this.zone = Objects.requireNonNull(zone, "zone");
+            this.nextRunAt = Objects.requireNonNull(nextRunAt, "nextRunAt");
+            this.lastRunAt = lastRunAt;
+            this.declared = declared;
+        }
+
+        /** The topic this schedule pushes to. */
+        public String topic() {
+            return topic;
+        }
+
+        /** The schedule's name within its topic. */
+        public String name() {
+            return name;
+        }
+
+        /** The cron expression. */
+        public String cron() {
+            return cron;
+        }
+
+        /** The time zone id. */
+        public String zone() {
+            return zone;
+        }
+
+        /** When the schedule next fires. */
+        public Instant nextRunAt() {
+            return nextRunAt;
+        }
+
+        /** When the schedule last fired, or null if it has never fired. */
+        public @Nullable Instant lastRunAt() {
+            return lastRunAt;
+        }
+
+        /** Whether this node declares it; one no running node declares doesn't fire, and is deleted 30 days after a node last declared it. */
+        public boolean declared() {
+            return declared;
+        }
+
+        @Override
+        public boolean equals(@Nullable Object other) {
+            return other instanceof Status that
+                && topic.equals(that.topic)
+                && name.equals(that.name)
+                && cron.equals(that.cron)
+                && zone.equals(that.zone)
+                && nextRunAt.equals(that.nextRunAt)
+                && Objects.equals(lastRunAt, that.lastRunAt)
+                && declared == that.declared;
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(topic, name, cron, zone, nextRunAt, lastRunAt, declared);
+        }
+
+        @Override
+        public String toString() {
+            return "Status[topic=" + topic + ", name=" + name + ", cron=" + cron + ", zone=" + zone
+                + ", nextRunAt=" + nextRunAt + ", lastRunAt=" + lastRunAt + ", declared=" + declared + "]";
+        }
     }
 
     /** One engine's firing of the schedules. */

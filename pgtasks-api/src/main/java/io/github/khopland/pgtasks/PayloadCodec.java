@@ -1,8 +1,14 @@
 package io.github.khopland.pgtasks;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Objects;
 import java.util.function.Function;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
 
 import org.jspecify.annotations.Nullable;
 
@@ -11,6 +17,15 @@ import org.jspecify.annotations.Nullable;
  * formats, such as Protobuf or Avro, go through {@link #binary}.
  */
 public interface PayloadCodec<T> {
+
+    /** Prefix written before Base64-encoded GZIP bytes by {@link #gzip(PayloadCodec)}. */
+    String GZIP_PREFIX = "gzip:";
+
+    /** Maximum decompressed size (64 MiB) accepted by {@link #gzip(PayloadCodec)} to guard against decompression bombs. */
+    int MAX_GZIP_BYTES = 64 * 1024 * 1024;
+
+    /** Default minimum encoded length before {@link #gzip(PayloadCodec)} compresses. */
+    int DEFAULT_GZIP_MIN_LENGTH = 512;
 
     /** The text to store for a payload. */
     String encode(T payload);
@@ -26,6 +41,77 @@ public interface PayloadCodec<T> {
     /** Strings as they are. */
     static PayloadCodec<String> string() {
         return of(Function.identity(), Function.identity());
+    }
+
+    /**
+     * Wraps {@code delegate} with transparent GZIP + Base64 compression for encoded payloads of at
+     * least {@value #DEFAULT_GZIP_MIN_LENGTH} characters (shorter payloads are stored uncompressed
+     * unless they begin with {@value #GZIP_PREFIX}). Decoding accepts both compressed payloads and
+     * plain uncompressed payloads from before compression was enabled, so it can be rolled out
+     * safely while existing tasks are in the queue.
+     */
+    static <T> PayloadCodec<T> gzip(PayloadCodec<T> delegate) {
+        return gzip(delegate, DEFAULT_GZIP_MIN_LENGTH);
+    }
+
+    /**
+     * Like {@link #gzip(PayloadCodec)}, compressing encoded payloads whose length is at least
+     * {@code minLength} characters (or {@code 0} to always compress).
+     */
+    static <T> PayloadCodec<T> gzip(PayloadCodec<T> delegate, int minLength) {
+        Objects.requireNonNull(delegate, "delegate");
+        if (minLength < 0) {
+            throw new IllegalArgumentException("minLength must not be negative, not " + minLength);
+        }
+        return new PayloadCodec<>() {
+            @Override
+            public String encode(T payload) {
+                String raw = delegate.encode(payload);
+                if (raw.length() < minLength && !raw.startsWith(GZIP_PREFIX)) {
+                    return raw;
+                }
+                byte[] utf8 = raw.getBytes(StandardCharsets.UTF_8);
+                ByteArrayOutputStream out = new ByteArrayOutputStream(Math.max(64, utf8.length / 2));
+                try (GZIPOutputStream gzip = new GZIPOutputStream(out)) {
+                    gzip.write(utf8);
+                } catch (IOException e) {
+                    throw new IllegalStateException("Could not compress payload: " + e.getMessage(), e);
+                }
+                return GZIP_PREFIX + Base64.getEncoder().encodeToString(out.toByteArray());
+            }
+
+            @Override
+            public T decode(String data) {
+                if (!data.startsWith(GZIP_PREFIX)) {
+                    return delegate.decode(data);
+                }
+                byte[] compressed;
+                try {
+                    compressed = Base64.getDecoder().decode(data.substring(GZIP_PREFIX.length()));
+                } catch (IllegalArgumentException e) {
+                    throw new IllegalArgumentException("Could not decode compressed payload: " + e.getMessage(), e);
+                }
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buffer = new byte[8192];
+                try (GZIPInputStream gzip = new GZIPInputStream(new ByteArrayInputStream(compressed))) {
+                    int read;
+                    while ((read = gzip.read(buffer)) != -1) {
+                        if (out.size() + read > MAX_GZIP_BYTES) {
+                            throw new IllegalArgumentException("Decompressed payload exceeds limit of " + MAX_GZIP_BYTES + " bytes");
+                        }
+                        out.write(buffer, 0, read);
+                    }
+                } catch (IOException e) {
+                    throw new IllegalArgumentException("Could not decompress payload: " + e.getMessage(), e);
+                }
+                return delegate.decode(out.toString(StandardCharsets.UTF_8));
+            }
+
+            @Override
+            public @Nullable String type() {
+                return delegate.type();
+            }
+        };
     }
 
     /**

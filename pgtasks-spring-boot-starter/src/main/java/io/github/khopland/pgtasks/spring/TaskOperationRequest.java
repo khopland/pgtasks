@@ -6,21 +6,24 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Describes an operator request being authorized by a {@link TaskOperationAuthorizer}.
- *
- * @param operation     the operation being requested
- * @param topic         the topic name, when the operation targets a topic (or a task or extension action on a topic)
- * @param action        the operator action name (such as {@code revive}, {@code pause}, {@code delete}, or an extension action), when mutating
- * @param extensionView the extension operator view name, when reading or acting on an extension view
  */
-public record TaskOperationRequest(
-    TaskOperation operation,
-    @Nullable String topic,
-    @Nullable String action,
-    @Nullable String extensionView
-) {
+public final class TaskOperationRequest {
 
-    public TaskOperationRequest {
-        Objects.requireNonNull(operation, "operation");
+    private final TaskOperation operation;
+    private final @Nullable String topic;
+    private final @Nullable String action;
+    private final @Nullable String extensionView;
+
+    private TaskOperationRequest(TaskOperation operation, @Nullable String topic, @Nullable String action, @Nullable String extensionView) {
+        this.operation = Objects.requireNonNull(operation, "operation");
+        this.topic = topic;
+        this.action = action;
+        this.extensionView = extensionView;
+    }
+
+    /** Creates a request for an operation with no specific topic, action, or extension view. */
+    public static TaskOperationRequest of(TaskOperation operation) {
+        return new TaskOperationRequest(operation, null, null, null);
     }
 
     /** Request to read the overview. */
@@ -64,5 +67,60 @@ public record TaskOperationRequest(
     public static TaskOperationRequest mutateExtension(String extensionView, String action, @Nullable String topic) {
         return new TaskOperationRequest(TaskOperation.MUTATE_EXTENSION, topic, Objects.requireNonNull(action, "action"),
             Objects.requireNonNull(extensionView, "extensionView"));
+    }
+
+    /** The operation being requested. */
+    public TaskOperation operation() {
+        return operation;
+    }
+
+    /** The topic name, when the operation targets a topic (or a task or extension action on a topic). */
+    public @Nullable String topic() {
+        return topic;
+    }
+
+    /** The operator action name (such as {@code revive}, {@code pause}, {@code delete}, or an extension action), when mutating. */
+    public @Nullable String action() {
+        return action;
+    }
+
+    /** The extension operator view name, when reading or acting on an extension view. */
+    public @Nullable String extensionView() {
+        return extensionView;
+    }
+
+    /** Returns a copy with the given topic. */
+    public TaskOperationRequest withTopic(@Nullable String topic) {
+        return new TaskOperationRequest(operation, topic, action, extensionView);
+    }
+
+    /** Returns a copy with the given action name. */
+    public TaskOperationRequest withAction(@Nullable String action) {
+        return new TaskOperationRequest(operation, topic, action, extensionView);
+    }
+
+    /** Returns a copy with the given extension view name. */
+    public TaskOperationRequest withExtensionView(@Nullable String extensionView) {
+        return new TaskOperationRequest(operation, topic, action, extensionView);
+    }
+
+    @Override
+    public boolean equals(@Nullable Object other) {
+        return other instanceof TaskOperationRequest that
+            && operation == that.operation
+            && Objects.equals(topic, that.topic)
+            && Objects.equals(action, that.action)
+            && Objects.equals(extensionView, that.extensionView);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(operation, topic, action, extensionView);
+    }
+
+    @Override
+    public String toString() {
+        return "TaskOperationRequest[operation=" + operation + ", topic=" + topic
+            + ", action=" + action + ", extensionView=" + extensionView + "]";
     }
 }

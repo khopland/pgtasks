@@ -70,6 +70,42 @@ final class TopicBreaker {
         return open ? new Open(openedAt, nextProbe, failures, window) : null;
     }
 
+    /** Opens or updates this breaker from shared cluster state. */
+    synchronized void openRemotely(Instant openedAt, Instant nextProbe, int failures, int window) {
+        this.open = true;
+        this.openedAt = openedAt;
+        this.nextProbe = nextProbe;
+        this.failures = failures;
+        this.probeClaiming = false;
+        this.probe = NO_PROBE;
+    }
+
+    /** Updates when the next probe may run while open (for cluster-coordinated probing). */
+    synchronized void setNextProbe(Instant nextProbe) {
+        if (open) {
+            this.nextProbe = nextProbe;
+        }
+    }
+
+    /** Marks a probe permit as handed out after cluster coordination claimed the probe slot. */
+    synchronized ClaimGate.Permit grantClusterProbe(Instant nextProbe) {
+        this.nextProbe = nextProbe;
+        this.probeClaiming = true;
+        return ClaimGate.Permit.probe(1);
+    }
+
+    /** Checks whether a cluster-scoped breaker is due for a probe, or returns a wait permit if not yet due. */
+    synchronized ClaimGate.@Nullable Permit checkClusterWait() {
+        if (!open) {
+            return ClaimGate.Permit.ANY;
+        }
+        Instant now = clock.instant();
+        if (now.isBefore(nextProbe)) {
+            return ClaimGate.Permit.waitFor(Duration.between(now, nextProbe), "breaker open");
+        }
+        return null;
+    }
+
     /** Closed: any claim. Open: one task once the next probe is due, else wait until then. */
     ClaimGate.Permit permit() {
         if (!open) {

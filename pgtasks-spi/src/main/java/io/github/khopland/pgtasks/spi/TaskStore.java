@@ -427,6 +427,15 @@ public interface TaskStore {
     /** One task as pgtasks.task_view shows it. */
     Optional<TaskView> find(StoreTransaction transaction, long taskId) throws SQLException;
 
+    /**
+     * Tasks in the workflow rooted at {@code rootId} (the root task itself plus every task with
+     * {@code root_id = rootId}), unfinished and finished alike, ordered by task id ascending, up to
+     * {@code limit}.
+     */
+    default List<TaskView> flow(StoreTransaction transaction, long rootId, int limit) throws SQLException {
+        return limit > 0 ? find(transaction, rootId).map(List::of).orElse(List.of()) : List.of();
+    }
+
     /** The unfinished tasks of a topic, by queue state. */
     QueueCounts count(StoreTransaction transaction, int topicId) throws SQLException;
 

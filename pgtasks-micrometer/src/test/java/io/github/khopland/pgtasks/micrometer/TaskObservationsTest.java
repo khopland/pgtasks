@@ -193,6 +193,8 @@ class TaskObservationsTest {
         assertThat(meters.get(TaskObservations.BATCH).tags("task.topic", "orders", "task.result", "completed").timer().count()).isPositive();
         assertThat(meters.get(TaskObservations.PUSH).tags("task.topic", "receipts").timer().count()).isPositive();
         assertThat(meters.get(TaskObservations.TASK).tags("task.topic", "orders").timer().count()).isEqualTo(2);
+        assertThat(meters.get(TaskObservations.WAIT).tags("topic", "orders", "attempt", "first").timer().count()).isEqualTo(2);
+        assertThat(meters.get(TaskObservations.WAIT).tags("topic", "receipts", "attempt", "first").timer().count()).isEqualTo(2);
     }
 
     @Test

@@ -92,6 +92,7 @@ public class TaskEndpoint {
     static final String HIDDEN = "******";
     private static final int DEAD_LETTER_PAGE = 50;
     private static final int TASK_PAGE = 50;
+    private static final int FLOW_PAGE = 100;
     private final TaskEngine engine;
     private final TaskOperationAuthorizer authorizer;
     private final List<TaskAuditListener> auditListeners;
@@ -218,7 +219,21 @@ public class TaskEndpoint {
     }
 
     /**
-     * A topic's dead letters, or its unfinished tasks that match the parameters
+     * A topic's dead letters, its unfinished tasks, or a task's workflow flow, matching the given
+     * query parameters.
+     */
+    public WebEndpointResponse<Object> readPart(String kind, String name, String part,
+                                                @Nullable Long after, @Nullable Integer limit, @Nullable String identifier,
+                                                @Nullable String reference, @Nullable String state, @Nullable String header,
+                                                @Nullable String createdFrom, @Nullable String createdUntil,
+                                                @Nullable SecurityContext security) throws Exception {
+        return readPart(kind, name, part, after, limit, identifier, reference, state, header, createdFrom, createdUntil,
+            null, null, null, security);
+    }
+
+    /**
+     * A topic's dead letters, its unfinished tasks, or a task's workflow flow
+     * ({@code GET /actuator/tasks/tasks/{id}/flow}), matching the query parameters
      * ({@code state} a comma-separated list, {@code header} one {@code name=value}).
      */
     @ReadOperation
@@ -226,8 +241,43 @@ public class TaskEndpoint {
                                                 @Nullable Long after, @Nullable Integer limit, @Nullable String identifier,
                                                 @Nullable String reference, @Nullable String state, @Nullable String header,
                                                 @Nullable String createdFrom, @Nullable String createdUntil,
+                                                @Nullable String error, @Nullable String failedFrom, @Nullable String failedUntil,
                                                 @Nullable SecurityContext security) throws Exception {
         SecurityContext effective = effectiveSecurity(security);
+        if (kind.equals("tasks") && part.equals("flow")) {
+            Optional<TaskView> found = number(name).flatMap(engine.admin()::find);
+            @Nullable String taskTopic = found.map(TaskView::topic).orElse(null);
+            if (!authorizeRead(TaskOperationRequest.readTask(taskTopic), effective, "flow", Map.of("id", name))) {
+                return forbidden();
+            }
+            if (found.isEmpty()) {
+                return notFound();
+            }
+            TaskView anchor = found.get();
+            long rootId = anchor.rootId() != null ? anchor.rootId() : anchor.id();
+            int size = limit == null ? FLOW_PAGE : Math.clamp(limit, 1, 500);
+            List<TaskView> all = engine.admin().flow(anchor.id(), size + 1);
+            boolean truncated = all.size() > size;
+            List<TaskView> page = truncated ? all.subList(0, size) : all;
+            Map<String, Boolean> readableTopics = new LinkedHashMap<>();
+            Map<String, Boolean> valueTopics = new LinkedHashMap<>();
+            List<Map<String, Object>> tasks = new ArrayList<>();
+            for (TaskView each : page) {
+                boolean allowed = readableTopics.computeIfAbsent(each.topic(),
+                    t -> authorizer.isAllowed(TaskOperationRequest.readTask(t), effective));
+                if (!allowed) {
+                    continue;
+                }
+                boolean shown = valueTopics.computeIfAbsent(each.topic(),
+                    t -> authorizer.isAllowed(TaskOperationRequest.readValues(t), effective));
+                tasks.add(task(each, shown));
+            }
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("rootId", rootId);
+            body.put("tasks", tasks);
+            body.put("truncated", truncated);
+            return new WebEndpointResponse<>(body);
+        }
         if (!kind.equals("topics") || !Set.of("dead-letters", "tasks").contains(part)) {
             return notFound();
         }
@@ -241,7 +291,8 @@ public class TaskEndpoint {
         if (part.equals("tasks")) {
             TaskQuery query;
             try {
-                query = filter(TaskQuery.ALL, identifier, reference, state, header, createdFrom, createdUntil).after(after == null ? 0 : after);
+                query = filter(TaskQuery.ALL, identifier, reference, state, header, createdFrom, createdUntil, error, failedFrom, failedUntil)
+                    .after(after == null ? 0 : after);
             } catch (IllegalArgumentException | DateTimeParseException e) {
                 return badRequest(e.getMessage());
             }
@@ -252,8 +303,15 @@ public class TaskEndpoint {
             body.put("next", page.size() == size ? page.getLast().id() : null);
             return new WebEndpointResponse<>(body);
         }
+        TaskQuery query;
+        try {
+            query = filter(TaskQuery.ALL, identifier, reference, null, header, createdFrom, createdUntil, error, failedFrom, failedUntil)
+                .after(after == null ? 0 : after);
+        } catch (IllegalArgumentException | DateTimeParseException e) {
+            return badRequest(e.getMessage());
+        }
         int size = limit == null ? DEAD_LETTER_PAGE : Math.clamp(limit, 1, 1_000);
-        List<TaskView> page = engine.admin().deadLetters(name, after == null ? 0 : after, size);
+        List<TaskView> page = engine.admin().deadLetters(name, query, size);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("deadLetters", page.stream().map(view -> task(view, shown)).toList());
         // The next page starts after the last id of a full one.
@@ -573,9 +631,9 @@ public class TaskEndpoint {
     }
 
     private boolean canMutate(SecurityContext security) {
-        return authorizer.isAllowed(new TaskOperationRequest(TaskOperation.MUTATE_TASKS, null, null, null), security)
-            || authorizer.isAllowed(new TaskOperationRequest(TaskOperation.MUTATE_TOPIC, null, null, null), security)
-            || authorizer.isAllowed(new TaskOperationRequest(TaskOperation.MUTATE_EXTENSION, null, null, null), security);
+        return authorizer.isAllowed(TaskOperationRequest.of(TaskOperation.MUTATE_TASKS), security)
+            || authorizer.isAllowed(TaskOperationRequest.of(TaskOperation.MUTATE_TOPIC), security)
+            || authorizer.isAllowed(TaskOperationRequest.of(TaskOperation.MUTATE_EXTENSION), security);
     }
 
     private void emitAudit(TaskAuditEvent event) {
@@ -668,23 +726,30 @@ public class TaskEndpoint {
     private static TaskQuery deadLetterQuery(@Nullable List<Long> taskIds, @Nullable String error, @Nullable String failedFrom,
                                              @Nullable String failedUntil, @Nullable String all, @Nullable String identifier) {
         String only = blankToNull(identifier);
-        boolean filtered = error != null || failedFrom != null || failedUntil != null || only != null;
+        String err = blankToNull(error);
+        String from = blankToNull(failedFrom);
+        String until = blankToNull(failedUntil);
+        boolean filtered = err != null || from != null || until != null || only != null;
         if (taskIds != null) {
             return TaskQuery.ids(taskIds).withIdentifier(only);
         }
         if (!filtered && !"true".equalsIgnoreCase(all)) {
             throw new IllegalArgumentException("Name the dead letters: \"ids\", or \"identifier\", \"error\", \"failedFrom\" and \"failedUntil\", or \"all\": \"true\" for every one");
         }
-        return TaskQuery.ALL.withIdentifier(only).withError(error)
-            .failedBetween(failedFrom == null ? null : Instant.parse(failedFrom), failedUntil == null ? null : Instant.parse(failedUntil));
+        return TaskQuery.ALL.withIdentifier(only).withError(err)
+            .failedBetween(from == null ? null : Instant.parse(from.strip()), until == null ? null : Instant.parse(until.strip()));
     }
 
     /** The query narrowed by the request's parameters; blank ones are left out. */
     private static TaskQuery filter(TaskQuery query, @Nullable String identifier, @Nullable String reference, @Nullable String state,
-                                    @Nullable String header, @Nullable String createdFrom, @Nullable String createdUntil) {
+                                    @Nullable String header, @Nullable String createdFrom, @Nullable String createdUntil,
+                                    @Nullable String error, @Nullable String failedFrom, @Nullable String failedUntil) {
         String from = blankToNull(createdFrom), until = blankToNull(createdUntil), states = blankToNull(state), pair = blankToNull(header);
+        String fFrom = blankToNull(failedFrom), fUntil = blankToNull(failedUntil);
         TaskQuery narrowed = query.withIdentifier(blankToNull(identifier)).withReference(blankToNull(reference))
-            .createdBetween(from == null ? null : Instant.parse(from.strip()), until == null ? null : Instant.parse(until.strip()));
+            .withError(blankToNull(error))
+            .createdBetween(from == null ? null : Instant.parse(from.strip()), until == null ? null : Instant.parse(until.strip()))
+            .failedBetween(fFrom == null ? null : Instant.parse(fFrom.strip()), fUntil == null ? null : Instant.parse(fUntil.strip()));
         if (states != null) {
             narrowed = narrowed.inStates(Arrays.stream(states.split(",")).map(String::strip).filter(each -> !each.isEmpty()).map(QueueState::of).toList());
         }

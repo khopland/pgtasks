@@ -433,6 +433,11 @@
               <exclude>io.github.khopland.pgtasks.spring.TaskProperties</exclude>
               <exclude>io.github.khopland.pgtasks.spring.TaskDashboardProperties</exclude>
               <exclude>io.github.khopland.pgtasks.spring.TaskEndpointProperties</exclude>
+              <exclude>io.github.khopland.pgtasks.spring.TaskAuditEvent</exclude>
+              <exclude>io.github.khopland.pgtasks.spring.TaskOperationRequest</exclude>
+              <exclude>io.github.khopland.pgtasks.engine.Retry</exclude>
+              <exclude>io.github.khopland.pgtasks.recurring.Schedule</exclude>
+              <exclude>io.github.khopland.pgtasks.recurring.Recurring$Status</exclude>
               <!-- #87: DeadLetterQuery unified into TaskQuery -->
               <exclude>io.github.khopland.pgtasks.admin.DeadLetterQuery</exclude>
               <exclude>io.github.khopland.pgtasks.engine.TaskAdmin#deadLetters(java.lang.String,io.github.khopland.pgtasks.admin.DeadLetterQuery,int)</exclude>

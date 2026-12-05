@@ -238,7 +238,7 @@ final class StoredRollups {
             throw new IllegalStateException("Rollup entry " + key + " is stored as something else: " + value);
         }
         try {
-            return new Counts(
+            return Counts.of(
                 Long.parseLong(parts[0]),
                 Long.parseLong(parts[1]),
                 Long.parseLong(parts[2]),

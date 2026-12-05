@@ -78,7 +78,7 @@ CREATE TABLE ${pgtasks_schema}.task (
 -- History per identifier: REPLACE.
 CREATE INDEX task_identifier_idx ON ${pgtasks_schema}.task (topic_id, identifier, id);
 CREATE INDEX task_reference_idx ON ${pgtasks_schema}.task (reference) WHERE reference IS NOT NULL;
-CREATE INDEX task_root_idx ON ${pgtasks_schema}.task (root_id) WHERE root_id IS NOT NULL;
+CREATE INDEX task_root_idx ON ${pgtasks_schema}.task (root_id, id) WHERE root_id IS NOT NULL;
 -- Resolving a date to a task id; tiny, because created_at grows with id.
 CREATE INDEX task_created_brin ON ${pgtasks_schema}.task USING brin (created_at);
 -- Results by period, and retention: one outcome's expired tasks are one range.
@@ -134,6 +134,8 @@ CREATE INDEX queue_dead_letter_idx ON ${pgtasks_schema}.queue (topic_id, task_id
 -- Operator lookup by correlation reference among unfinished tasks. Partial so it never competes
 -- with queue_identifier_idx in claims when queue statistics say empty.
 CREATE INDEX queue_reference_idx ON ${pgtasks_schema}.queue (topic_id, reference) WHERE reference IS NOT NULL;
+-- Workflow lineage lookup among unfinished tasks.
+CREATE INDEX queue_root_idx ON ${pgtasks_schema}.queue (root_id, task_id) WHERE root_id IS NOT NULL;
 -- Idempotent push: at most one unfinished task per key. Finished tasks leave the queue. Partial,
 -- because most tasks have no key, and because a full index led by topic_id would compete with
 -- queue_identifier_idx in claims whenever the queue's statistics say it is empty.

@@ -90,6 +90,7 @@ final class PartitionedHistoryManager {
         );
         CREATE INDEX IF NOT EXISTS task_archive_identifier_idx ON ${pgtasks_schema}.task_archive (topic_id, identifier, id);
         CREATE INDEX IF NOT EXISTS task_archive_completed_idx ON ${pgtasks_schema}.task_archive (topic_id, outcome, completed_at);
+        CREATE INDEX IF NOT EXISTS task_archive_root_idx ON ${pgtasks_schema}.task_archive (root_id, id) WHERE root_id IS NOT NULL;
         """;
 
     private record ChildPartition(String name, @Nullable Instant lower, @Nullable Instant upper, boolean detachPending) {

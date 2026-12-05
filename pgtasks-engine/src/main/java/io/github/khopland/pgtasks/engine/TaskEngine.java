@@ -132,7 +132,7 @@ public final class TaskEngine implements AutoCloseable {
             topicName -> {
                 Topic<?> topic = topicsByName.get(topicName);
                 return topic == null || topic.settings().keepsHistory(Outcome.REDUNDANT);
-            });
+            }, settings.maxPayloadLength());
     }
 
     /** Builds an engine from configurers, with defaults for everything they don't set. */

@@ -74,6 +74,9 @@ public class TaskAutoConfiguration {
             .heartbeat(properties.heartbeat(), properties.nodeExpiry())
             .notifications(properties.notifications())
             .overrides(properties.overrides());
+        if (properties.maxPayloadLength() != null) {
+            builder.maxPayloadLength(properties.maxPayloadLength());
+        }
         if (properties.store() == TaskProperties.Store.MEMORY) {
             if (!ClassUtils.isPresent("io.github.khopland.pgtasks.memory.InMemoryTaskStore", TaskAutoConfiguration.class.getClassLoader())) {
                 throw new IllegalStateException(NO_MEMORY_STORE);

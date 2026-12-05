@@ -71,6 +71,8 @@ public final class TaskMetrics implements MeterBinder {
     public static final String SNAPSHOT_AGE = "pgtasks.queue.snapshot.age";
     /** Seconds a claim gate has held a topic back on this node. */
     public static final String HELD = "pgtasks.claims.held";
+    /** Housekeeping and extension jobs whose last run on this node failed. */
+    public static final String FAILING_JOBS = "pgtasks.jobs.failing";
 
     private static final Logger LOGGER = LoggerFactory.getLogger(TaskMetrics.class);
     private static final Map<String, ToDoubleFunction<QueueCounts>> STATES = Map.of(
@@ -88,6 +90,8 @@ public final class TaskMetrics implements MeterBinder {
     private final InstantSource clock;
     /** The topics this node's claim gates hold back now; none without an engine. */
     private final Supplier<List<EngineHealth.HeldTopic>> held;
+    /** Number of housekeeping or extension jobs currently failing on this node; 0 without an engine. */
+    private final java.util.function.LongSupplier failingJobs;
     private final Set<String> registered = ConcurrentHashMap.newKeySet();
     private volatile Map<String, TopicSnapshot> latest = Map.of();
     private volatile @Nullable Instant readAt;
@@ -95,20 +99,23 @@ public final class TaskMetrics implements MeterBinder {
 
     /** Reads the engine's snapshots at most every 10 seconds, once the engine has prepared the store. */
     public TaskMetrics(TaskEngine engine) {
-        this(engine.admin()::snapshots, engine::prepared, Duration.ofSeconds(10), InstantSource.system(), engine::heldTopics);
+        this(engine.admin()::snapshots, engine::prepared, Duration.ofSeconds(10), InstantSource.system(), engine::heldTopics,
+            () -> engine.health().jobs().stream().filter(EngineHealth.JobStatus::failing).count());
     }
 
     /**
      * Reads snapshots from elsewhere, such as a monitoring service without an engine of its own,
-     * at most every {@code refresh}. {@value #HELD} is then always 0: only an engine knows its gates.
+     * at most every {@code refresh}. {@value #HELD} and {@value #FAILING_JOBS} are then always 0:
+     * only an engine knows its gates and jobs.
      */
     public TaskMetrics(Callable<List<TopicSnapshot>> snapshots, Duration refresh, InstantSource clock) {
-        this(snapshots, () -> true, refresh, clock, List::of);
+        this(snapshots, () -> true, refresh, clock, List::of, () -> 0L);
     }
 
     private TaskMetrics(Callable<List<TopicSnapshot>> snapshots, BooleanSupplier readable, Duration refresh, InstantSource clock,
-                        Supplier<List<EngineHealth.HeldTopic>> held) {
+                        Supplier<List<EngineHealth.HeldTopic>> held, java.util.function.LongSupplier failingJobs) {
         this.held = held;
+        this.failingJobs = failingJobs;
         this.readable = readable;
         this.snapshots = Objects.requireNonNull(snapshots, "snapshots");
         this.refresh = Objects.requireNonNull(refresh, "refresh");
@@ -123,6 +130,11 @@ public final class TaskMetrics implements MeterBinder {
                 return metrics.latest.size();
             })
             .description("Topics in the last queue snapshot")
+            .strongReference(true)
+            .register(registry);
+        Gauge.builder(FAILING_JOBS, this, metrics -> metrics.failingJobs.getAsLong())
+            .description("Housekeeping and extension jobs whose last run on this node failed")
+            .baseUnit("jobs")
             .strongReference(true)
             .register(registry);
         refresh(true);

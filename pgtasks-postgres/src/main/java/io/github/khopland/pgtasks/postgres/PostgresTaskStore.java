@@ -104,8 +104,9 @@ public final class PostgresTaskStore implements TaskStore {
     private volatile @Nullable Integer purgeStoppedAt;
 
     private final NamedSql createTopic, findTopic, listTopics, pauseTopic, resumeTopic, registerNode, heartbeat;
-    private final NamedSql finish, finishKeepingOutput, wait, noteError, promote, expire, findQueued, findHistory;
-    private final NamedSql countQueue, activeClaims, settledClaims, purge, purgeAll, snapshot, snapshots, claimPlanning;
+    private final NamedSql finish, finishKeepingOutput, wait, noteError, promote, expire, findQueued, findHistory, findArchive;
+    private final NamedSql flowQueued, flowHistory, flowArchive;
+    private final NamedSql countQueue, activeClaims, settledClaims, purge, purgeAll, purgeAllArchive, snapshot, snapshots, claimPlanning;
     private final NamedSql lockWaiting, updateWaiting, updateWaitingByCaller;
     private final NamedSql deadLetters, revive, discard, notifyReady, notifyChannel, lockTopic, topicHasTasks, deleteTopic;
     private final NamedSql searchTasks, makeReady, cancel;
@@ -391,6 +392,96 @@ public final class PostgresTaskStore implements TaskStore {
             JOIN pgtasks.topic tp ON tp.id = t.topic_id
             WHERE t.id = :id::bigint
             """);
+        findArchive = sql("""
+            SELECT tp.name AS topic, t.id, t.identifier, t.outcome::text AS state, true AS finished,
+                   t.attempts AS attempt, NULL::timestamptz AS run_at, 0 AS priority, NULL::integer AS node_id,
+                   0 AS failures, NULL::timestamptz AS first_failed_at,
+                   t.reference, t.parent_id, t.root_id, t.payload, t.payload_type, t.output,
+                   t.error::text AS error, t.previous_outcome::text AS previous_outcome, t.created_at, t.completed_at,
+                   t.headers::text AS headers
+            FROM pgtasks.task_archive t
+            JOIN pgtasks.topic tp ON tp.id = t.topic_id
+            WHERE t.id = :id::bigint
+            """);
+        flowQueued = sql("""
+            SELECT * FROM (
+                (SELECT tp.name AS topic, q.task_id AS id, q.identifier, q.state::text AS state, false AS finished,
+                        q.attempt, q.run_at, q.priority, q.node_id, q.failures, q.first_failed_at,
+                        q.reference, q.parent_id, q.root_id, q.payload, q.payload_type, NULL::text AS output,
+                        q.error::text AS error, NULL::text AS previous_outcome, q.created_at, NULL::timestamptz AS completed_at,
+                        q.headers::text AS headers
+                 FROM pgtasks.queue q
+                 JOIN pgtasks.topic tp ON tp.id = q.topic_id
+                 WHERE q.task_id = :root::bigint)
+                UNION ALL
+                (SELECT tp.name AS topic, q.task_id AS id, q.identifier, q.state::text AS state, false AS finished,
+                        q.attempt, q.run_at, q.priority, q.node_id, q.failures, q.first_failed_at,
+                        q.reference, q.parent_id, q.root_id, q.payload, q.payload_type, NULL::text AS output,
+                        q.error::text AS error, NULL::text AS previous_outcome, q.created_at, NULL::timestamptz AS completed_at,
+                        q.headers::text AS headers
+                 FROM pgtasks.queue q
+                 JOIN pgtasks.topic tp ON tp.id = q.topic_id
+                 WHERE q.root_id = :root::bigint AND q.task_id <> :root::bigint
+                 ORDER BY q.task_id
+                 LIMIT :limit::integer)
+            ) f
+            ORDER BY f.id
+            LIMIT :limit::integer
+            """);
+        flowHistory = sql("""
+            SELECT * FROM (
+                (SELECT tp.name AS topic, t.id, t.identifier, t.outcome::text AS state, true AS finished,
+                        t.attempts AS attempt, NULL::timestamptz AS run_at, 0 AS priority, NULL::integer AS node_id,
+                        0 AS failures, NULL::timestamptz AS first_failed_at,
+                        t.reference, t.parent_id, t.root_id, t.payload, t.payload_type, t.output,
+                        t.error::text AS error, t.previous_outcome::text AS previous_outcome, t.created_at, t.completed_at,
+                        t.headers::text AS headers
+                 FROM pgtasks.task t
+                 JOIN pgtasks.topic tp ON tp.id = t.topic_id
+                 WHERE t.id = :root::bigint)
+                UNION ALL
+                (SELECT tp.name AS topic, t.id, t.identifier, t.outcome::text AS state, true AS finished,
+                        t.attempts AS attempt, NULL::timestamptz AS run_at, 0 AS priority, NULL::integer AS node_id,
+                        0 AS failures, NULL::timestamptz AS first_failed_at,
+                        t.reference, t.parent_id, t.root_id, t.payload, t.payload_type, t.output,
+                        t.error::text AS error, t.previous_outcome::text AS previous_outcome, t.created_at, t.completed_at,
+                        t.headers::text AS headers
+                 FROM pgtasks.task t
+                 JOIN pgtasks.topic tp ON tp.id = t.topic_id
+                 WHERE t.root_id = :root::bigint AND t.id <> :root::bigint
+                 ORDER BY t.id
+                 LIMIT :limit::integer)
+            ) f
+            ORDER BY f.id
+            LIMIT :limit::integer
+            """);
+        flowArchive = sql("""
+            SELECT * FROM (
+                (SELECT tp.name AS topic, t.id, t.identifier, t.outcome::text AS state, true AS finished,
+                        t.attempts AS attempt, NULL::timestamptz AS run_at, 0 AS priority, NULL::integer AS node_id,
+                        0 AS failures, NULL::timestamptz AS first_failed_at,
+                        t.reference, t.parent_id, t.root_id, t.payload, t.payload_type, t.output,
+                        t.error::text AS error, t.previous_outcome::text AS previous_outcome, t.created_at, t.completed_at,
+                        t.headers::text AS headers
+                 FROM pgtasks.task_archive t
+                 JOIN pgtasks.topic tp ON tp.id = t.topic_id
+                 WHERE t.id = :root::bigint)
+                UNION ALL
+                (SELECT tp.name AS topic, t.id, t.identifier, t.outcome::text AS state, true AS finished,
+                        t.attempts AS attempt, NULL::timestamptz AS run_at, 0 AS priority, NULL::integer AS node_id,
+                        0 AS failures, NULL::timestamptz AS first_failed_at,
+                        t.reference, t.parent_id, t.root_id, t.payload, t.payload_type, t.output,
+                        t.error::text AS error, t.previous_outcome::text AS previous_outcome, t.created_at, t.completed_at,
+                        t.headers::text AS headers
+                 FROM pgtasks.task_archive t
+                 JOIN pgtasks.topic tp ON tp.id = t.topic_id
+                 WHERE t.root_id = :root::bigint AND t.id <> :root::bigint
+                 ORDER BY t.id
+                 LIMIT :limit::integer)
+            ) f
+            ORDER BY f.id
+            LIMIT :limit::integer
+            """);
 
         // Dead letters are few, so queue_dead_letter_idx keeps these to the topic's dead letters, with zero join to task.
         deadLetters = sql("""
@@ -583,6 +674,16 @@ public final class PostgresTaskStore implements TaskStore {
             WHERE t.id = ANY (ARRAY(SELECT id FROM doomed))
               AND t.completed_at = doomed.completed_at
               AND t.id = doomed.id
+            """);
+        purgeAllArchive = sql("""
+            WITH doomed AS MATERIALIZED (
+                SELECT d.id FROM pgtasks.task_archive d
+                WHERE d.topic_id = :topic::integer
+                LIMIT :limit::integer
+                FOR UPDATE SKIP LOCKED
+            )
+            DELETE FROM pgtasks.task_archive t
+            WHERE t.id = ANY (ARRAY(SELECT id FROM doomed))
             """);
         lockTopic = sql("SELECT name, " + guard + " FROM pgtasks.topic WHERE id = :topic::integer FOR UPDATE");
         topicHasTasks = sql("""
@@ -1671,9 +1772,18 @@ public final class PostgresTaskStore implements TaskStore {
 
     @Override
     public int purgeAll(StoreTransaction transaction, int topicId, int limit) throws SQLException {
-        try (PreparedStatement statement = purgeAll.prepare(transaction.connection(), NamedSql.parameters().set("topic", topicId).set("limit", limit))) {
-            return statement.executeUpdate();
+        Connection connection = transaction.connection();
+        int deleted;
+        try (PreparedStatement statement = purgeAll.prepare(connection, NamedSql.parameters().set("topic", topicId).set("limit", limit))) {
+            deleted = statement.executeUpdate();
         }
+        if (deleted < limit && history.isPartitioned() && history.evacuateToArchive()) {
+            try (PreparedStatement statement = purgeAllArchive.prepare(connection,
+                NamedSql.parameters().set("topic", topicId).set("limit", limit - deleted))) {
+                deleted += statement.executeUpdate();
+            }
+        }
+        return deleted;
     }
 
     @Override
@@ -1833,7 +1943,42 @@ public final class PostgresTaskStore implements TaskStore {
         }
         try (PreparedStatement statement = findHistory.prepare(connection, params);
              ResultSet resultSet = statement.executeQuery()) {
-            return resultSet.next() ? Optional.of(taskView(resultSet)) : Optional.empty();
+            if (resultSet.next()) {
+                return Optional.of(taskView(resultSet));
+            }
+        }
+        if (history.isPartitioned() && history.evacuateToArchive()) {
+            try (PreparedStatement statement = findArchive.prepare(connection, params);
+                 ResultSet resultSet = statement.executeQuery()) {
+                return resultSet.next() ? Optional.of(taskView(resultSet)) : Optional.empty();
+            }
+        }
+        return Optional.empty();
+    }
+
+    @Override
+    public List<TaskView> flow(StoreTransaction transaction, long rootId, int limit) throws SQLException {
+        if (limit < 1) {
+            return List.of();
+        }
+        Connection connection = transaction.connection();
+        NamedSql.Parameters params = NamedSql.parameters().set("root", rootId).set("limit", limit);
+        Map<Long, TaskView> byId = new java.util.TreeMap<>();
+        readViews(connection, flowQueued, params, byId);
+        readViews(connection, flowHistory, params, byId);
+        if (history.isPartitioned() && history.evacuateToArchive()) {
+            readViews(connection, flowArchive, params, byId);
+        }
+        return byId.values().stream().limit(limit).toList();
+    }
+
+    private void readViews(Connection connection, NamedSql query, NamedSql.Parameters params, Map<Long, TaskView> target) throws SQLException {
+        try (PreparedStatement statement = query.prepare(connection, params);
+             ResultSet resultSet = statement.executeQuery()) {
+            while (resultSet.next()) {
+                TaskView view = taskView(resultSet);
+                target.putIfAbsent(view.id(), view);
+            }
         }
     }
 

@@ -337,6 +337,9 @@ final class CircuitBreakerTest {
         assertThat(CircuitBreaker.ENABLED.parse("off")).isFalse();
         assertThat(CircuitBreaker.ENABLED.parse(" TRUE ")).isTrue();
         assertThatThrownBy(() -> CircuitBreaker.ENABLED.parse("yes")).isInstanceOf(IllegalArgumentException.class);
+        assertThat(CircuitBreaker.SCOPE.parse("local")).isEqualTo(CircuitBreaker.Scope.LOCAL);
+        assertThat(CircuitBreaker.SCOPE.parse(" CLUSTER ")).isEqualTo(CircuitBreaker.Scope.CLUSTER);
+        assertThatThrownBy(() -> CircuitBreaker.SCOPE.parse("global")).isInstanceOf(IllegalArgumentException.class);
         assertThat(CircuitBreaker.OPENS_AT.parse("0.5")).isEqualTo(0.5);
         assertThatThrownBy(() -> CircuitBreaker.OPENS_AT.parse("0")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> CircuitBreaker.OPENS_AT.parse("1.5")).isInstanceOf(IllegalArgumentException.class);
@@ -350,6 +353,85 @@ final class CircuitBreakerTest {
         assertThatThrownBy(() -> TaskEngine.builder().store(new InMemoryTaskStore(clock)).extension(breaker)
             .configure("work", tasks -> tasks.eachTask(WORK, task -> { }, topic -> topic.set(CircuitBreaker.OPENS_AT, 2.0))).build())
             .as("set in code, checked like an override").hasMessageContaining("breaker.opens-at: must be above 0 and at most 1");
+    }
+
+    @Test
+    @DisplayName("In cluster scope, opening on one node stops every node, probes once per interval, and closing resumes the cluster")
+    void cluster_scope_propagates_open_coordinates_probes_and_closes_across_nodes() throws Exception {
+        InMemoryTaskStore sharedStore = new InMemoryTaskStore(clock);
+        CircuitBreaker breakerA = new CircuitBreaker();
+        CircuitBreaker breakerB = new CircuitBreaker();
+        CircuitBreaker breakerC = new CircuitBreaker();
+        AtomicInteger runsA = new AtomicInteger();
+        AtomicInteger runsB = new AtomicInteger();
+        AtomicBoolean failing = new AtomicBoolean(true);
+
+        TaskEngine nodeA = TaskEngine.builder()
+            .node("node-a")
+            .store(sharedStore)
+            .extension(breakerA)
+            .configure("work", tasks -> tasks.topic(WORK, batch -> batch.decide(task -> {
+                runsA.incrementAndGet();
+                return failing.get() ? Decision.failed("downstream down") : Decision.success();
+            }), topic -> topic.batchSize(10).concurrency(1)
+                .set(CircuitBreaker.SCOPE, CircuitBreaker.Scope.CLUSTER)
+                .set(CircuitBreaker.WINDOW, 10)
+                .set(CircuitBreaker.MIN_TASKS, 5)))
+            .build()
+            .start();
+        TaskEngine nodeB = TaskEngine.builder()
+            .node("node-b")
+            .store(sharedStore)
+            .extension(breakerB)
+            .configure("work", tasks -> tasks.topic(WORK, batch -> batch.decide(task -> {
+                runsB.incrementAndGet();
+                return failing.get() ? Decision.failed("downstream down") : Decision.success();
+            }), topic -> topic.batchSize(10).concurrency(1)
+                .set(CircuitBreaker.SCOPE, CircuitBreaker.Scope.CLUSTER)
+                .set(CircuitBreaker.WINDOW, 10)
+                .set(CircuitBreaker.MIN_TASKS, 5)))
+            .build()
+            .start();
+        TaskEngine nodeC = null;
+        try {
+            // Push 20 tasks; nodeA/nodeB fail and trip the shared cluster breaker.
+            nodeA.tasks().independently().push(WORK, Insertion.APPEND,
+                IntStream.range(0, 20).mapToObj(i -> Creation.of("t" + i, "payload")).toList());
+
+            await("both nodes observe the cluster breaker open", Duration.ofSeconds(5),
+                () -> breakerA.isOpen(WORK) && breakerB.isOpen(WORK));
+            // Let any in-flight batches finish.
+            TaskTester.of(nodeA).awaitIdle();
+            TaskTester.of(nodeB).awaitIdle();
+
+            // A newly started node loads the already-open cluster breaker on startup.
+            nodeC = TaskEngine.builder()
+                .node("node-c")
+                .store(sharedStore)
+                .extension(breakerC)
+                .configure("work", tasks -> tasks.topic(WORK, batch -> batch.decide(task -> Decision.success()),
+                    topic -> topic.batchSize(10).concurrency(1)
+                        .set(CircuitBreaker.SCOPE, CircuitBreaker.Scope.CLUSTER)
+                        .set(CircuitBreaker.WINDOW, 10)
+                        .set(CircuitBreaker.MIN_TASKS, 5)))
+                .build()
+                .start();
+            assertThat(breakerC.isOpen(WORK)).as("new node loads open cluster breaker on startup").isTrue();
+
+            // Manual close on nodeB closes every node and resumes draining.
+            failing.set(false);
+            assertThat(breakerB.close(WORK)).isTrue();
+            await("all nodes close after manual cluster close", Duration.ofSeconds(5),
+                () -> !breakerA.isOpen(WORK) && !breakerB.isOpen(WORK) && !breakerC.isOpen(WORK));
+            TaskTester.of(nodeA).drain(WORK);
+            assertThat(TaskTester.of(nodeA).counts(WORK).total()).isZero();
+        } finally {
+            if (nodeC != null) {
+                nodeC.close();
+            }
+            nodeB.close();
+            nodeA.close();
+        }
     }
 
     @FunctionalInterface

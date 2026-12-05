@@ -250,7 +250,7 @@ public final class OutcomeRollup implements Extension {
                 case SUSPENDED -> suspended++;
             }
         }
-        return new Counts(succeeded, filtered, deadLetters, failedAttempts, delayed, suspended);
+        return Counts.of(succeeded, filtered, deadLetters, failedAttempts, delayed, suspended);
     }
 
     private static Map<String, Counts> sumByTopic(List<DailyCounts> rows) {
