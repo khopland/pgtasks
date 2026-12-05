@@ -79,6 +79,17 @@ break the API; the schema only ever moves forward, with migrations the store app
   (`pgtasks.jobs.failing` gauge), new Prometheus alert rules (`PgtasksDeadLetterBurst`,
   `PgtasksClaimsHeld`, `PgtasksFailingJobs`), and new Grafana panels for held claims and queue wait
   latency.
+- `ExtensionData` row locking and TTL (`V001` + SPI):
+  - Added nullable `expires_at timestamptz` and partial index `extension_data_expires_idx` to
+    `pgtasks.extension_data` in `V001__tasks_schema.sql`, converted `ExtensionEntry` to an
+    extensible `final class` with `expiresAt()`, and added `extensionEntryForUpdate`, TTL
+    `putExtensionEntry` overloads, and `purgeExpiredExtensionData` on `TaskStore` (swept
+    automatically by the housekeeping leader).
+  - Exposed `getForUpdate(...)` and TTL overloads for `put`, `putIf`, and `update` on
+    `ExtensionData`, switched `ExtensionData.update` and `ClusterRateLimit`'s `SharedWindows` to
+    pessimistic row locking (`SELECT ... FOR UPDATE`) to eliminate CAS retry storms on hot keys,
+    added automatic TTL expiry to idle `ClusterRateLimit` window counters, and added optional
+    `FanIn.Builder#barrierTtl(Duration)` with deterministic multi-barrier lock ordering.
 - Schema-owned `pgtasks.task_archive`: moved `pgtasks.task_archive` and its indexes into
   `V001__tasks_schema.sql` and included it in `R__task_view.sql` (revision 2). `PostgresTaskStore.find`,
   `flow`, `finished`, `purgeAll`, and `deleteTopic` now always cover `pgtasks.task_archive` regardless

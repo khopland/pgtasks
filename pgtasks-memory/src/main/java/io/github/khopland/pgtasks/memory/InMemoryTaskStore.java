@@ -558,15 +558,26 @@ public final class InMemoryTaskStore implements TaskStore {
         return Arrays.compare(first.codePoints().toArray(), second.codePoints().toArray());
     }
 
+    private static boolean isExpired(@Nullable ExtensionEntry entry, Instant now) {
+        return entry != null && entry.expiresAt() != null && !entry.expiresAt().isAfter(now);
+    }
+
     @Override
     public Optional<ExtensionEntry> extensionEntry(StoreTransaction transaction, String extension, String key) {
         memory(transaction);
-        return Optional.ofNullable(extensionData.get(new DataKey(extension, key)));
+        ExtensionEntry current = extensionData.get(new DataKey(extension, key));
+        return current == null || isExpired(current, now()) ? Optional.empty() : Optional.of(current);
+    }
+
+    @Override
+    public Optional<ExtensionEntry> extensionEntryForUpdate(StoreTransaction transaction, String extension, String key) {
+        return extensionEntry(transaction, extension, key);
     }
 
     @Override
     public List<ExtensionEntry> extensionEntries(StoreTransaction transaction, String extension, String prefix, @Nullable String after, int limit) {
         memory(transaction);
+        Instant now = now();
         NavigableMap<DataKey, ExtensionEntry> from = after != null && byCodePoint(after, prefix) >= 0
             ? extensionData.tailMap(new DataKey(extension, after), false)
             : extensionData.tailMap(new DataKey(extension, prefix), true);
@@ -575,20 +586,29 @@ public final class InMemoryTaskStore implements TaskStore {
             if (entries.size() >= limit || !each.getKey().extension().equals(extension) || !each.getKey().key().startsWith(prefix)) {
                 break;
             }
-            entries.add(each.getValue());
+            if (!isExpired(each.getValue(), now)) {
+                entries.add(each.getValue());
+            }
         }
         return entries;
     }
 
     @Override
-    public Optional<ExtensionEntry> putExtensionEntry(StoreTransaction transaction, String extension, String key, String value, @Nullable Long version) {
+    public Optional<ExtensionEntry> putExtensionEntry(StoreTransaction transaction, String extension, String key, String value,
+                                                      @Nullable Long version, @Nullable Duration ttl) {
+        if (ttl != null && !ttl.isPositive()) {
+            throw new IllegalArgumentException("TTL must be positive, not " + ttl);
+        }
         MemoryTransaction memory = memory(transaction);
+        Instant now = now();
         DataKey at = new DataKey(extension, key);
-        ExtensionEntry current = extensionData.get(at);
+        ExtensionEntry raw = extensionData.get(at);
+        ExtensionEntry current = isExpired(raw, now) ? null : raw;
         if (version != null && version != (current == null ? 0 : current.version())) {
             return Optional.empty();
         }
-        ExtensionEntry written = new ExtensionEntry(key, value, current == null ? 1 : current.version() + 1, now());
+        Instant expiresAt = ttl == null ? null : now.plus(ttl);
+        ExtensionEntry written = new ExtensionEntry(key, value, current == null ? 1 : current.version() + 1, now, expiresAt);
         memory.put(extensionData, at, written);
         return Optional.of(written);
     }
@@ -596,13 +616,33 @@ public final class InMemoryTaskStore implements TaskStore {
     @Override
     public boolean deleteExtensionEntry(StoreTransaction transaction, String extension, String key, @Nullable Long version) {
         MemoryTransaction memory = memory(transaction);
+        Instant now = now();
         DataKey at = new DataKey(extension, key);
-        ExtensionEntry current = extensionData.get(at);
-        if (current == null || (version != null && version != current.version())) {
+        ExtensionEntry raw = extensionData.get(at);
+        if (raw == null || isExpired(raw, now) || (version != null && version != raw.version())) {
             return false;
         }
         memory.remove(extensionData, at);
         return true;
+    }
+
+    @Override
+    public int purgeExpiredExtensionData(StoreTransaction transaction, int limit) {
+        if (limit < 1) {
+            return 0;
+        }
+        MemoryTransaction memory = memory(transaction);
+        Instant now = now();
+        List<DataKey> doomed = extensionData.entrySet().stream()
+            .filter(each -> isExpired(each.getValue(), now))
+            .sorted(Comparator.comparing(each -> Objects.requireNonNull(each.getValue().expiresAt())))
+            .limit(limit)
+            .map(Map.Entry::getKey)
+            .toList();
+        for (DataKey key : doomed) {
+            memory.remove(extensionData, key);
+        }
+        return doomed.size();
     }
 
     @Override

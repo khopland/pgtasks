@@ -467,6 +467,7 @@
               <exclude>io.github.khopland.pgtasks.Outcome</exclude>
               <exclude>io.github.khopland.pgtasks.TaskWriter</exclude>
               <exclude>io.github.khopland.pgtasks.admin.QueueCounts</exclude>
+              <exclude>io.github.khopland.pgtasks.spi.ExtensionEntry</exclude>
               <exclude>io.github.khopland.pgtasks.spi.TaskStore</exclude>
               <exclude>io.github.khopland.pgtasks.spi.TaskStore$TopicInfo</exclude>
               <exclude>io.github.khopland.pgtasks.spi.TaskStore$WaitingTask</exclude>

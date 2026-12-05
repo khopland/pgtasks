@@ -1,21 +1,25 @@
 package io.github.khopland.pgtasks.ratelimit;
 
+import java.time.Duration;
 import java.util.Optional;
 
 import io.github.khopland.pgtasks.engine.extension.ExtensionContext;
 import io.github.khopland.pgtasks.engine.extension.ExtensionData;
 import io.github.khopland.pgtasks.spi.ExtensionEntry;
 
+import org.jspecify.annotations.Nullable;
+
 /**
  * Each topic's window counter, shared by every node: an entry of {@link ClusterRateLimit}'s data,
  * by topic name, holding either a {@link SlidingCounter} or a {@link StrictWindowCounter}. The same
  * on every store, so there is no table or module of its own.
  *
- * <p>An update reads the entry, counts and writes it back at the version it read, in a short
- * transaction of its own, counting by the store's clock: the database's on Postgres, so nodes
- * whose own clocks drift still agree on where the window is. A node whose write finds that
- * another came first, which on Postgres waits for that one's commit, counts again from what it
- * left, so nodes take turns spending one allowance. A counter left as it was isn't written.
+ * <p>An update locks and reads the entry ({@link ExtensionData#getForUpdate}), counts, and writes
+ * it back in a short transaction of its own, counting by the store's clock: the database's on
+ * Postgres, so nodes whose own clocks drift still agree on where the window is. Locking the row
+ * serializes concurrent nodes cleanly in one round trip instead of spinning in compare-and-set
+ * retries; only the initial insert race on a brand-new topic key loops once. A counter left as it
+ * was isn't written.
  */
 final class SharedWindows implements ClusterRateLimit.Counters {
 
@@ -32,18 +36,27 @@ final class SharedWindows implements ClusterRateLimit.Counters {
 
     @Override
     public <R> R update(String topic, ClusterRateLimit.Mode mode, ClusterRateLimit.Update<R> action) {
+        return update(topic, mode, null, action);
+    }
+
+    @Override
+    public <R> R update(String topic, ClusterRateLimit.Mode mode, @Nullable Duration ttl, ClusterRateLimit.Update<R> action) {
         return context.transact("Counting the claims of " + topic + " against its cluster rate limit", transaction -> {
             for (int round = 0; round < ROUNDS; round++) {
-                Optional<ExtensionEntry> stored = data.get(transaction, topic);
+                Optional<ExtensionEntry> stored = data.getForUpdate(transaction, topic);
                 WindowCounter counter = stored.map(entry -> decode(entry.value(), mode)).orElseGet(() -> empty(mode));
                 R result = action.apply(counter, context.clock().millis());
                 if (!counter.changed()) {
                     return result;
                 }
-                if (data.putIf(transaction, topic, stored.map(ExtensionEntry::version).orElse(0L), counter.encode()).isPresent()) {
+                long version = stored.map(ExtensionEntry::version).orElse(0L);
+                Optional<ExtensionEntry> written = ttl != null
+                    ? data.putIf(transaction, topic, version, counter.encode(), ttl)
+                    : data.putIf(transaction, topic, version, counter.encode());
+                if (written.isPresent()) {
                     return result;
                 }
-                // Another node counted first, and committed: count again from what it left.
+                // Another node raced to insert a previously absent key: retry and lock the row it created.
             }
             throw new IllegalStateException("The cluster rate limit of " + topic + " kept changing under this node's count");
         });

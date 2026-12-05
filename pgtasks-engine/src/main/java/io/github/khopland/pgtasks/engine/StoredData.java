@@ -2,6 +2,7 @@ package io.github.khopland.pgtasks.engine;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -50,6 +51,11 @@ final class StoredData implements ExtensionData {
     }
 
     @Override
+    public Optional<ExtensionEntry> getForUpdate(StoreTransaction transaction, String key) throws SQLException {
+        return store.extensionEntryForUpdate(Objects.requireNonNull(transaction, "transaction"), extension, key(key));
+    }
+
+    @Override
     public List<ExtensionEntry> list(StoreTransaction transaction, String prefix) throws SQLException {
         Objects.requireNonNull(transaction, "transaction");
         if (Objects.requireNonNull(prefix, "prefix").length() > ExtensionEntry.MAX_KEY) {
@@ -69,7 +75,16 @@ final class StoredData implements ExtensionData {
 
     @Override
     public ExtensionEntry put(StoreTransaction transaction, String key, String value) throws SQLException {
-        ExtensionEntry written = store.putExtensionEntry(Objects.requireNonNull(transaction, "transaction"), extension, key(key), value(value), null)
+        return putInternal(transaction, key, value, null);
+    }
+
+    @Override
+    public ExtensionEntry put(StoreTransaction transaction, String key, String value, Duration ttl) throws SQLException {
+        return putInternal(transaction, key, value, positiveTtl(ttl));
+    }
+
+    private ExtensionEntry putInternal(StoreTransaction transaction, String key, String value, @Nullable Duration ttl) throws SQLException {
+        ExtensionEntry written = store.putExtensionEntry(Objects.requireNonNull(transaction, "transaction"), extension, key(key), value(value), null, ttl)
             .orElseThrow(() -> new IllegalStateException("The store wrote no entry for " + key));
         changed(transaction, key);
         return written;
@@ -77,11 +92,21 @@ final class StoredData implements ExtensionData {
 
     @Override
     public Optional<ExtensionEntry> putIf(StoreTransaction transaction, String key, long version, String value) throws SQLException {
+        return putIfInternal(transaction, key, version, value, null);
+    }
+
+    @Override
+    public Optional<ExtensionEntry> putIf(StoreTransaction transaction, String key, long version, String value, Duration ttl) throws SQLException {
+        return putIfInternal(transaction, key, version, value, positiveTtl(ttl));
+    }
+
+    private Optional<ExtensionEntry> putIfInternal(StoreTransaction transaction, String key, long version, String value, @Nullable Duration ttl)
+        throws SQLException {
         if (version < 0) {
             throw new IllegalArgumentException("A version is 0, for an entry that doesn't exist yet, or more, not " + version);
         }
         Optional<ExtensionEntry> written = store.putExtensionEntry(Objects.requireNonNull(transaction, "transaction"), extension, key(key),
-            value(value), version);
+            value(value), version, ttl);
         if (written.isPresent()) {
             changed(transaction, key);
         }
@@ -90,9 +115,20 @@ final class StoredData implements ExtensionData {
 
     @Override
     public Optional<ExtensionEntry> update(StoreTransaction transaction, String key, UnaryOperator<@Nullable String> change) throws SQLException {
+        return updateInternal(transaction, key, null, change);
+    }
+
+    @Override
+    public Optional<ExtensionEntry> update(StoreTransaction transaction, String key, Duration ttl, UnaryOperator<@Nullable String> change)
+        throws SQLException {
+        return updateInternal(transaction, key, positiveTtl(ttl), change);
+    }
+
+    private Optional<ExtensionEntry> updateInternal(StoreTransaction transaction, String key, @Nullable Duration ttl,
+                                                    UnaryOperator<@Nullable String> change) throws SQLException {
         Objects.requireNonNull(change, "change");
         for (int round = 0; round < UPDATE_ROUNDS; round++) {
-            Optional<ExtensionEntry> now = get(transaction, key);
+            Optional<ExtensionEntry> now = getForUpdate(transaction, key);
             String changed = change.apply(now.map(ExtensionEntry::value).orElse(null));
             long version = now.map(ExtensionEntry::version).orElse(0L);
             if (changed == null) {
@@ -101,11 +137,11 @@ final class StoredData implements ExtensionData {
                 }
                 continue;
             }
-            Optional<ExtensionEntry> written = putIf(transaction, key, version, changed);
+            Optional<ExtensionEntry> written = putIfInternal(transaction, key, version, changed, ttl);
             if (written.isPresent()) {
                 return written;
             }
-            // Another node wrote first and committed: read its value and change that.
+            // Another node raced to insert a previously absent key: retry and lock the row it created.
         }
         throw new IllegalStateException("Could not update " + extension + "'s entry " + key + ": other writes kept coming first");
     }
@@ -180,6 +216,14 @@ final class StoredData implements ExtensionData {
             throw new IllegalArgumentException("A value is at most " + ExtensionEntry.MAX_VALUE + " characters, not " + value.length());
         }
         return value;
+    }
+
+    private static Duration positiveTtl(Duration ttl) {
+        Objects.requireNonNull(ttl, "ttl");
+        if (!ttl.isPositive()) {
+            throw new IllegalArgumentException("TTL must be positive, not " + ttl);
+        }
+        return ttl;
     }
 
     @Override

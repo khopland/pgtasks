@@ -113,7 +113,7 @@ public final class PostgresTaskStore implements TaskStore {
     private final NamedSql searchTasks, makeReady, cancel;
     private final NamedSql deleteDeadNodes, deregisterNode, listNodes;
     private final NamedSql lead, resign, setRetention, retention;
-    private final NamedSql extensionEntry, extensionEntries;
+    private final NamedSql extensionEntry, extensionEntryForUpdate, extensionEntries, purgeExpiredExtensionData;
     private final Guarded putExtensionEntry, insertExtensionEntry, updateExtensionEntry, deleteExtensionEntry, deleteExtensionEntryAt;
     private final NamedSql singularClaimLock, identifierLocks, identifierLocksGuarded, topicLock, topicLockGuarded;
     private final Map<PushKey, NamedSql> pushes = new HashMap<>();
@@ -743,41 +743,85 @@ public final class PostgresTaskStore implements TaskStore {
             RETURNING l.expires_at
             """.formatted(guard));
         resign = sql("DELETE FROM pgtasks.lease WHERE name = :name AND node_id = :node::integer");
-        extensionEntry = sql("SELECT key, value, version, updated_at FROM pgtasks.extension_data WHERE extension = :extension AND key = :key");
+        extensionEntry = sql("""
+            SELECT key, value, version, updated_at, expires_at
+            FROM pgtasks.extension_data
+            WHERE extension = :extension AND key = :key
+              AND (expires_at IS NULL OR expires_at > now())
+            """);
+        extensionEntryForUpdate = sql("""
+            SELECT key, value, version, updated_at, expires_at,
+                   (expires_at IS NULL OR expires_at > now()) AS live
+            FROM pgtasks.extension_data
+            WHERE extension = :extension AND key = :key
+            FOR UPDATE
+            """);
         extensionEntries = sql("""
-            SELECT key, value, version, updated_at
+            SELECT key, value, version, updated_at, expires_at
             FROM pgtasks.extension_data
             WHERE extension = :extension AND key LIKE :pattern AND key > :after
+              AND (expires_at IS NULL OR expires_at > now())
             ORDER BY key
             LIMIT :limit::integer
             """);
         putExtensionEntry = guarded("""
-            INSERT INTO pgtasks.extension_data AS d (extension, key, value, version, updated_at)
-            SELECT :extension, :key, :value, 1, now() FROM (SELECT %s) AS guard
-            ON CONFLICT (extension, key) DO UPDATE SET value = excluded.value, version = d.version + 1, updated_at = excluded.updated_at
-            RETURNING key, value, version, updated_at
+            INSERT INTO pgtasks.extension_data AS d (extension, key, value, version, updated_at, expires_at)
+            SELECT :extension, :key, :value, 1, now(),
+                   CASE WHEN :ttl::bigint IS NULL THEN NULL ELSE now() + :ttl::bigint * interval '1 millisecond' END
+            FROM (SELECT %s) AS guard
+            ON CONFLICT (extension, key) DO UPDATE
+                SET value = excluded.value,
+                    version = CASE WHEN d.expires_at IS NOT NULL AND d.expires_at <= now() THEN 1 ELSE d.version + 1 END,
+                    updated_at = excluded.updated_at,
+                    expires_at = excluded.expires_at
+            RETURNING key, value, version, updated_at, expires_at
             """, guard);
         insertExtensionEntry = guarded("""
-            INSERT INTO pgtasks.extension_data (extension, key, value, version, updated_at)
-            SELECT :extension, :key, :value, 1, now() FROM (SELECT %s) AS guard
-            ON CONFLICT (extension, key) DO NOTHING
-            RETURNING key, value, version, updated_at
+            INSERT INTO pgtasks.extension_data AS d (extension, key, value, version, updated_at, expires_at)
+            SELECT :extension, :key, :value, 1, now(),
+                   CASE WHEN :ttl::bigint IS NULL THEN NULL ELSE now() + :ttl::bigint * interval '1 millisecond' END
+            FROM (SELECT %s) AS guard
+            ON CONFLICT (extension, key) DO UPDATE
+                SET value = excluded.value,
+                    version = 1,
+                    updated_at = excluded.updated_at,
+                    expires_at = excluded.expires_at
+                WHERE d.expires_at IS NOT NULL AND d.expires_at <= now()
+            RETURNING key, value, version, updated_at, expires_at
             """, guard);
         updateExtensionEntry = guarded("""
             UPDATE pgtasks.extension_data AS d
-            SET value = :value, version = d.version + 1, updated_at = now()
+            SET value = :value,
+                version = d.version + 1,
+                updated_at = now(),
+                expires_at = CASE WHEN :ttl::bigint IS NULL THEN NULL ELSE now() + :ttl::bigint * interval '1 millisecond' END
             FROM (SELECT %s) AS guard
             WHERE d.extension = :extension AND d.key = :key AND d.version = :version::bigint
-            RETURNING d.key, d.value, d.version, d.updated_at
+              AND (d.expires_at IS NULL OR d.expires_at > now())
+            RETURNING d.key, d.value, d.version, d.updated_at, d.expires_at
             """, guard);
         deleteExtensionEntry = guarded("""
             DELETE FROM pgtasks.extension_data AS d USING (SELECT %s) AS guard
             WHERE d.extension = :extension AND d.key = :key
+              AND (d.expires_at IS NULL OR d.expires_at > now())
             """, guard);
         deleteExtensionEntryAt = guarded("""
             DELETE FROM pgtasks.extension_data AS d USING (SELECT %s) AS guard
             WHERE d.extension = :extension AND d.key = :key AND d.version = :version::bigint
+              AND (d.expires_at IS NULL OR d.expires_at > now())
             """, guard);
+        purgeExpiredExtensionData = sql("""
+            WITH doomed AS (
+                SELECT extension, key FROM pgtasks.extension_data
+                WHERE expires_at IS NOT NULL AND expires_at <= now()
+                ORDER BY expires_at
+                LIMIT :limit::integer
+                FOR UPDATE SKIP LOCKED
+            )
+            DELETE FROM pgtasks.extension_data d
+            USING doomed
+            WHERE d.extension = doomed.extension AND d.key = doomed.key
+            """);
         snapshots = sql("""
             SELECT tp.name, c.scheduled, c.retrying, c.ready, c.active, c.suspended, c.dead_letters, c.due, c.next_run_at, c.taken_at,
                    c.oldest_ready_at, c.failing, c.oldest_failing_at
@@ -1633,6 +1677,14 @@ public final class PostgresTaskStore implements TaskStore {
     }
 
     @Override
+    public Optional<ExtensionEntry> extensionEntryForUpdate(StoreTransaction transaction, String extension, String key) throws SQLException {
+        try (PreparedStatement statement = extensionEntryForUpdate.prepare(transaction.connection(), NamedSql.parameters().set("extension", extension).set("key", key));
+             ResultSet resultSet = statement.executeQuery()) {
+            return resultSet.next() && resultSet.getBoolean("live") ? Optional.of(entry(resultSet)) : Optional.empty();
+        }
+    }
+
+    @Override
     public List<ExtensionEntry> extensionEntries(StoreTransaction transaction, String extension, String prefix, @Nullable String after, int limit)
         throws SQLException {
         NamedSql.Parameters parameters = NamedSql.parameters()
@@ -1651,9 +1703,20 @@ public final class PostgresTaskStore implements TaskStore {
     }
 
     @Override
-    public Optional<ExtensionEntry> putExtensionEntry(StoreTransaction transaction, String extension, String key, String value, @Nullable Long version)
-        throws SQLException {
-        NamedSql.Parameters parameters = NamedSql.parameters().set("extension", extension).set("key", key).set("value", value);
+    public Optional<ExtensionEntry> putExtensionEntry(StoreTransaction transaction, String extension, String key, String value,
+                                                      @Nullable Long version, @Nullable Duration ttl) throws SQLException {
+        Long ttlMillis = null;
+        if (ttl != null) {
+            if (!ttl.isPositive()) {
+                throw new IllegalArgumentException("TTL must be positive, not " + ttl);
+            }
+            ttlMillis = Math.max(1L, ttl.toMillis());
+        }
+        NamedSql.Parameters parameters = NamedSql.parameters()
+            .set("extension", extension)
+            .set("key", key)
+            .set("value", value)
+            .set("ttl", ttlMillis);
         NamedSql statementSql;
         if (version == null) {
             statementSql = putExtensionEntry.in(transaction);
@@ -1681,9 +1744,20 @@ public final class PostgresTaskStore implements TaskStore {
         }
     }
 
+    @Override
+    public int purgeExpiredExtensionData(StoreTransaction transaction, int limit) throws SQLException {
+        if (limit < 1) {
+            return 0;
+        }
+        try (PreparedStatement statement = purgeExpiredExtensionData.prepare(transaction.connection(),
+            NamedSql.parameters().set("limit", limit))) {
+            return statement.executeUpdate();
+        }
+    }
+
     private static ExtensionEntry entry(ResultSet resultSet) throws SQLException {
         return new ExtensionEntry(resultSet.getString("key"), resultSet.getString("value"),
-            resultSet.getLong("version"), requiredInstant(resultSet, "updated_at"));
+            resultSet.getLong("version"), requiredInstant(resultSet, "updated_at"), instant(resultSet, "expires_at"));
     }
 
     private static String likePrefix(String prefix) {

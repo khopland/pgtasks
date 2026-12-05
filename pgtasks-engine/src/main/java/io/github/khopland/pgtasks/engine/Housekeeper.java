@@ -538,6 +538,19 @@ final class Housekeeper {
             LOGGER.info("History maintenance: created {} partition(s), dropped {} partition(s), archived {} row(s)",
                 report.partitionsCreated(), report.partitionsDropped(), report.archivedRows());
         }
+        long deadline = System.nanoTime() + purgeBudget.toNanos();
+        int purgedExtensionData = 0;
+        int deleted;
+        do {
+            if (!leading() || System.nanoTime() > deadline) {
+                break;
+            }
+            deleted = EngineCore.transact(store, transaction -> store.purgeExpiredExtensionData(transaction, BATCH));
+            purgedExtensionData += deleted;
+        } while (deleted == BATCH);
+        if (purgedExtensionData > 0) {
+            LOGGER.debug("Purged {} expired extension data entr{}", purgedExtensionData, purgedExtensionData == 1 ? "y" : "ies");
+        }
     }
 
     private void snapshot() throws Exception {
