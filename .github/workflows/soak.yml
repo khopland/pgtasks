@@ -53,9 +53,10 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: maven-v2-${{ runner.os }}-${{ runner.arch }}-soak-${{ hashFiles('**/pom.xml') }}
+          key: maven-v3-${{ runner.os }}-${{ runner.arch }}-soak-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
-            maven-v2-${{ runner.os }}-${{ runner.arch }}-soak-
+            maven-v3-${{ runner.os }}-${{ runner.arch }}-soak-
+            maven-v3-${{ runner.os }}-${{ runner.arch }}-
             maven-v2-${{ runner.os }}-${{ runner.arch }}-
             maven-${{ runner.os }}-${{ runner.arch }}-
       - name: Run soak benchmark

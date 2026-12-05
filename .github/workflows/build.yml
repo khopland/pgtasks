@@ -46,15 +46,16 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: maven-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}
+          key: maven-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}
           lookup-only: true
       - name: Restore previous Maven cache
         if: steps.cache-check.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: maven-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}
+          key: maven-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
+            maven-v3-${{ runner.os }}-${{ runner.arch }}-
             maven-v2-${{ runner.os }}-${{ runner.arch }}-
             maven-${{ runner.os }}-${{ runner.arch }}-
       - if: steps.cache-check.outputs.cache-hit != 'true'
@@ -71,6 +72,8 @@ jobs:
           # Pull plugins for coverage, release, fray, and release-check's versions plugin.
           mvn -B -ntp -T 1C dependency:resolve-plugins -Pcoverage,release,fray
           mvn -B -ntp org.codehaus.mojo:versions-maven-plugin:2.19.1:help >/dev/null
+          # Warm Surefire's runtime JUnit Platform provider (resolved only when a test executes, not with -DskipTests).
+          mvn -B -ntp surefire:test -pl pgtasks-api -Dtest=KeysTest
           # Pull Fray runtime artifacts resolved dynamically by prepare-fray (avoids Maven Central 429s in the fray job).
           fray_version=$(sed -n 's:.*<fray.version>\(.*\)</fray.version>.*:\1:p' pgtasks-engine/pom.xml)
           for artifact in \
@@ -101,7 +104,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: ~/.m2/repository
-          key: maven-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}
+          key: maven-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}
 
   build:
     needs: deps
@@ -116,8 +119,9 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: maven-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}
+          key: maven-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
+            maven-v3-${{ runner.os }}-${{ runner.arch }}-
             maven-v2-${{ runner.os }}-${{ runner.arch }}-
             maven-${{ runner.os }}-${{ runner.arch }}-
       - name: Build and test
@@ -148,8 +152,9 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: maven-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}
+          key: maven-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
+            maven-v3-${{ runner.os }}-${{ runner.arch }}-
             maven-v2-${{ runner.os }}-${{ runner.arch }}-
             maven-${{ runner.os }}-${{ runner.arch }}-
       - name: Tests with coverage
@@ -198,8 +203,9 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: maven-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}
+          key: maven-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
+            maven-v3-${{ runner.os }}-${{ runner.arch }}-
             maven-v2-${{ runner.os }}-${{ runner.arch }}-
             maven-${{ runner.os }}-${{ runner.arch }}-
       - name: Check the newest version in CHANGELOG.md
@@ -228,8 +234,9 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: maven-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}
+          key: maven-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
+            maven-v3-${{ runner.os }}-${{ runner.arch }}-
             maven-v2-${{ runner.os }}-${{ runner.arch }}-
             maven-${{ runner.os }}-${{ runner.arch }}-
       - name: Test on Postgres ${{ matrix.postgres }}
@@ -264,8 +271,9 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: maven-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}
+          key: maven-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
+            maven-v3-${{ runner.os }}-${{ runner.arch }}-
             maven-v2-${{ runner.os }}-${{ runner.arch }}-
             maven-${{ runner.os }}-${{ runner.arch }}-
       - name: Install the snapshot
@@ -303,8 +311,9 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: maven-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}
+          key: maven-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
+            maven-v3-${{ runner.os }}-${{ runner.arch }}-
             maven-v2-${{ runner.os }}-${{ runner.arch }}-
             maven-${{ runner.os }}-${{ runner.arch }}-
       - name: Read Fray version
