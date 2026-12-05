@@ -8,6 +8,14 @@ break the API; the schema only ever moves forward, with migrations the store app
 
 ### Added
 
+- Bounded `pgtasks.identifier_state` cleanup: added `identifier_state_updated_idx (topic_id, updated_at)`
+  and `topic.last_output_retention` to `V001__tasks_schema.sql`, `TopicOptions.lastOutputRetention(Retention)`
+  (property override `last-output-retention`), automatic leader housekeeping pruning, and
+  `TaskAdmin.purgeIdentifierState(String, Instant)` / `TaskStore.purgeIdentifierState(...)`.
+- Operator HTTP hardening in `TaskHttpHandler`, `TaskHttpServer`, and Spring `TaskDashboardApi`:
+  capped API `POST` request bodies (1 MiB default, configurable via `maxBodyBytes(int)`, returning
+  `413`), required `Content-Type: application/json` on API `POST` requests (returning `415`), and
+  added `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer` to API responses.
 - Versioned payload decoding (`PayloadCodec.decode(String data, @Nullable String payloadType)`):
   added a default 2-arg `decode` method on `PayloadCodec`, threaded `payload_type` through
   `BatchRun`, `DefaultTasks` coalescing/merging, and `PayloadCodec.gzip(...)` so codecs can

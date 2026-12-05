@@ -3,6 +3,7 @@ package io.github.khopland.pgtasks.engine;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -606,5 +607,67 @@ class CoalesceAndMergeTest {
             "plain=migrated-v1:old-body",
             "merged=schema/v2:migrated-v1:part-a+part-b"
         );
+    }
+
+    @Test
+    void last_output_retention_prunes_stale_identifier_state_and_admin_can_purge_manually() {
+        ManualClock clock = new ManualClock(Instant.parse("2026-06-01T00:00:00Z"));
+        InMemoryTaskStore store = new InMemoryTaskStore(clock);
+        TopicRef<String> kept = TopicRef.of("kept-ttl", String.class);
+        List<Optional<String>> seen = new CopyOnWriteArrayList<>();
+
+        try (TaskEngine engine = TaskEngine.builder()
+            .store(store)
+            .overrides(Map.of("topics.kept-ttl.last-output-retention", "2h"))
+            .configure(tasks -> tasks.topic(kept, batch -> batch.decide(task -> {
+                seen.add(task.findPreviousOutput());
+                return Decision.success(task.payload());
+            }), options -> options.keepLastOutput(true)))
+            .build()) {
+
+            EffectiveSettings settings = engine.effectiveSettings().getFirst();
+            assertThat(settings.get("last-output-retention"))
+                .isEqualTo(new EffectiveSettings.Setting("PT2H", Source.OVERRIDE));
+
+            TaskTester tester = TaskTester.of(engine);
+            engine.start();
+
+            engine.tasks().independently().push(kept, "id-old", "v1");
+            tester.drain(kept);
+
+            tester.advance(Duration.ofHours(1));
+            engine.tasks().independently().push(kept, "id-fresh", "f1");
+            tester.drain(kept);
+
+            // Advance another 90 minutes: id-old is 2h30m old (past 2h TTL), id-fresh is 1h30m old.
+            tester.advance(Duration.ofMinutes(90));
+
+            engine.tasks().independently().push(kept, "id-old", "v2");
+            engine.tasks().independently().push(kept, "id-fresh", "f2");
+            tester.drain(kept);
+
+            assertThat(seen).containsExactly(
+                Optional.empty(),      // id-old first run
+                Optional.empty(),      // id-fresh first run
+                Optional.empty(),      // id-old was pruned by housekeeping
+                Optional.of("f1")      // id-fresh survived
+            );
+
+            // Admin manual purge removes both entries before a future cutoff.
+            assertThat(engine.admin().purgeIdentifierState("kept-ttl", clock.instant().plusSeconds(1))).isEqualTo(2);
+            engine.tasks().independently().push(kept, "id-fresh", "f3");
+            tester.drain(kept);
+            assertThat(seen.getLast()).isEmpty();
+        }
+
+        // Retention.none() / "none" is rejected with a clear message.
+        assertThatThrownBy(() -> TaskEngine.builder()
+            .store(new InMemoryTaskStore())
+            .overrides(Map.of("topics.sync.last-output-retention", "none"))
+            .configure(tasks -> tasks.eachTask(SYNC, task -> { }))
+            .build())
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("last-output-retention")
+            .hasMessageContaining("keepLastOutput(false)");
     }
 }

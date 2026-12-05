@@ -30,14 +30,17 @@ CREATE TABLE ${pgtasks_schema}.meta (
 );
 
 CREATE TABLE ${pgtasks_schema}.topic (
-    id          integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    name        text NOT NULL UNIQUE CHECK (length(name) BETWEEN 1 AND 200),
+    id                    integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name                  text NOT NULL UNIQUE CHECK (length(name) BETWEEN 1 AND 200),
     -- How long finished tasks are kept per outcome, as ISO-8601 durations: {"succeeded": "P30D",
     -- "filtered": "PT0S"}. Outcomes absent from the object are kept forever. Set by the nodes
     -- that run the topic, so whichever node leads housekeeping applies it.
-    retention   jsonb CHECK (jsonb_typeof(retention) = 'object'),
-    paused_at   timestamptz,
-    created_at  timestamptz NOT NULL DEFAULT now()
+    retention             jsonb CHECK (jsonb_typeof(retention) = 'object'),
+    -- How long idle identifier_state rows (keepLastOutput) are kept. NULL keeps them forever.
+    -- Set by the nodes that run the topic, so whichever node leads housekeeping prunes them.
+    last_output_retention interval CHECK (last_output_retention > interval '0'),
+    paused_at             timestamptz,
+    created_at            timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE ${pgtasks_schema}.node (
@@ -178,6 +181,7 @@ CREATE TABLE ${pgtasks_schema}.identifier_state (
     updated_at   timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (topic_id, identifier)
 );
+CREATE INDEX identifier_state_updated_idx ON ${pgtasks_schema}.identifier_state (topic_id, updated_at);
 
 -- Queue counts per topic, snapshotted by the housekeeping leader, so dashboards and health
 -- checks don't count live.

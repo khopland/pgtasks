@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
@@ -35,6 +36,9 @@ import tools.jackson.databind.json.JsonMapper;
  */
 public final class TaskHttpHandler implements HttpHandler {
 
+    /** Default maximum request body size for API {@code POST} requests: 1 MiB. */
+    public static final int DEFAULT_MAX_BODY_BYTES = 1_048_576;
+
     static final String DASHBOARD_LOCATION = "META-INF/pgtasks/dashboard/";
     static final String HIDDEN = OperatorApi.HIDDEN;
     private static final String CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
@@ -50,6 +54,7 @@ public final class TaskHttpHandler implements HttpHandler {
     private final String basePath;
     private final Function<HttpExchange, OperatorCaller> callerResolver;
     private final JsonMapper json;
+    private final int maxBodyBytes;
     private final Map<String, byte[]> assets = new LinkedHashMap<>();
 
     private TaskHttpHandler(Builder builder) {
@@ -63,6 +68,7 @@ public final class TaskHttpHandler implements HttpHandler {
         this.basePath = normalizeBasePath(builder.basePath);
         this.callerResolver = builder.callerResolver;
         this.json = builder.json;
+        this.maxBodyBytes = builder.maxBodyBytes;
         ClassLoader loader = TaskHttpHandler.class.getClassLoader();
         STATIC_FILES.keySet().forEach(name -> assets.put(name, readAsset(loader, name)));
     }
@@ -93,6 +99,7 @@ public final class TaskHttpHandler implements HttpHandler {
         private Function<HttpExchange, OperatorCaller> callerResolver = exchange -> OperatorCaller.ANONYMOUS;
         private final List<TaskAuditListener> auditListeners = new ArrayList<>();
         private JsonMapper json = JsonMapper.builder().build();
+        private int maxBodyBytes = DEFAULT_MAX_BODY_BYTES;
 
         private Builder(TaskEngine engine) {
             this.engine = Objects.requireNonNull(engine, "engine");
@@ -143,6 +150,15 @@ public final class TaskHttpHandler implements HttpHandler {
         /** Custom Jackson 3 {@link JsonMapper} for API responses. */
         public Builder jsonMapper(JsonMapper json) {
             this.json = Objects.requireNonNull(json, "json");
+            return this;
+        }
+
+        /** Maximum allowed request body size in bytes for API {@code POST} requests; defaults to 1 MiB. */
+        public Builder maxBodyBytes(int maxBodyBytes) {
+            if (maxBodyBytes < 1) {
+                throw new IllegalArgumentException("maxBodyBytes must be at least 1, not " + maxBodyBytes);
+            }
+            this.maxBodyBytes = maxBodyBytes;
             return this;
         }
 
@@ -205,12 +221,20 @@ public final class TaskHttpHandler implements HttpHandler {
     private void handleApi(HttpExchange exchange, String rest) throws IOException {
         exchange.getResponseHeaders().set("Cache-Control", "no-store");
         exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+        exchange.getResponseHeaders().set("X-Frame-Options", "DENY");
+        exchange.getResponseHeaders().set("Referrer-Policy", "no-referrer");
         List<String> parts = splitSegments(rest);
         String method = exchange.getRequestMethod();
         Map<String, String> query = parseQuery(exchange.getRequestURI().getRawQuery());
         Map<String, Object> body;
         try {
             body = method.equals("POST") ? readBody(exchange) : Map.of();
+        } catch (UnsupportedMediaType e) {
+            sendJson(exchange, 415, Map.of("error", Objects.requireNonNullElse(e.getMessage(), "Content-Type must be application/json")));
+            return;
+        } catch (PayloadTooLarge e) {
+            sendJson(exchange, 413, Map.of("error", Objects.requireNonNullElse(e.getMessage(), "request body too large")));
+            return;
         } catch (BadRequest e) {
             sendJson(exchange, 400, Map.of("error", Objects.requireNonNullElse(e.getMessage(), "invalid request")));
             return;
@@ -226,7 +250,23 @@ public final class TaskHttpHandler implements HttpHandler {
 
     @SuppressWarnings("unchecked")
     private Map<String, Object> readBody(HttpExchange exchange) throws IOException {
-        byte[] bytes = exchange.getRequestBody().readAllBytes();
+        if (!isJsonContentType(exchange.getRequestHeaders().getFirst("Content-Type"))) {
+            throw new UnsupportedMediaType("Content-Type must be application/json");
+        }
+        String contentLength = exchange.getRequestHeaders().getFirst("Content-Length");
+        if (contentLength != null) {
+            try {
+                if (Long.parseLong(contentLength.strip()) > maxBodyBytes) {
+                    throw new PayloadTooLarge("The request body exceeds the " + maxBodyBytes + "-byte limit");
+                }
+            } catch (NumberFormatException ignored) {
+                // Fall through to bounded stream read.
+            }
+        }
+        byte[] bytes = exchange.getRequestBody().readNBytes(maxBodyBytes + 1);
+        if (bytes.length > maxBodyBytes) {
+            throw new PayloadTooLarge("The request body exceeds the " + maxBodyBytes + "-byte limit");
+        }
         if (bytes.length == 0) {
             return Map.of();
         }
@@ -239,6 +279,15 @@ public final class TaskHttpHandler implements HttpHandler {
             throw new BadRequest("The body is not JSON: " + e.getOriginalMessage());
         }
         throw new BadRequest("The body must be a JSON object");
+    }
+
+    private static boolean isJsonContentType(@Nullable String contentType) {
+        if (contentType == null) {
+            return false;
+        }
+        int semi = contentType.indexOf(';');
+        String mediaType = (semi >= 0 ? contentType.substring(0, semi) : contentType).strip().toLowerCase(Locale.ROOT);
+        return mediaType.equals("application/json");
     }
 
     private static String normalizeBasePath(String path) {
@@ -332,6 +381,18 @@ public final class TaskHttpHandler implements HttpHandler {
 
     private static final class BadRequest extends RuntimeException {
         BadRequest(@Nullable String message) {
+            super(message);
+        }
+    }
+
+    private static final class UnsupportedMediaType extends RuntimeException {
+        UnsupportedMediaType(String message) {
+            super(message);
+        }
+    }
+
+    private static final class PayloadTooLarge extends RuntimeException {
+        PayloadTooLarge(String message) {
             super(message);
         }
     }

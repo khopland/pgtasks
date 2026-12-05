@@ -377,14 +377,16 @@ class OutcomeRollupTest {
     }
 
     @EveryStore
-    @DisplayName("Admin discard and cancel outcomes are counted in daily rollups")
+    @DisplayName("Admin discard and cancel outcomes are counted in daily rollups and shown in operator view")
     void records_admin_discard_and_cancel_outcomes(TaskStore store) {
         OutcomeRollup rollup = new OutcomeRollup();
         TaskEngine engine = track(TaskEngine.builder()
             .store(store)
             .extension(rollup)
-            .configure("work", tasks -> tasks.topic(WORK, batch -> batch.decide(task -> Decision.failed("boom")),
-                options -> options.retry(Retry.none())))
+            .configure("work", tasks -> tasks
+                .topic(WORK, batch -> batch.decide(task -> Decision.failed("boom")),
+                    options -> options.retry(Retry.none()))
+                .eachTask(BILLING, task -> { }))
             .build()
             .start());
 
@@ -393,14 +395,28 @@ class OutcomeRollupTest {
         tester.awaitIdle();
         long cancelId = engine.tasks().independently()
             .push(WORK, Insertion.APPEND, List.of(Creation.of("c1", "ok").asSuspended())).getFirst().id();
+        long billingCancelId = engine.tasks().independently()
+            .push(BILLING, Insertion.APPEND, List.of(Creation.of("b1", "ok").asSuspended())).getFirst().id();
 
         assertThat(engine.admin().discard(WORK.name(), List.of(failId))).isOne();
         assertThat(engine.admin().cancel(WORK.name(), List.of(cancelId))).isOne();
+        assertThat(engine.admin().cancel(BILLING.name(), List.of(billingCancelId))).isOne();
 
         LocalDate today = LocalDate.ofInstant(store.clock().instant(), ZoneOffset.UTC);
         Counts counts = rollup.totals(today, today).get("work");
         assertThat(counts).isEqualTo(Counts.of(0, 0, 1, 0, 0, 0, 1, 1));
         assertThat(counts.discarded()).isEqualTo(1);
         assertThat(counts.cancelled()).isEqualTo(1);
+
+        OperatorView view = engine.operatorViews().stream()
+            .filter(each -> each.name().equals("outcome-history"))
+            .findFirst()
+            .orElseThrow();
+        assertThat(view.topic("work")).isEqualTo(OperatorView.TopicState.of("1 dead-lettered, 1 discarded, 1 cancelled today"));
+        assertThat(view.topic("billing")).isEqualTo(OperatorView.TopicState.of("1 cancelled today"));
+        assertThat(view.rows()).anySatisfy(row -> {
+            assertThat(row.key()).isEqualTo("billing");
+            assertThat(row.values()).containsEntry("today", "1 cancelled");
+        });
     }
 }

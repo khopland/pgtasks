@@ -23,8 +23,10 @@ import io.github.khopland.pgtasks.Retention;
  * @param pollInterval   fallback poll when no notification arrives
  * @param retention      how long finished tasks are kept per outcome, counted from completion;
  *                       an outcome that isn't listed is kept forever ({@link Retention#forever()})
- * @param keepLastOutput whether to keep each identifier's latest non-null success output and pass
- *                       it to the next claimed task
+ * @param keepLastOutput      whether to keep each identifier's latest non-null success output and
+ *                            pass it to the next claimed task
+ * @param lastOutputRetention how long idle carried-over last outputs are kept before housekeeping
+ *                            prunes them; {@link Retention#forever()} by default
  */
 record TopicSettings(
     int batchSize,
@@ -34,7 +36,8 @@ record TopicSettings(
     Duration batchDeadline,
     Duration pollInterval,
     Map<Outcome, Retention> retention,
-    boolean keepLastOutput
+    boolean keepLastOutput,
+    Retention lastOutputRetention
 ) {
 
     /**
@@ -53,6 +56,7 @@ record TopicSettings(
         Objects.requireNonNull(retry, "retry");
         Objects.requireNonNull(batchDeadline, "batchDeadline");
         Objects.requireNonNull(pollInterval, "pollInterval");
+        checkLastOutputRetention(lastOutputRetention);
         if (batchSize < 1 || concurrency < 1) {
             throw new IllegalArgumentException("batchSize and concurrency must be at least 1");
         }
@@ -74,6 +78,14 @@ record TopicSettings(
         return Objects.requireNonNull(retention, () -> "retention of " + outcome.label());
     }
 
+    static Retention checkLastOutputRetention(Retention retention) {
+        Objects.requireNonNull(retention, "lastOutputRetention");
+        if (retention.isNone()) {
+            throw new IllegalArgumentException("lastOutputRetention must be positive or forever; to disable last output carry-over, set keepLastOutput(false)");
+        }
+        return retention;
+    }
+
     /** Effective retention policy for {@code outcome}; absent outcomes are kept forever. */
     Retention retentionOf(Outcome outcome) {
         return retention.getOrDefault(outcome, Retention.forever());
@@ -86,39 +98,44 @@ record TopicSettings(
 
     /** 100 tasks per batch, 2 batches per node, FIFO, standard retry, 30 min deadline, 30 s poll. */
     public static TopicSettings defaults() {
-        return new TopicSettings(100, 2, Ordering.FIFO, Retry.standard(), Duration.ofMinutes(30), Duration.ofSeconds(30), DEFAULT_RETENTION, false);
+        return new TopicSettings(100, 2, Ordering.FIFO, Retry.standard(), Duration.ofMinutes(30), Duration.ofSeconds(30),
+            DEFAULT_RETENTION, false, Retention.forever());
     }
 
     public TopicSettings withBatchSize(int batchSize) {
-        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput);
+        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput, lastOutputRetention);
     }
 
     public TopicSettings withConcurrency(int concurrency) {
-        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput);
+        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput, lastOutputRetention);
     }
 
     public TopicSettings withOrdering(Ordering ordering) {
-        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput);
+        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput, lastOutputRetention);
     }
 
     public TopicSettings withRetry(Retry retry) {
-        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput);
+        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput, lastOutputRetention);
     }
 
     public TopicSettings withBatchDeadline(Duration batchDeadline) {
-        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput);
+        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput, lastOutputRetention);
     }
 
     public TopicSettings withPollInterval(Duration pollInterval) {
-        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput);
+        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput, lastOutputRetention);
     }
 
     public TopicSettings withRetention(Map<Outcome, Retention> retention) {
-        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput);
+        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput, lastOutputRetention);
     }
 
     public TopicSettings withKeepLastOutput(boolean keepLastOutput) {
-        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput);
+        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput, lastOutputRetention);
+    }
+
+    public TopicSettings withLastOutputRetention(Retention lastOutputRetention) {
+        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput, lastOutputRetention);
     }
 
 }

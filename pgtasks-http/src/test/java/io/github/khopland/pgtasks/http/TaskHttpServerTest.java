@@ -28,13 +28,22 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class TaskHttpServerTest {
 
     private static final TopicRef<String> WORK = TopicRef.of("work", String.class);
     private final JsonMapper json = JsonMapper.builder().build();
 
-    private record Response(int status, String body, String csp) {
+    private record Response(int status, String body, String csp, Map<String, List<String>> headers) {
+        String header(String name) {
+            for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
+                if (name.equalsIgnoreCase(entry.getKey()) && entry.getValue() != null && !entry.getValue().isEmpty()) {
+                    return entry.getValue().getFirst();
+                }
+            }
+            return null;
+        }
     }
 
     private Response send(String method, String url, String body) throws Exception {
@@ -42,21 +51,27 @@ class TaskHttpServerTest {
     }
 
     private Response send(String method, String url, String body, Map<String, String> headers) throws Exception {
+        return sendRaw(method, url, body, body == null ? null : "application/json", headers);
+    }
+
+    private Response sendRaw(String method, String url, String body, String contentType, Map<String, String> headers) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) URI.create(url).toURL().openConnection();
         conn.setRequestMethod(method);
         conn.setConnectTimeout(5000);
         conn.setReadTimeout(5000);
+        if (contentType != null) {
+            conn.setRequestProperty("Content-Type", contentType);
+        }
         headers.forEach(conn::setRequestProperty);
         if (body != null) {
             conn.setDoOutput(true);
-            conn.setRequestProperty("Content-Type", "application/json");
             byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
             conn.getOutputStream().write(bytes);
         }
         int status = conn.getResponseCode();
         InputStream stream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
         String text = stream == null ? "" : new String(stream.readAllBytes(), StandardCharsets.UTF_8);
-        return new Response(status, text, conn.getHeaderField("Content-Security-Policy"));
+        return new Response(status, text, conn.getHeaderField("Content-Security-Policy"), conn.getHeaderFields());
     }
 
     @Test
@@ -270,6 +285,60 @@ class TaskHttpServerTest {
             assertThat(events.get(1).actor()).isEqualTo("bob");
             assertThat(events.get(1).allowed()).isTrue();
             assertThat(events.get(1).action()).isEqualTo("pause");
+        }
+    }
+
+    @Test
+    void enforces_json_content_type_body_size_cap_and_api_security_headers() throws Exception {
+        try (TaskEngine engine = TaskEngine.builder()
+                .store(new InMemoryTaskStore())
+                .configure("work", tasks -> tasks.eachTask(WORK, task -> { }))
+                .build()
+                .start()) {
+            assertThatThrownBy(() -> TaskHttpServer.builder(engine).maxBodyBytes(0))
+                .isInstanceOf(IllegalArgumentException.class);
+
+            try (TaskHttpServer server = TaskHttpServer.builder(engine)
+                    .bind("127.0.0.1", 0)
+                    .maxBodyBytes(32)
+                    .build()
+                    .start()) {
+
+                String base = "http://127.0.0.1:" + server.port() + "/pgtasks/api";
+
+                // Security headers on API responses
+                Response overview = send("GET", base, null);
+                assertThat(overview.status()).isEqualTo(200);
+                assertThat(overview.header("Cache-Control")).isEqualTo("no-store");
+                assertThat(overview.header("X-Content-Type-Options")).isEqualTo("nosniff");
+                assertThat(overview.header("X-Frame-Options")).isEqualTo("DENY");
+                assertThat(overview.header("Referrer-Policy")).isEqualTo("no-referrer");
+
+                // Non-JSON or missing Content-Type on POST is rejected with 415
+                assertThat(sendRaw("POST", base + "/topics/work/pause", "a=1", "application/x-www-form-urlencoded", Map.of()).status())
+                    .isEqualTo(415);
+                assertThat(sendRaw("POST", base + "/topics/work/pause", "{}", "text/plain", Map.of()).status())
+                    .isEqualTo(415);
+                assertThat(sendRaw("POST", base + "/topics/work/pause", null, null, Map.of()).status())
+                    .isEqualTo(415);
+
+                // application/json with charset parameter is accepted
+                assertThat(sendRaw("POST", base + "/topics/work/pause", "{}", "application/json; charset=utf-8", Map.of()).status())
+                    .isEqualTo(200);
+
+                // Oversized body is rejected with 413 (both Content-Length and chunked transfer)
+                String oversized = "{\"ids\":\"" + "1,".repeat(30) + "1\"}";
+                assertThat(send("POST", base + "/topics/work/cancel", oversized).status()).isEqualTo(413);
+
+                HttpURLConnection chunked = (HttpURLConnection) URI.create(base + "/topics/work/cancel").toURL().openConnection();
+                chunked.setRequestMethod("POST");
+                chunked.setRequestProperty("Content-Type", "application/json");
+                chunked.setChunkedStreamingMode(16);
+                chunked.setDoOutput(true);
+                chunked.getOutputStream().write(oversized.getBytes(StandardCharsets.UTF_8));
+                chunked.getOutputStream().close();
+                assertThat(chunked.getResponseCode()).isEqualTo(413);
+            }
         }
     }
 }

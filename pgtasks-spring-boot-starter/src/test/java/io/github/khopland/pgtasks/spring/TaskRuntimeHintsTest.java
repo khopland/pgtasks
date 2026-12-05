@@ -24,10 +24,14 @@ class TaskRuntimeHintsTest {
             .accepts(hints);
         assertThat(RuntimeHintsPredicates.resource().forResource("META-INF/services/io.github.khopland.pgtasks.spi.StoreProvider"))
             .accepts(hints);
+        assertThat(RuntimeHintsPredicates.resource().forResource("META-INF/services/io.github.khopland.pgtasks.spi.StoreCapability"))
+            .accepts(hints);
 
         assertThat(RuntimeHintsPredicates.reflection()
             .onConstructorInvocation(io.github.khopland.pgtasks.postgres.PostgresStoreProvider.class.getConstructors()[0]))
             .accepts(hints);
+        assertThat(hints.reflection().getTypeHint(TypeReference.of("com.zaxxer.hikari.HikariDataSource")))
+            .isNotNull();
         assertThat(hints.reflection().getTypeHint(TypeReference.of("org.springframework.security.web.csrf.CsrfToken")))
             .isNotNull();
     }

@@ -426,6 +426,24 @@ public interface TaskStore {
     /** The recorded finite or zero retentions of every topic that has one, by topic id. */
     Map<Integer, Map<Outcome, Retention>> retention(StoreTransaction transaction) throws SQLException;
 
+    /**
+     * Records how long idle per-identifier last outputs ({@code keepLastOutput}) are kept for a
+     * topic, so whichever node leads housekeeping prunes them. {@code null} keeps them forever.
+     *
+     * @throws IllegalArgumentException if {@code retention} is non-null and not positive
+     */
+    void setLastOutputRetention(StoreTransaction transaction, int topicId, @Nullable Duration retention) throws SQLException;
+
+    /** The recorded finite last-output retentions of every topic that has one, by topic id. */
+    Map<Integer, Duration> lastOutputRetention(StoreTransaction transaction) throws SQLException;
+
+    /**
+     * Deletes up to {@code limit} per-identifier last-output entries for {@code topicId} whose
+     * {@code updated_at} is strictly before {@code updatedBefore}, oldest first. Returns how many
+     * were deleted.
+     */
+    int purgeIdentifierState(StoreTransaction transaction, int topicId, Instant updatedBefore, int limit) throws SQLException;
+
     /** Records every topic's queue counts now. */
     void snapshotCounts(StoreTransaction transaction) throws SQLException;
 

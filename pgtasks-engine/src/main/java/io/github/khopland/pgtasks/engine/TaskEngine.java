@@ -221,6 +221,7 @@ public final class TaskEngine implements AutoCloseable {
             int id = EngineCore.transact(store, transaction -> {
                 int created = store.createTopic(transaction, topic.ref().name());
                 store.setRetention(transaction, created, topic.settings().retention());
+                store.setLastOutputRetention(transaction, created, topic.settings().lastOutputRetention().duration());
                 return created;
             });
             directory.register(topic.ref().name(), id);

@@ -6,12 +6,14 @@ import java.security.Principal;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
 import io.github.khopland.pgtasks.http.OperatorApi;
 import io.github.khopland.pgtasks.http.OperatorCaller;
 import io.github.khopland.pgtasks.http.OperatorResponse;
+import io.github.khopland.pgtasks.http.TaskHttpHandler;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -57,11 +59,19 @@ final class TaskDashboardApi implements HttpRequestHandler {
         }
         response.setHeader("Cache-Control", "no-store");
         response.setHeader("X-Content-Type-Options", "nosniff");
+        response.setHeader("X-Frame-Options", "DENY");
+        response.setHeader("Referrer-Policy", "no-referrer");
         String method = request.getMethod();
         Map<String, String> query = query(request);
         Map<String, Object> body;
         try {
             body = method.equals("POST") ? body(request) : Map.of();
+        } catch (UnsupportedMediaType e) {
+            write(response, OperatorResponse.of(415, Map.of("error", Objects.requireNonNullElse(e.getMessage(), "Content-Type must be application/json"))));
+            return;
+        } catch (PayloadTooLarge e) {
+            write(response, OperatorResponse.of(413, Map.of("error", Objects.requireNonNullElse(e.getMessage(), "request body too large"))));
+            return;
         } catch (BadRequest e) {
             String message = Objects.requireNonNullElse(e.getMessage(), "invalid request");
             write(response, OperatorResponse.of(400, Map.of("error", message)));
@@ -105,7 +115,17 @@ final class TaskDashboardApi implements HttpRequestHandler {
 
     @SuppressWarnings("unchecked")
     private Map<String, Object> body(HttpServletRequest request) throws IOException {
-        byte[] bytes = request.getInputStream().readAllBytes();
+        if (!isJsonContentType(request.getContentType())) {
+            throw new UnsupportedMediaType("Content-Type must be application/json");
+        }
+        long contentLength = request.getContentLengthLong();
+        if (contentLength > TaskHttpHandler.DEFAULT_MAX_BODY_BYTES) {
+            throw new PayloadTooLarge("The request body exceeds the " + TaskHttpHandler.DEFAULT_MAX_BODY_BYTES + "-byte limit");
+        }
+        byte[] bytes = request.getInputStream().readNBytes(TaskHttpHandler.DEFAULT_MAX_BODY_BYTES + 1);
+        if (bytes.length > TaskHttpHandler.DEFAULT_MAX_BODY_BYTES) {
+            throw new PayloadTooLarge("The request body exceeds the " + TaskHttpHandler.DEFAULT_MAX_BODY_BYTES + "-byte limit");
+        }
         if (bytes.length == 0) {
             return Map.of();
         }
@@ -118,6 +138,15 @@ final class TaskDashboardApi implements HttpRequestHandler {
             throw new BadRequest("The body is not JSON: " + e.getOriginalMessage());
         }
         throw new BadRequest("The body is a JSON object, such as {\"ids\": \"1,2\"}");
+    }
+
+    private static boolean isJsonContentType(@Nullable String contentType) {
+        if (contentType == null) {
+            return false;
+        }
+        int semi = contentType.indexOf(';');
+        String mediaType = (semi >= 0 ? contentType.substring(0, semi) : contentType).strip().toLowerCase(Locale.ROOT);
+        return mediaType.equals("application/json");
     }
 
     private void write(HttpServletResponse response, OperatorResponse answer) throws IOException {
@@ -133,6 +162,18 @@ final class TaskDashboardApi implements HttpRequestHandler {
 
     private static final class BadRequest extends RuntimeException {
         BadRequest(String message) {
+            super(message);
+        }
+    }
+
+    private static final class UnsupportedMediaType extends RuntimeException {
+        UnsupportedMediaType(String message) {
+            super(message);
+        }
+    }
+
+    private static final class PayloadTooLarge extends RuntimeException {
+        PayloadTooLarge(String message) {
             super(message);
         }
     }

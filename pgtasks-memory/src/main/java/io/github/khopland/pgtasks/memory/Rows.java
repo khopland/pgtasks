@@ -18,10 +18,17 @@ final class Rows {
     }
 
     /**
-     * @param retention per outcome (finite or zero only), or null if no node set it
-     * @param pausedAt  when it was paused, or null while it isn't
+     * @param retention           per outcome (finite or zero only), or null if no node set it
+     * @param lastOutputRetention how long idle identifier_state entries are kept, or null for forever
+     * @param pausedAt            when it was paused, or null while it isn't
      */
-    record Topic(int id, String name, @Nullable Map<Outcome, Retention> retention, @Nullable Instant pausedAt) {
+    record Topic(
+        int id,
+        String name,
+        @Nullable Map<Outcome, Retention> retention,
+        @Nullable Duration lastOutputRetention,
+        @Nullable Instant pausedAt
+    ) {
 
         Topic withRetention(Map<Outcome, Retention> retention) {
             Map<Outcome, Retention> stored = new EnumMap<>(Outcome.class);
@@ -30,11 +37,15 @@ final class Rows {
                     stored.put(outcome, policy);
                 }
             });
-            return new Topic(id, name, Map.copyOf(stored), pausedAt);
+            return new Topic(id, name, Map.copyOf(stored), lastOutputRetention, pausedAt);
+        }
+
+        Topic withLastOutputRetention(@Nullable Duration lastOutputRetention) {
+            return new Topic(id, name, retention, lastOutputRetention, pausedAt);
         }
 
         Topic withPausedAt(@Nullable Instant pausedAt) {
-            return new Topic(id, name, retention, pausedAt);
+            return new Topic(id, name, retention, lastOutputRetention, pausedAt);
         }
     }
 
