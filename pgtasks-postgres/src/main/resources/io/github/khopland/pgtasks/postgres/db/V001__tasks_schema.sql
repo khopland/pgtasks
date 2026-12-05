@@ -75,14 +75,17 @@ CREATE TABLE ${pgtasks_schema}.task (
 ) WITH (
     autovacuum_vacuum_scale_factor = 0.01
 );
--- History per identifier: REPLACE.
+-- History per identifier: REPLACE and finished search by identifier.
 CREATE INDEX task_identifier_idx ON ${pgtasks_schema}.task (topic_id, identifier, id);
-CREATE INDEX task_reference_idx ON ${pgtasks_schema}.task (reference) WHERE reference IS NOT NULL;
+-- Finished search by correlation reference within a topic.
+CREATE INDEX task_reference_idx ON ${pgtasks_schema}.task (topic_id, reference, id) WHERE reference IS NOT NULL;
 CREATE INDEX task_root_idx ON ${pgtasks_schema}.task (root_id, id) WHERE root_id IS NOT NULL;
 -- Resolving a date to a task id; tiny, because created_at grows with id.
 CREATE INDEX task_created_brin ON ${pgtasks_schema}.task USING brin (created_at);
--- Results by period, and retention: one outcome's expired tasks are one range.
-CREATE INDEX task_completed_idx ON ${pgtasks_schema}.task (topic_id, outcome, completed_at);
+-- Finished-task browsing per topic (newest or oldest first) with keyset paging and partition pruning.
+CREATE INDEX task_topic_completed_idx ON ${pgtasks_schema}.task (topic_id, completed_at DESC, id DESC);
+-- Results by outcome/period and retention: one outcome's rows ordered for both purge and finished search.
+CREATE INDEX task_completed_idx ON ${pgtasks_schema}.task (topic_id, outcome, completed_at DESC, id DESC);
 
 -- Hot, self-contained table for unfinished tasks.
 CREATE TABLE ${pgtasks_schema}.queue (

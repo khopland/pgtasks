@@ -8,6 +8,17 @@ break the API; the schema only ever moves forward, with migrations the store app
 
 ### Added
 
+- Finished-task search across a topic's history: `FinishedQuery` (with `Order.NEWEST_FIRST`
+  default, `Order.OLDEST_FIRST`, and keyset `FinishedQuery.Cursor` on `(completedAt, id)`),
+  `Outcome.of(String)`, `TaskStore.finished(tx, topicId, query, limit)`, `TaskAdmin.finished(topic, query, limit)`,
+  `GET .../topics/{topic}/finished` (`cursor`, `order`, `limit`, `identifier`, `reference`,
+  `outcome`, `header`, `error`, `createdFrom`/`createdUntil`, `completedFrom`/`completedUntil`),
+  and a **Finished tasks** panel in the dashboard. Covers every completed outcome (`succeeded`,
+  `filtered`, `failed`, `redundant`, `cancelled`), merges `pgtasks.task` and `pgtasks.task_archive`
+  in partitioned history mode, uses dynamic SQL with partition-pruning keyset predicates, and is
+  backed by `task_topic_completed_idx (topic_id, completed_at DESC, id DESC)`, upgraded
+  `task_completed_idx (topic_id, outcome, completed_at DESC, id DESC)`, and topic-scoped
+  `task_reference_idx (topic_id, reference, id)` (plus matching indexes on `pgtasks.task_archive`).
 - Unified `Retention` value type (`Retention.none()`, `Retention.of(Duration)`, `Retention.ofDays(long)`,
   `Retention.forever()`, `Retention.parse(String)`) supporting sub-day retention durations (e.g.
   `1h`, `30m`, `PT2H`) and zero-history retention (`Retention.none()`).

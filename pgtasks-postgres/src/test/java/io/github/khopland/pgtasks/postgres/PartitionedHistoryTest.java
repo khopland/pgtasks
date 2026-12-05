@@ -3,12 +3,15 @@ package io.github.khopland.pgtasks.postgres;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 
 import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.Retention;
 import io.github.khopland.pgtasks.SchemaMode;
+import io.github.khopland.pgtasks.admin.FinishedQuery;
 import io.github.khopland.pgtasks.admin.TaskQuery;
+import io.github.khopland.pgtasks.admin.TaskView;
 import io.github.khopland.pgtasks.spi.TaskStore;
 import io.github.khopland.pgtasks.test.PostgresDatabase;
 import io.github.khopland.pgtasks.test.PostgresExtension;
@@ -133,7 +136,33 @@ class PartitionedHistoryTest {
         assertThat(fixture.view(stuckDeadLetter)).isPresent();
         assertThat(fixture.view(stuckDeadLetter).orElseThrow().state()).isEqualTo("dead_letter");
 
-        // Deleting a topic whose history lives in task_archive purges archived rows cleanly too.
+        // Recreate the current wall-clock partition (dropped by the simulated +3h pass above), then push a fresh
+        // regular failure into the active partition so finished() merges pgtasks.task + pgtasks.task_archive.
+        fixture.store().maintainHistory(fixture.store().clock().instant(), Duration.ofSeconds(30), () -> true);
+        long recentRegFail = fixture.push(regular, "reg-fail-recent");
+        fixture.complete(regular, node, fixture.claim(regular, node).getFirst(), StoreFixture.deadLetter());
+        fixture.inTransaction(tx -> fixture.store().discard(tx, regular, TaskQuery.ids(List.of(recentRegFail)), 10));
+
+        // Newest-first (default) returns active-partition row before archived row, and keyset cursor crosses into archive.
+        List<TaskView> regNewest = fixture.inTransaction(tx -> fixture.store().finished(tx, regular, FinishedQuery.ALL, 10));
+        assertThat(regNewest).extracting(TaskView::id).containsExactly(recentRegFail, regFail);
+        List<TaskView> regPage1 = fixture.inTransaction(tx -> fixture.store().finished(tx, regular, FinishedQuery.ALL, 1));
+        assertThat(regPage1).extracting(TaskView::id).containsExactly(recentRegFail);
+        List<TaskView> regPage2 = fixture.inTransaction(tx -> fixture.store().finished(tx, regular, FinishedQuery.ALL.after(regPage1.getFirst()), 1));
+        assertThat(regPage2).extracting(TaskView::id).containsExactly(regFail);
+
+        // Oldest-first returns archived row first, then active-partition row.
+        List<TaskView> regOldest = fixture.inTransaction(tx -> fixture.store().finished(tx, regular, FinishedQuery.ALL.oldestFirst(), 10));
+        assertThat(regOldest).extracting(TaskView::id).containsExactly(regFail, recentRegFail);
+        List<TaskView> regSucceeded = fixture.inTransaction(tx ->
+            fixture.store().finished(tx, regular, FinishedQuery.ALL.inOutcomes(Outcome.SUCCEEDED), 10));
+        assertThat(regSucceeded).as("expired success is gone from both").isEmpty();
+        List<TaskView> auditHistory = fixture.inTransaction(tx -> fixture.store().finished(tx, audit, FinishedQuery.ALL, 10));
+        assertThat(auditHistory).extracting(TaskView::id).containsExactly(auditOk);
+
+        // Deleting a topic fails cleanly while rows still live in task_archive, then succeeds after purgeAll.
+        boolean deletedWhileArchived = fixture.inTransaction(tx -> fixture.store().deleteTopic(tx, audit));
+        assertThat(deletedWhileArchived).isFalse();
         int purged = fixture.inTransaction(tx -> fixture.store().purgeAll(tx, audit, 100));
         assertThat(purged).isEqualTo(1);
         boolean deleted = fixture.inTransaction(tx -> fixture.store().deleteTopic(tx, audit));

@@ -17,6 +17,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 import io.github.khopland.pgtasks.Outcome;
+import io.github.khopland.pgtasks.admin.FinishedQuery;
 import io.github.khopland.pgtasks.admin.NodeView;
 import io.github.khopland.pgtasks.admin.QueueCounts;
 import io.github.khopland.pgtasks.admin.QueueState;
@@ -214,7 +215,7 @@ public final class OperatorApi {
         };
     }
 
-    /** {@code GET /topics/{topic}/dead-letters}, {@code /topics/{topic}/tasks}, or {@code /tasks/{id}/flow}. */
+    /** {@code GET /topics/{topic}/dead-letters}, {@code /topics/{topic}/tasks}, {@code /topics/{topic}/finished}, or {@code /tasks/{id}/flow}. */
     public OperatorResponse readPart(String kind, String name, String part, Map<String, String> query,
                                      @Nullable OperatorCaller caller) {
         OperatorCaller effective = effectiveCaller(caller);
@@ -258,7 +259,7 @@ public final class OperatorApi {
             body.put("truncated", truncated);
             return OperatorResponse.ok(body);
         }
-        if (!kind.equals("topics") || !Set.of("dead-letters", "tasks").contains(part)) {
+        if (!kind.equals("topics") || !Set.of("dead-letters", "tasks", "finished").contains(part)) {
             return notFound();
         }
         if (!authorizeRead(TaskOperationRequest.readTopic(name), effective, part, Map.of())) {
@@ -267,16 +268,39 @@ public final class OperatorApi {
         if (engine.admin().topic(name).isEmpty()) {
             return notFound();
         }
-        Long after;
         Integer rawLimit;
         try {
-            after = longValue(query.get("after"), "after");
             rawLimit = intValue(query.get("limit"), "limit");
         } catch (IllegalArgumentException e) {
             return badRequest(e.getMessage());
         }
         int size = rawLimit == null ? DEFAULT_PAGE : Math.clamp(rawLimit, 1, 1_000);
         boolean shown = authorizer.isAllowed(TaskOperationRequest.readValues(name), effective);
+        if (part.equals("finished")) {
+            FinishedQuery filter;
+            try {
+                filter = finishedFilter(query.get("identifier"), query.get("reference"), query.get("outcome"),
+                    query.get("header"), query.get("createdFrom"), query.get("createdUntil"),
+                    query.get("completedFrom"), query.get("completedUntil"), query.get("error"),
+                    query.get("order"), query.get("cursor"));
+            } catch (IllegalArgumentException | DateTimeParseException e) {
+                return badRequest(e.getMessage());
+            }
+            List<TaskView> fetched = engine.admin().finished(name, filter, size + 1);
+            boolean hasMore = fetched.size() > size;
+            List<TaskView> page = hasMore ? fetched.subList(0, size) : fetched;
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("tasks", page.stream().map(view -> task(view, shown)).toList());
+            body.put("order", filter.order().label());
+            body.put("next", hasMore ? FinishedQuery.Cursor.of(page.getLast()).encode() : null);
+            return OperatorResponse.ok(body);
+        }
+        Long after;
+        try {
+            after = longValue(query.get("after"), "after");
+        } catch (IllegalArgumentException e) {
+            return badRequest(e.getMessage());
+        }
         TaskQuery filter;
         try {
             filter = filter(TaskQuery.ALL, query.get("identifier"), query.get("reference"),
@@ -729,6 +753,36 @@ public final class OperatorApi {
             .failedBetween(fFrom == null ? null : Instant.parse(fFrom.strip()), fUntil == null ? null : Instant.parse(fUntil.strip()));
         if (states != null) {
             narrowed = narrowed.inStates(Arrays.stream(states.split(",")).map(String::strip).filter(each -> !each.isEmpty()).map(QueueState::of).toList());
+        }
+        if (pair != null) {
+            int equals = pair.indexOf('=');
+            if (equals < 1) {
+                throw new IllegalArgumentException("header is name=value, such as \"tenant=north\"");
+            }
+            narrowed = narrowed.withHeader(pair.substring(0, equals).strip(), pair.substring(equals + 1));
+        }
+        return narrowed;
+    }
+
+    private static FinishedQuery finishedFilter(@Nullable String identifier, @Nullable String reference, @Nullable String outcome,
+                                                @Nullable String header, @Nullable String createdFrom, @Nullable String createdUntil,
+                                                @Nullable String completedFrom, @Nullable String completedUntil, @Nullable String error,
+                                                @Nullable String order, @Nullable String cursor) {
+        String from = blankToNull(createdFrom), until = blankToNull(createdUntil);
+        String cFrom = blankToNull(completedFrom), cUntil = blankToNull(completedUntil);
+        String outcomes = blankToNull(outcome), pair = blankToNull(header);
+        String orderText = blankToNull(order), cursorText = blankToNull(cursor);
+        FinishedQuery narrowed = FinishedQuery.ALL
+            .ordered(orderText == null ? FinishedQuery.Order.NEWEST_FIRST : FinishedQuery.Order.of(orderText))
+            .after(cursorText == null ? null : FinishedQuery.Cursor.decode(cursorText))
+            .withIdentifier(blankToNull(identifier))
+            .withReference(blankToNull(reference))
+            .withError(blankToNull(error))
+            .createdBetween(from == null ? null : Instant.parse(from.strip()), until == null ? null : Instant.parse(until.strip()))
+            .completedBetween(cFrom == null ? null : Instant.parse(cFrom.strip()), cUntil == null ? null : Instant.parse(cUntil.strip()));
+        if (outcomes != null) {
+            narrowed = narrowed.inOutcomes(Arrays.stream(outcomes.split(",")).map(String::strip).filter(each -> !each.isEmpty())
+                .map(Outcome::of).toList());
         }
         if (pair != null) {
             int equals = pair.indexOf('=');

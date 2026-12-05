@@ -8,6 +8,9 @@ import java.util.Map;
 
 import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.Ordering;
+import io.github.khopland.pgtasks.Outcome;
+import io.github.khopland.pgtasks.Pushed;
+import io.github.khopland.pgtasks.admin.FinishedQuery;
 import io.github.khopland.pgtasks.admin.QueueState;
 import io.github.khopland.pgtasks.admin.TaskQuery;
 import io.github.khopland.pgtasks.admin.TaskView;
@@ -56,6 +59,14 @@ public abstract class OperatorTck extends StoreTck {
 
     private List<Long> search(StoreFixture fixture, TaskQuery query, int limit) throws SQLException {
         return fixture.inTransaction(transaction -> fixture.store().tasks(transaction, topic, query, limit)).stream().map(TaskView::id).toList();
+    }
+
+    private List<TaskView> finishedViews(StoreFixture fixture, int targetTopic, FinishedQuery query, int limit) throws SQLException {
+        return fixture.inTransaction(transaction -> fixture.store().finished(transaction, targetTopic, query, limit));
+    }
+
+    private List<Long> finished(StoreFixture fixture, int targetTopic, FinishedQuery query, int limit) throws SQLException {
+        return finishedViews(fixture, targetTopic, query, limit).stream().map(TaskView::id).toList();
     }
 
     @Test
@@ -281,6 +292,106 @@ public abstract class OperatorTck extends StoreTck {
         assertThat(cancel(fixture, TaskQuery.ids(List.of(held)), 10)).containsExactly(held);
 
         assertThat(fixture.claim(topic, node, Ordering.SINGULAR_BY_IDENTIFIER, 10)).extracting(ClaimedTask::id).containsExactly(next);
+    }
+
+    @Test
+    void finished_tasks_in_every_outcome_are_listed_and_narrowed_one_page_at_a_time() throws SQLException {
+        StoreFixture fixture = setUp();
+        int finishedTopic = fixture.topic("finished-topic");
+        int other = fixture.topic("other");
+
+        long succeeded = StoreFixture.id(fixture.push(finishedTopic, Insertion.APPEND, NewTask.builder("succeeded")
+            .reference("case-42").headers(Map.of("tenant", "north")).build()).getFirst());
+        fixture.complete(finishedTopic, node, byId(fixture.claim(finishedTopic, node), succeeded), StoreFixture.succeeded());
+
+        long filtered = fixture.push(finishedTopic, "filtered");
+        fixture.complete(finishedTopic, node, byId(fixture.claim(finishedTopic, node), filtered), StoreFixture.filtered("not needed"));
+
+        long cancelled = fixture.push(finishedTopic, "cancelled");
+        List<Long> cancelledIds = fixture.inTransaction(transaction ->
+            fixture.store().cancel(transaction, finishedTopic, TaskQuery.ids(List.of(cancelled)), 10));
+        assertThat(cancelledIds).containsExactly(cancelled);
+
+        long failed = fixture.push(finishedTopic, "failed");
+        fixture.complete(finishedTopic, node, byId(fixture.claim(finishedTopic, node), failed), StoreFixture.deadLetter());
+        List<Long> discarded = fixture.inTransaction(transaction ->
+            fixture.store().discard(transaction, finishedTopic, TaskQuery.ids(List.of(failed)), 10));
+        assertThat(discarded).containsExactly(failed);
+
+        List<Pushed> superseded = fixture.push(finishedTopic, Insertion.SUPERSEDE, StoreFixture.task("same"), StoreFixture.task("same"));
+        long redundant = StoreFixture.id(superseded.get(0));
+        long survivor = StoreFixture.id(superseded.get(1));
+
+        long elsewhere = fixture.push(other, "elsewhere");
+        fixture.complete(other, node, byId(fixture.claim(other, node), elsewhere), StoreFixture.succeeded());
+
+        List<Long> oldestFirst = List.of(succeeded, filtered, cancelled, failed, redundant);
+        List<Long> newestFirst = oldestFirst.reversed();
+
+        // Newest-first is the default, and keyset cursor paging walks every row in exact order.
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ALL, 100)).as("other topics and unfinished tasks are left out")
+            .containsExactlyElementsOf(newestFirst).doesNotContain(elsewhere, survivor);
+        List<TaskView> newestPage1 = finishedViews(fixture, finishedTopic, FinishedQuery.ALL, 2);
+        assertThat(newestPage1).extracting(TaskView::id).containsExactly(redundant, failed);
+        List<TaskView> newestPage2 = finishedViews(fixture, finishedTopic, FinishedQuery.ALL.after(newestPage1.getLast()), 2);
+        assertThat(newestPage2).extracting(TaskView::id).containsExactly(cancelled, filtered);
+        List<TaskView> newestPage3 = finishedViews(fixture, finishedTopic, FinishedQuery.ALL.after(newestPage2.getLast()), 2);
+        assertThat(newestPage3).extracting(TaskView::id).containsExactly(succeeded);
+
+        // Oldest-first walks chronologically with keyset cursor paging.
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ALL.oldestFirst(), 100)).containsExactlyElementsOf(oldestFirst);
+        List<TaskView> oldestPage1 = finishedViews(fixture, finishedTopic, FinishedQuery.ALL.oldestFirst(), 2);
+        assertThat(oldestPage1).extracting(TaskView::id).containsExactly(succeeded, filtered);
+        List<TaskView> oldestPage2 = finishedViews(fixture, finishedTopic, FinishedQuery.ALL.oldestFirst().after(oldestPage1.getLast()), 2);
+        assertThat(oldestPage2).extracting(TaskView::id).containsExactly(cancelled, failed);
+
+        TaskView view = finishedViews(fixture, finishedTopic, FinishedQuery.ids(List.of(succeeded)), 10).getFirst();
+        assertThat(view.topic()).isEqualTo("finished-topic");
+        assertThat(view.state()).isEqualTo("succeeded");
+        assertThat(view.finished()).isTrue();
+        assertThat(view.completedAt()).isNotNull();
+        assertThat(view.reference()).isEqualTo("case-42");
+        assertThat(view.headers()).containsEntry("tenant", "north");
+
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ALL.inOutcomes(Outcome.SUCCEEDED), 10)).containsExactly(succeeded);
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ALL.inOutcomes(Outcome.FILTERED, Outcome.CANCELLED), 10))
+            .containsExactly(cancelled, filtered);
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ALL.inOutcomes(Outcome.REDUNDANT), 10)).containsExactly(redundant);
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ALL.withIdentifier("succeeded"), 10)).containsExactly(succeeded);
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ALL.withReference("case-42"), 10)).containsExactly(succeeded);
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ALL.withHeader("tenant", "north"), 10)).containsExactly(succeeded);
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ALL.withHeader("tenant", "south"), 10)).isEmpty();
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ids(List.of(filtered, 999_999L)), 10)).containsExactly(filtered);
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ALL.withError("gave up"), 10)).containsExactly(failed);
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ALL.withIdentifier("succeeded").inOutcomes(Outcome.FAILED), 10))
+            .as("every condition holds").isEmpty();
+
+        Instant now = fixture.store().clock().instant();
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ALL.createdBetween(now.minus(Duration.ofHours(1)), now.plus(Duration.ofHours(1))), 10))
+            .containsExactlyElementsOf(newestFirst);
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ALL.createdBetween(now.plus(Duration.ofHours(1)), null), 10)).isEmpty();
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ALL.completedBetween(now.minus(Duration.ofHours(1)), now.plus(Duration.ofHours(1))), 10))
+            .containsExactlyElementsOf(newestFirst);
+        assertThat(finished(fixture, finishedTopic, FinishedQuery.ALL.completedBetween(null, now.minus(Duration.ofHours(1))), 10)).isEmpty();
+    }
+
+    @Test
+    void finished_tasks_pages_a_topic_with_existing_history_via_index() throws SQLException {
+        StoreFixture fixture = setUp();
+        long recent = StoreFixture.id(fixture.push(topic, Insertion.APPEND, NewTask.builder("recent-id")
+            .reference("ref-indexed").build()).getFirst());
+        fixture.complete(topic, node, byId(fixture.claim(topic, node), recent), StoreFixture.succeeded());
+
+        // Exercises the topic's own history (including DrainedQueue's 2,000 ballast rows under PlanAudit).
+        List<TaskView> newest = finishedViews(fixture, topic, FinishedQuery.ALL, 5);
+        assertThat(newest).isNotEmpty();
+        if (newest.size() == 5) {
+            assertThat(finishedViews(fixture, topic, FinishedQuery.ALL.after(newest.getLast()), 5)).isNotEmpty();
+        }
+        assertThat(finishedViews(fixture, topic, FinishedQuery.ALL.oldestFirst(), 5)).isNotEmpty();
+        assertThat(finishedViews(fixture, topic, FinishedQuery.ALL.inOutcomes(Outcome.SUCCEEDED), 5)).isNotEmpty();
+        assertThat(finished(fixture, topic, FinishedQuery.ALL.withReference("ref-indexed"), 5)).containsExactly(recent);
+        assertThat(finished(fixture, topic, FinishedQuery.ALL.withIdentifier("recent-id"), 5)).containsExactly(recent);
     }
 
     @Test

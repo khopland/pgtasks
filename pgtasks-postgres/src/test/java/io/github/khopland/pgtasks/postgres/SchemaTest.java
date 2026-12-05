@@ -113,7 +113,7 @@ class SchemaTest {
             .extracting(row -> (String) row.getFirst())
             .contains(
                 "queue_ready_idx", "queue_identifier_idx", "queue_due_idx", "queue_active_idx", "queue_dedup_idx", "queue_reference_idx",
-                "task_identifier_idx", "task_reference_idx", "task_root_idx", "task_created_brin", "task_completed_idx"
+                "task_identifier_idx", "task_reference_idx", "task_root_idx", "task_created_brin", "task_topic_completed_idx", "task_completed_idx"
             );
         assertThat((String) database.rows(sql("SELECT indexdef FROM pg_indexes WHERE indexname = 'queue_ready_idx'")).getFirst().getFirst())
             .contains("(topic_id, priority DESC, task_id) WHERE (state = 'ready'");

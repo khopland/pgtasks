@@ -102,8 +102,37 @@ class TaskHttpServerTest {
             // Mutating action: pause + resume + cancel
             assertThat(send("POST", base + "/api/topics/work/pause", "{}").status()).isEqualTo(200);
             assertThat(send("POST", base + "/api/topics/work/resume", "{}").status()).isEqualTo(200);
-            JsonNode cancelled = json.readTree(send("POST", base + "/api/topics/work/cancel", "{\"ids\": \"" + taskId + "\"}").body());
-            assertThat(cancelled.path("cancelled").asInt()).isEqualTo(1);
+            long secondId = engine.tasks().independently().push(WORK, Insertion.APPEND,
+                Creation.of("id-2", "second-payload").withDelay(Duration.ofHours(1))).id();
+            JsonNode cancelled = json.readTree(send("POST", base + "/api/topics/work/cancel",
+                "{\"ids\": \"" + taskId + "," + secondId + "\"}").body());
+            assertThat(cancelled.path("cancelled").asInt()).isEqualTo(2);
+
+            // Finished tasks: newest-first by default, opaque cursor paging, oldest-first option, and validation
+            JsonNode page1 = json.readTree(send("GET", base + "/api/topics/work/finished?limit=1", null).body());
+            assertThat(page1.path("order").asString()).isEqualTo("newest");
+            assertThat(page1.path("tasks").size()).isOne();
+            assertThat(page1.path("tasks").get(0).path("id").asLong()).isEqualTo(secondId);
+            assertThat(page1.path("tasks").get(0).path("state").asString()).isEqualTo("cancelled");
+            assertThat(page1.path("tasks").get(0).path("finished").asBoolean()).isTrue();
+            assertThat(page1.path("tasks").get(0).path("payload").asString()).isEqualTo(TaskHttpHandler.HIDDEN);
+            String nextCursor = page1.path("next").asString();
+            assertThat(nextCursor).isNotBlank();
+
+            JsonNode page2 = json.readTree(send("GET", base + "/api/topics/work/finished?limit=1&cursor=" + nextCursor, null).body());
+            assertThat(page2.path("tasks").size()).isOne();
+            assertThat(page2.path("tasks").get(0).path("id").asLong()).isEqualTo(taskId);
+            assertThat(page2.path("next").isNull()).isTrue();
+
+            JsonNode oldest = json.readTree(send("GET", base + "/api/topics/work/finished?order=oldest&outcome=cancelled&identifier=id-1", null).body());
+            assertThat(oldest.path("order").asString()).isEqualTo("oldest");
+            assertThat(oldest.path("tasks").size()).isOne();
+            assertThat(oldest.path("tasks").get(0).path("id").asLong()).isEqualTo(taskId);
+            assertThat(json.readTree(send("GET", base + "/api/topics/work/finished?outcome=succeeded", null).body())
+                .path("tasks").size()).isZero();
+            assertThat(send("GET", base + "/api/topics/work/finished?outcome=nonsense", null).status()).isEqualTo(400);
+            assertThat(send("GET", base + "/api/topics/work/finished?order=sideways", null).status()).isEqualTo(400);
+            assertThat(send("GET", base + "/api/topics/work/finished?cursor=not-a-cursor", null).status()).isEqualTo(400);
         }
     }
 

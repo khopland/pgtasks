@@ -37,6 +37,7 @@ import io.github.khopland.pgtasks.Ordering;
 import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.Pushed;
 import io.github.khopland.pgtasks.Retention;
+import io.github.khopland.pgtasks.admin.FinishedQuery;
 import io.github.khopland.pgtasks.admin.NodeView;
 import io.github.khopland.pgtasks.admin.QueueCounts;
 import io.github.khopland.pgtasks.admin.QueueState;
@@ -871,6 +872,24 @@ public final class InMemoryTaskStore implements TaskStore {
                 row.headers(), row.createdAt(), errorKey(row.error()), row.firstFailedAt()))
             .sorted(Comparator.comparingLong(Rows.Queued::taskId))
             .limit(limit)
+            .toList();
+    }
+
+    @Override
+    public List<TaskView> finished(StoreTransaction transaction, int topicId, FinishedQuery query, int limit) {
+        memory(transaction);
+        if (limit < 1) {
+            return List.of();
+        }
+        Comparator<Rows.Task> ascending = Comparator.comparing(Rows.Task::completedAt).thenComparingLong(Rows.Task::id);
+        Comparator<Rows.Task> order = query.order() == FinishedQuery.Order.NEWEST_FIRST ? ascending.reversed() : ascending;
+        return tasks.values().stream()
+            .filter(row -> row.topicId() == topicId)
+            .filter(row -> query.matches(row.id(), row.identifier(), row.reference(), Outcome.of(row.outcome()),
+                row.headers(), row.createdAt(), errorKey(row.error()), row.completedAt()))
+            .sorted(order)
+            .limit(limit)
+            .map(this::finishedView)
             .toList();
     }
 
