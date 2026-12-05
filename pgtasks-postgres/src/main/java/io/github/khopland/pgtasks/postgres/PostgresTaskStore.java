@@ -2346,7 +2346,7 @@ public final class PostgresTaskStore implements TaskStore {
                    q.attempt, q.run_at, q.priority, q.node_id, q.failures, q.first_failed_at,
                    q.reference, q.parent_id, q.root_id, q.payload, q.payload_type, NULL::text AS output,
                    q.error::text AS error, NULL::text AS previous_outcome, q.created_at, NULL::timestamptz AS completed_at,
-                   q.headers::text AS headers
+                   q.headers::text AS headers, q.expires_at
             FROM pgtasks.queue q
             """ : """
             SELECT tp.name AS topic, t.id, t.identifier, t.outcome::text AS state, true AS finished,
@@ -2354,7 +2354,7 @@ public final class PostgresTaskStore implements TaskStore {
                    0 AS failures, NULL::timestamptz AS first_failed_at,
                    t.reference, t.parent_id, t.root_id, t.payload, t.payload_type, t.output,
                    t.error::text AS error, t.previous_outcome::text AS previous_outcome, t.created_at, t.completed_at,
-                   t.headers::text AS headers
+                   t.headers::text AS headers, NULL::timestamptz AS expires_at
             FROM pgtasks.""" + table + " t\n");
         builder.append("JOIN pgtasks.topic tp ON tp.id = ").append(alias).append(".topic_id\n");
         builder.append("WHERE ").append(alias).append(".topic_id = ANY (ARRAY(SELECT id FROM pgtasks.topic))\n");
