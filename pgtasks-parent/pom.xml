@@ -428,6 +428,9 @@
               (<exclude>io.github.khopland.pgtasks.Foo#bar(java.lang.String)</exclude>).
             -->
             <excludes>
+              <exclude>io.github.khopland.pgtasks.Decision$Failed#Decision$Failed(java.lang.String,java.lang.Throwable)</exclude>
+              <exclude>io.github.khopland.pgtasks.engine.Retry#deadLetterAt()</exclude>
+              <exclude>io.github.khopland.pgtasks.engine.Retry#notCounting()</exclude>
               <!-- A store must expire task deadlines; see CHANGELOG [Unreleased]. -->
               <exclude>io.github.khopland.pgtasks.spi.TaskStore#expireTasks(io.github.khopland.pgtasks.spi.StoreTransaction,int)</exclude>
             </excludes>

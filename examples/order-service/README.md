@@ -20,7 +20,7 @@ orders.reconcile: about every minute, once per cluster (each run pushes the next
 
 | Topic | Handler | Settings |
 |---|---|---|
-| `orders.payment` | gateway call per task, `decideConcurrently(16)`; 5xx/timeout → `failed`, not counted (`Retry.notCounting`), 429 → `later(Retry-After)`, 402 → cancel | dedup key `pay:<id>`, backoff 2 s..1 min, gives up after 1 h (YAML) |
+| `orders.payment` | gateway call per task, `decideConcurrently(16)`; 5xx/timeout → `failed`, not counted (`Retry.notCounting`), 429 → `failed(e, Retry-After)`, not counted either, 402 → cancel | dedup key `pay:<id>`, backoff 2 s..1 min, gives up after 1 h (YAML) |
 | `orders.stock` | stock reservation in our own tables, staged in a `BatchResource` (`StagedWrites`) | |
 | `orders.ship` | carrier call once the order is paid and reserved (`later(2 s)` until then); 422 → `failed` (3 attempts, then dead letter) | |
 | `customer.notify` | mailer call | `SINGULAR_BY_IDENTIFIER` per customer, dedup keys |

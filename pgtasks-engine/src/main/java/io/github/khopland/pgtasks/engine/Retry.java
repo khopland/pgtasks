@@ -8,9 +8,12 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.random.RandomGenerator;
 
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * How failed attempts are retried: exponential backoff with jitter, until the task has used up
@@ -28,8 +31,15 @@ import org.jspecify.annotations.Nullable;
  * A short outage then costs a few quick retries, a long one a retry every half hour, and a task
  * that fails because of a bug runs again once the fix is deployed, as long as that is within the
  * budget.
+ *
+ * <p>Failures can be classified by type ({@link #notCounting(Class[])}, {@link #deadLetterAt(Class[])})
+ * or by a test of the exception ({@link #notCountingWhen}, {@link #deadLetterWhen}), such as of an
+ * HTTP status or an SQLState. Two policies are equal when their settings are and they classify by
+ * the same types and the same test instances: a lambda is equal only to itself.
  */
 public final class Retry {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(Retry.class);
 
     /** Marker for a retry policy with no fixed attempt limit. */
     public static final int FOREVER = Integer.MAX_VALUE;
@@ -43,8 +53,8 @@ public final class Retry {
     private final Duration max;
     private final double jitter;
     private final @Nullable Duration budget;
-    private final List<Class<? extends Throwable>> notCounting;
-    private final List<Class<? extends Throwable>> deadLetterAt;
+    private final List<Predicate<? super Throwable>> notCounting;
+    private final List<Predicate<? super Throwable>> deadLetter;
 
     /** What a failure means for its task. */
     enum Kind {
@@ -57,11 +67,11 @@ public final class Retry {
     }
 
     private Retry(int maxAttempts, Duration initial, double multiplier, Duration max, double jitter, @Nullable Duration budget,
-                  List<Class<? extends Throwable>> notCounting, List<Class<? extends Throwable>> deadLetterAt) {
+                  List<Predicate<? super Throwable>> notCounting, List<Predicate<? super Throwable>> deadLetter) {
         Objects.requireNonNull(initial, "initial");
         Objects.requireNonNull(max, "max");
-        List<Class<? extends Throwable>> copiedNotCounting = List.copyOf(notCounting);
-        List<Class<? extends Throwable>> copiedDeadLetterAt = List.copyOf(deadLetterAt);
+        List<Predicate<? super Throwable>> copiedNotCounting = List.copyOf(notCounting);
+        List<Predicate<? super Throwable>> copiedDeadLetter = List.copyOf(deadLetter);
         if (maxAttempts < 1) {
             throw new IllegalArgumentException("maxAttempts must be at least 1");
         }
@@ -94,7 +104,7 @@ public final class Retry {
         this.jitter = jitter;
         this.budget = budget;
         this.notCounting = copiedNotCounting;
-        this.deadLetterAt = copiedDeadLetterAt;
+        this.deadLetter = copiedDeadLetter;
     }
 
     /** Counted attempts before the task is dead-lettered; {@link #FOREVER} for never, which a time budget also has. */
@@ -127,16 +137,6 @@ public final class Retry {
         return budget;
     }
 
-    /** Failures caused by these types, anywhere in the cause chain, are retried with backoff without using up an attempt. */
-    public List<Class<? extends Throwable>> notCounting() {
-        return notCounting;
-    }
-
-    /** Failures caused by these types go straight to the dead letters, checked before {@link #notCounting()}. */
-    public List<Class<? extends Throwable>> deadLetterAt() {
-        return deadLetterAt;
-    }
-
     /** 10 s, doubling to a 30 min cap, with 20 % jitter; gives up after 7 days (about 343 attempts). */
     public static Retry standard() {
         return exponential(Duration.ofSeconds(10), Duration.ofMinutes(30));
@@ -157,55 +157,93 @@ public final class Retry {
 
     /** Keeps trying for this long after the first failure, then dead-letters the task. */
     public Retry giveUpAfter(Duration budget) {
-        return new Retry(1, initial, multiplier, max, jitter, Objects.requireNonNull(budget, "budget"), notCounting, deadLetterAt);
+        return new Retry(1, initial, multiplier, max, jitter, Objects.requireNonNull(budget, "budget"), notCounting, deadLetter);
     }
 
     /** Never gives up: a failing task retries at the capped backoff until it succeeds. */
     public Retry forever() {
-        return new Retry(FOREVER, initial, multiplier, max, jitter, null, notCounting, deadLetterAt);
+        return new Retry(FOREVER, initial, multiplier, max, jitter, null, notCounting, deadLetter);
     }
 
     /** Gives up after this many counted attempts. */
     public Retry attempts(int maxAttempts) {
-        return new Retry(maxAttempts, initial, multiplier, max, jitter, null, notCounting, deadLetterAt);
+        return new Retry(maxAttempts, initial, multiplier, max, jitter, null, notCounting, deadLetter);
     }
 
     /** How much each backoff grows over the one before, 2 by default. */
     public Retry withMultiplier(double multiplier) {
-        return new Retry(maxAttempts, initial, multiplier, max, jitter, budget, notCounting, deadLetterAt);
+        return new Retry(maxAttempts, initial, multiplier, max, jitter, budget, notCounting, deadLetter);
     }
 
     /** The share of each backoff that is random, 0 to 1; 0.2 by default. */
     public Retry withJitter(double jitter) {
-        return new Retry(maxAttempts, initial, multiplier, max, jitter, budget, notCounting, deadLetterAt);
+        return new Retry(maxAttempts, initial, multiplier, max, jitter, budget, notCounting, deadLetter);
     }
 
     /** Another ramp, keeping how the policy gives up; a time budget is worked out again. */
     public Retry withBackoff(Duration first, Duration cap) {
-        return new Retry(maxAttempts, first, multiplier, cap, jitter, budget, notCounting, deadLetterAt);
+        return new Retry(maxAttempts, first, multiplier, cap, jitter, budget, notCounting, deadLetter);
     }
 
     /**
-     * Failures caused by these types don't use up an attempt: a connection refused, a timeout,
-     * anything that says a downstream system is down rather than the task is wrong.
+     * Failures caused by these types, anywhere in the cause chain, don't use up an attempt: a
+     * connection refused, a timeout, anything that says a downstream system is down rather than
+     * the task is wrong. They are retried with backoff.
      */
     @SafeVarargs
     public final Retry notCounting(Class<? extends Throwable>... types) {
-        return new Retry(maxAttempts, initial, multiplier, max, jitter, budget, append(notCounting, types), deadLetterAt);
-    }
-
-    /** Failures caused by these types dead-letter the task at once, such as bad input. */
-    @SafeVarargs
-    public final Retry deadLetterAt(Class<? extends Throwable>... types) {
-        return new Retry(maxAttempts, initial, multiplier, max, jitter, budget, notCounting, append(deadLetterAt, types));
+        return new Retry(maxAttempts, initial, multiplier, max, jitter, budget, append(notCounting, instancesOf(types)), deadLetter);
     }
 
     /**
-     * What a failure with this cause means, by the types anywhere in its cause chain. A payload
+     * Failures with an exception anywhere in their cause chain that passes the test don't use up
+     * an attempt, as with {@link #notCounting(Class[])}:
+     *
+     * <pre>
+     * Retry.standard().notCountingWhen(e -&gt; e instanceof HttpStatusCodeException http
+     *     &amp;&amp; (http.getStatusCode().value() == 429 || http.getStatusCode().is5xxServerError()))
+     * </pre>
+     *
+     * A test that throws counts as not passing. A lambda is equal only to itself, and so is a
+     * policy with one; see {@link Retry}.
+     */
+    public Retry notCountingWhen(Predicate<? super Throwable> test) {
+        return new Retry(maxAttempts, initial, multiplier, max, jitter, budget, append(notCounting, List.of(Objects.requireNonNull(test, "test"))),
+            deadLetter);
+    }
+
+    /**
+     * Failures caused by these types, anywhere in the cause chain, dead-letter the task at once,
+     * such as bad input. Checked before the failures that don't count.
+     */
+    @SafeVarargs
+    public final Retry deadLetterAt(Class<? extends Throwable>... types) {
+        return new Retry(maxAttempts, initial, multiplier, max, jitter, budget, notCounting, append(deadLetter, instancesOf(types)));
+    }
+
+    /**
+     * Failures with an exception anywhere in their cause chain that passes the test dead-letter
+     * the task at once, as with {@link #deadLetterAt(Class[])}, and before the failures that don't
+     * count:
+     *
+     * <pre>
+     * Retry.standard().deadLetterWhen(e -&gt; e instanceof HttpStatusCodeException http &amp;&amp; http.getStatusCode().value() == 400)
+     * </pre>
+     *
+     * A test that throws counts as not passing. A lambda is equal only to itself, and so is a
+     * policy with one; see {@link Retry}.
+     */
+    public Retry deadLetterWhen(Predicate<? super Throwable> test) {
+        return new Retry(maxAttempts, initial, multiplier, max, jitter, budget, notCounting,
+            append(deadLetter, List.of(Objects.requireNonNull(test, "test"))));
+    }
+
+    /**
+     * What a failure with this cause means, by the exceptions anywhere in its cause chain. A payload
      * the codec can't decode is always dead-lettered at once: retrying won't change it.
      */
     Kind classify(@Nullable Throwable cause) {
-        if (cause instanceof UndecodablePayload || matches(cause, deadLetterAt)) {
+        if (cause instanceof UndecodablePayload || matches(cause, deadLetter)) {
             return Kind.DEAD_LETTER;
         }
         return matches(cause, notCounting) ? Kind.NOT_COUNTED : Kind.COUNTED;
@@ -219,11 +257,14 @@ public final class Retry {
         return initial.isZero() ? standard().backoff(failures, random) : backoff(failures, random);
     }
 
-    private static boolean matches(@Nullable Throwable cause, List<Class<? extends Throwable>> types) {
+    private static boolean matches(@Nullable Throwable cause, List<Predicate<? super Throwable>> tests) {
+        if (tests.isEmpty()) {
+            return false;
+        }
         Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
         for (Throwable current = cause; current != null && seen.add(current); current = current.getCause()) {
-            for (Class<? extends Throwable> type : types) {
-                if (type.isInstance(current)) {
+            for (Predicate<? super Throwable> test : tests) {
+                if (passes(test, current)) {
                     return true;
                 }
             }
@@ -231,13 +272,45 @@ public final class Retry {
         return false;
     }
 
-    @SafeVarargs
-    private static List<Class<? extends Throwable>> append(List<Class<? extends Throwable>> list, Class<? extends Throwable>... more) {
-        List<Class<? extends Throwable>> all = new ArrayList<>(list);
-        for (Class<? extends Throwable> type : more) {
-            all.add(Objects.requireNonNull(type, "type"));
+    /**
+     * Whether the exception passes the test; not if the test throws. The engine classifies a
+     * failure while it builds the batch's completion, where an exception would lose it.
+     */
+    private static boolean passes(Predicate<? super Throwable> test, Throwable exception) {
+        try {
+            return test.test(exception);
+        } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            LOGGER.warn("A retry classification test threw on a {}; taken as not matching", exception.getClass().getName(), e);
+            return false;
         }
+    }
+
+    @SafeVarargs
+    private static List<Predicate<? super Throwable>> instancesOf(Class<? extends Throwable>... types) {
+        List<Predicate<? super Throwable>> tests = new ArrayList<>();
+        for (Class<? extends Throwable> type : types) {
+            tests.add(new InstanceOf(Objects.requireNonNull(type, "type")));
+        }
+        return tests;
+    }
+
+    private static List<Predicate<? super Throwable>> append(List<Predicate<? super Throwable>> list, List<Predicate<? super Throwable>> more) {
+        List<Predicate<? super Throwable>> all = new ArrayList<>(list);
+        all.addAll(more);
         return all;
+    }
+
+    /** The test {@link #notCounting(Class[])} and {@link #deadLetterAt(Class[])} add: equal by type, unlike a lambda. */
+    private record InstanceOf(Class<? extends Throwable> type) implements Predicate<Throwable> {
+        @Override
+        public boolean test(Throwable exception) {
+            return type.isInstance(exception);
+        }
+
+        @Override
+        public String toString() {
+            return type.getName();
+        }
     }
 
     /** Whether the policy never gives up: no limit on attempts and no time budget. */
@@ -338,18 +411,18 @@ public final class Retry {
             && Double.compare(jitter, that.jitter) == 0
             && Objects.equals(budget, that.budget)
             && notCounting.equals(that.notCounting)
-            && deadLetterAt.equals(that.deadLetterAt);
+            && deadLetter.equals(that.deadLetter);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(maxAttempts, initial, multiplier, max, jitter, budget, notCounting, deadLetterAt);
+        return Objects.hash(maxAttempts, initial, multiplier, max, jitter, budget, notCounting, deadLetter);
     }
 
     @Override
     public String toString() {
         return "Retry[maxAttempts=" + maxAttempts + ", initial=" + initial + ", multiplier=" + multiplier
             + ", max=" + max + ", jitter=" + jitter + ", budget=" + budget
-            + ", notCounting=" + notCounting + ", deadLetterAt=" + deadLetterAt + "]";
+            + ", notCounting=" + notCounting + ", deadLetter=" + deadLetter + "]";
     }
 }

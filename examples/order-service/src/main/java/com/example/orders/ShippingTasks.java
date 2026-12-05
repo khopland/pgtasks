@@ -106,7 +106,7 @@ class ShippingTasks {
                                 .withDedupKey("notify:" + id + ":feedback"));
                             return Decision.success(tracking);
                         } catch (Throttled throttled) {
-                            return Decision.later(throttled.retryAfter());
+                            return Decision.failed(throttled, throttled.retryAfter());   // not counted, retried after Retry-After at the earliest
                         } catch (Unavailable unavailable) {
                             return Decision.failed(unavailable);
                         } catch (Declined | Rejected refused) {
@@ -118,7 +118,7 @@ class ShippingTasks {
             });
         }, options -> options
             .resources(writes)
-            .retry(Retry.standard().attempts(3).withBackoff(Duration.ofSeconds(2), Duration.ofSeconds(10)).notCounting(Unavailable.class))
+            .retry(Retry.standard().attempts(3).withBackoff(Duration.ofSeconds(2), Duration.ofSeconds(10)).notCounting(Unavailable.class, Throttled.class))
             .concurrency(2)
             .batchSize(32));
     }

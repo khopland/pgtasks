@@ -14,6 +14,18 @@ applies itself.
 
 ### Added
 
+- `Retry.deadLetterWhen(Predicate<? super Throwable>)` and `Retry.notCountingWhen(Predicate<? super Throwable>)`:
+  classify failures by a test of the exception, such as an HTTP status or an SQLState on one
+  exception class, not only by type. Tests run over the cause chain like the type lists, dead
+  letters first; a test that throws counts as not matching and is logged, so it can't lose the
+  batch's completion. A policy with a test is equal only to one with the same test instance;
+  policies with types alone keep value equality.
+- `Decision.failed(Throwable, Duration atLeast)` and `Decision.failed(String, Duration atLeast)`:
+  a failure that retries no sooner than `atLeast`, such as an upstream's `Retry-After`. It is
+  classified, recorded and counted (or not) like any failure, so a 429 keeps its error and the
+  failure streak, which `later(Retry-After)` dropped; the retry waits the longer of the policy's
+  backoff and `atLeast`, and dead-letters when no attempts are left or the time budget would be
+  passed. Merging two failures keeps the first, with the longer minimum delay.
 - Task deadlines: `Creation.withTtl(Duration)` (counted from the push) and
   `Creation.withExpiresAt(Instant)` (by the store's clock). A task no node has claimed by its
   deadline never runs: the housekeeping leader sweeps it out of the queue as the new
@@ -28,8 +40,17 @@ applies itself.
   `expired` value of `pgtasks.task_outcome`, and `expires_at` at the end of `pgtasks.task_view`.
 - `OutcomeRollup` counts expired tasks (`Counts.expired()`); it still reads rollups stored by 0.3.x.
 
+
 ### Changed
 
+- **Breaking:** `Decision.Failed` gains a third component, `@Nullable Duration atLeast`; the
+  two-argument constructor `Decision.Failed(String, Throwable)` is gone. Create failures with the
+  `Decision.failed(...)` factories.
+- **Breaking:** `Retry.notCounting()` and `Retry.deadLetterAt()` (the accessors listing the types)
+  are removed: a policy now classifies by tests, which a list of types can't show. The
+  `notCounting(Class...)` and `deadLetterAt(Class...)` builders are unchanged.
+- The order-service example and the docs answer a 429 with `failed(e, retryAfter)` and
+  `notCounting`, instead of `later(retryAfter)`.
 - `Outcome` and `TaskObserver.Result` have a new `EXPIRED` constant: a `switch` that covers every
   constant needs a case for it.
 - `TaskStore.expireTasks(StoreTransaction, int)` is a new abstract SPI method that a custom store
