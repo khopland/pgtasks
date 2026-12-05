@@ -253,8 +253,9 @@ The `tasks` health indicator is UP while the engine runs and its heartbeat is on
 DOWN if the heartbeat is late or the database can't be reached, and OUT_OF_SERVICE before start
 and after stop. Its details show leadership, notifications, claims stuck past their deadline,
 topics an extension's claim gate holds back (`held`: an open circuit breaker at once,
-with its `reason`; a rate limit once the topic has gone a poll interval without a claim) and jobs
-whose last run failed (`failingJobs`), without changing the status.
+with its `reason`; a rate limit once the topic has gone a poll interval without a claim), jobs
+whose last run failed (`failingJobs`), and the topics this node leaves to other deployments
+(`notProcessing`, from `pgtasks.processing.*`), without changing the status.
 
 A claim is stuck when its handler ignored cancellation after the batch deadline: Java can't stop
 the thread, so its tasks stay active, and their concurrency taken, until it ends, rather than
@@ -804,6 +805,8 @@ them from the starter's metadata.
 | Property | Default | What |
 |---|---|---|
 | `pgtasks.enabled` | `true` | `false` for a node that only pushes: it applies the schema and registers its topics, but claims nothing, runs no housekeeping and listens for no notifications. |
+| `pgtasks.processing.include` | none (every topic) | Processes only these registered topics: names, or patterns with `*` such as `reports.*`. The others stay registered and take pushes; see [one application, several deployments](patterns.md#one-application-several-deployments). |
+| `pgtasks.processing.exclude` | none | Doesn't process these registered topics (names or patterns); wins over `include`. An entry of either that matches no topic fails startup. |
 | `pgtasks.store` | `postgres` | `memory` keeps the tasks in memory, for local runs and tests ([Testing](testing.md#spring)). Never chosen on its own. |
 | `pgtasks.schema-mode` | `migrate` | `migrate`, `validate` or `none`; see [the schema](#the-schema). |
 | `pgtasks.schema` | `pgtasks` | The schema the tasks live in; see [naming the schema](#naming-the-schema). |

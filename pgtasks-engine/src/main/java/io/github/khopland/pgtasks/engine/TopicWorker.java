@@ -44,6 +44,7 @@ final class TopicWorker<T> {
     private final Signal signal = new Signal();
     private final Signal stopSignal = new Signal();
     private final ExecutorService batches;
+    private final TesterControls controls;
     private volatile boolean running, stopping;
     private @Nullable Thread poller;
 
@@ -58,20 +59,32 @@ final class TopicWorker<T> {
     private volatile long signalsAtEmptyClaim;
     /** The gate holding claims back now, why, since when, and until when it said, by the store's clock; null while claims go ahead. */
     private volatile @Nullable Held held;
+    /** The last claim a {@link TaskTester} held back, or -1. */
+    private volatile long lastHeldClaim = -1;
 
     private record Held(String gate, @Nullable String reason, Instant since, Instant until) {
     }
 
     TopicWorker(Topic<T> topic, int topicId, EngineCore core) {
+        this(topic, topicId, core, new TesterControls());
+    }
+
+    TopicWorker(Topic<T> topic, int topicId, EngineCore core, TesterControls controls) {
         this.topic = topic;
         this.topicId = topicId;
         this.core = core;
+        this.controls = controls;
         this.permits = new Semaphore(topic.settings().concurrency());
         this.batches = Executors.newThreadPerTaskExecutor(core.threads().get().name("pgtasks-" + topic.ref().name() + "-", 0).factory());
     }
 
     Topic<T> topic() {
         return topic;
+    }
+
+    /** What a {@link TaskTester} changes on this node's workers. */
+    TesterControls controls() {
+        return controls;
     }
 
     int topicId() {
@@ -117,6 +130,19 @@ final class TopicWorker<T> {
             boolean dispatched = false;
             long signalsBefore = signal.count();
             long claim = claims.incrementAndGet();
+            if (controls.holds(topic.ref().name())) {
+                // A TaskTester holds this topic back on this node: counts as having found nothing.
+                release();
+                signalsAtEmptyClaim = signalsBefore;
+                lastEmptyClaim = claim;
+                lastHeldClaim = claim;
+                try {
+                    signal.await(topic.settings().pollInterval());
+                } catch (InterruptedException e) {
+                    return;
+                }
+                continue;
+            }
             int limit = topic.settings().batchSize();
             boolean probing = false;
             Duration gateWait = Duration.ZERO;
@@ -305,6 +331,14 @@ final class TopicWorker<T> {
 
     long claims() {
         return claims.get();
+    }
+
+    /**
+     * Whether a claim started after {@code mark} was held back by a {@link TaskTester}: no claim
+     * this worker started before the hold is still under way.
+     */
+    boolean heldSince(long mark) {
+        return lastHeldClaim > mark;
     }
 
     long claimedTasks() {

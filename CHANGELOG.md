@@ -39,7 +39,23 @@ applies itself.
 - Schema version 2: `pgtasks.queue.expires_at`, the partial index `queue_expires_idx`, the
   `expired` value of `pgtasks.task_outcome`, and `expires_at` at the end of `pgtasks.task_view`.
 - `OutcomeRollup` counts expired tasks (`Counts.expired()`); it still reads rollups stored by 0.3.x.
-
+- Choose which topics a node processes, for one application deployed as several worker pools:
+  `TaskEngineBuilder.includeTopics(...)` / `excludeTopics(...)` and the Spring properties
+  `pgtasks.processing.include` / `pgtasks.processing.exclude` (topic names or `*` patterns such
+  as `reports.*`; exclude wins over include; an entry that matches no registered topic fails
+  startup). A topic left out stays registered and pushable and shows on the endpoint and
+  dashboard, but the node starts no worker for it: no claims and no wake-ups. Housekeeping and
+  extensions' jobs run as before. `TaskEngine.excludedTopics()` lists them, and the `tasks`
+  health indicator shows them as `notProcessing`. Under `processing` rather than `topics`,
+  whose keys are topic names.
+- `TaskTester.drainOnly(topic)` (and a timeout overload): drains a topic while every other topic's
+  workers are held back in memory, not paused in the store, and restored when it returns or
+  throws. `TaskTester.claimOnly(topic)` returns a `TaskTester.Hold` that does the same until
+  closed, so a test can push a step's input, drain it and inspect what it left queued downstream.
+- `TaskTester.deliverTwice(topic)` / `deliverOnce(topic)`: delivers each task of a topic twice,
+  throwing the first completion away just before it commits (after the handler, resources'
+  `review` and `beforeCommit`, and completion hooks ran), to prove handlers and batch resources
+  survive at-least-once delivery.
 
 ### Changed
 

@@ -515,6 +515,8 @@ final class BatchRun<T> {
         Set<String> targets = new LinkedHashSet<>();
         Set<Integer> ready = new LinkedHashSet<>();
         List<Runnable> observations = new ArrayList<>();
+        // Asked once, outside the transaction, so a retried transaction is lost the same way.
+        boolean lost = worker.controls().losesCompletion(topic.ref().name(), List.copyOf(claims.keySet()));
         try {
             core.transactRetrying("The completion of a batch in " + topic.ref(), transaction -> {
                 observations.clear();
@@ -532,8 +534,18 @@ final class BatchRun<T> {
                         hook.completing(completing);
                     }
                 }
+                if (lost) {
+                    throw new TesterControls.LostCompletion();
+                }
                 return null;
             });
+        } catch (TesterControls.LostCompletion e) {
+            // As if the node died just before the commit: nothing of the completion is kept, and
+            // the tasks are delivered again. Handed back at once, rather than after the node's expiry.
+            LOGGER.info("A TaskTester threw away the completion of a batch in {}; its tasks are delivered again", topic.ref());
+            release(claims, List.copyOf(claims.keySet()));
+            observation.released();
+            return;
         } catch (StaleClaimException stale) {
             LOGGER.warn("Discarded the completion of a batch in {}: {}", topic.ref(), stale.getMessage());
             release(claims, claims.keySet().stream().filter(id -> !stale.lost().contains(id)).toList());
