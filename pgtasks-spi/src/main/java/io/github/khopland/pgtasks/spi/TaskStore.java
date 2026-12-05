@@ -211,17 +211,18 @@ public interface TaskStore {
     }
 
     /**
-     * Expires up to {@code limit} unfinished, non-active tasks whose {@code expires_at} deadline
-     * has passed, earliest expiry first: they leave the queue and finish as {@link Outcome#EXPIRED}
-     * (written to history unless the topic configures {@code Retention.none()} for
-     * {@link Outcome#EXPIRED}). Active tasks are never touched. Tasks they held back under an
-     * ordering run next once their topics are woken.
+     * Expires up to {@code limit} tasks whose deadline ({@link NewTask#ttl()} or
+     * {@link NewTask#expiresAt()}) has passed by the store's clock before any node claimed them,
+     * earliest deadline first: they leave the queue and finish as {@link Outcome#EXPIRED} (written
+     * to history unless the topic configures {@code Retention.none()} for {@link Outcome#EXPIRED}),
+     * with no attempt taken. A claim clears the deadline, so a task that has started, whether it
+     * is running, retrying or a dead letter, never expires. Until it is swept, an expired task is
+     * not claimed, promoted, coalesced into or counted as holding back later tasks under an
+     * ordering; once swept, the store wakes the topics' workers when it commits.
      *
-     * @return the expired tasks, earliest expiry first
+     * @return the expired tasks, earliest deadline first
      */
-    default List<TaskView> expireTasks(StoreTransaction transaction, int limit) throws SQLException {
-        return List.of();
-    }
+    List<TaskView> expireTasks(StoreTransaction transaction, int limit) throws SQLException;
 
     /**
      * Requeues the active tasks of other nodes whose heartbeat is older than their own expiry, the
@@ -1006,12 +1007,15 @@ public interface TaskStore {
             return runAt;
         }
 
-        /** Relative time-to-live from push time before expiring, or null. */
+        /**
+         * How long after the push the task expires if no node has claimed it by then, or null;
+         * excludes {@link #expiresAt()}. A coalescing push sets the deadline afresh.
+         */
         public @Nullable Duration ttl() {
             return ttl;
         }
 
-        /** Absolute time when the task expires if not started in time, or null. */
+        /** When the task expires if no node has claimed it by then, by the store's clock, or null; excludes {@link #ttl()}. */
         public @Nullable Instant expiresAt() {
             return expiresAt;
         }
@@ -1544,7 +1548,7 @@ public interface TaskStore {
             return previousOutput;
         }
 
-        /** When this task was set to expire if not started in time, or null. */
+        /** The deadline the task had until this claim cleared it, or null if it had none. */
         public @Nullable Instant expiresAt() {
             return expiresAt;
         }

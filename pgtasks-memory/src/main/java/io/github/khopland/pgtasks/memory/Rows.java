@@ -123,6 +123,12 @@ final class Rows {
                 failures, firstFailedAt, expiries, reference, payload, payloadType, parentId, rootId, headers, error, createdAt, expiresAt);
         }
 
+        /** Claimed for the first time, or again: a deadline only applies until the task starts. */
+        Queued withoutDeadline() {
+            return new Queued(taskId, topicId, identifier, state, priority, runAt, attempt, nodeId, claimedAt, dedupKey,
+                failures, firstFailedAt, expiries, reference, payload, payloadType, parentId, rootId, headers, error, createdAt, null);
+        }
+
         /** One more failed run, counted or not. */
         Queued failedAt(Instant now, @Nullable String error) {
             return new Queued(taskId, topicId, identifier, state, priority, runAt, attempt, nodeId, claimedAt, dedupKey,

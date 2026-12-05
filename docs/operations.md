@@ -602,7 +602,7 @@ admin.tasks("assessment", stuck, 50);            // a page, lowest id first; nex
 
 ## Finished tasks
 
-A topic's finished history — `succeeded`, `filtered`, `failed`, `redundant`, and `cancelled` — lives
+A topic's finished history — `succeeded`, `filtered`, `failed`, `redundant`, `cancelled`, and `expired` — lives
 in append-only `pgtasks.task` (plus `pgtasks.task_archive` when partitioned history evacuates rows),
 so it has its own query (`FinishedQuery`) and endpoint (`GET .../topics/{topic}/finished`):
 
@@ -628,11 +628,11 @@ admin.finished("assessment", FinishedQuery.ALL.oldestFirst(), 50); // chronologi
 ## Retention, ephemeral topics, and partitioned history
 
 Unfinished tasks live in `pgtasks.queue` (self-contained, with no foreign key to history). Finished
-tasks are written once (append-only) to `pgtasks.task` on completion, cancellation, discard, or
-supersede.
+tasks are written once (append-only) to `pgtasks.task` on completion, cancellation, discard,
+supersede, or expiry.
 
 Finished tasks are maintained by the housekeeping leader, per topic and outcome, counted from
-completion: succeeded and cancelled after 30 days, filtered and redundant after 7, failed (discarded
+completion: succeeded and cancelled after 30 days, filtered, redundant and expired after 7, failed (discarded
 dead letters) never. Change it per topic with `options.retain(Outcome.SUCCEEDED, Retention.ofDays(90))`
 or sub-day durations like `Retention.of(Duration.ofHours(6))`, for every topic in `TaskGlobals`, or
 per environment with `pgtasks.topics.<t>.retain.succeeded: 90d` (or `6h`, `none`, `forever`).
@@ -640,8 +640,8 @@ A retention is from zero (`Retention.none()`) to a thousand years; `retainForeve
 keeps an outcome for good, and anything else fails the build.
 
 - **Ephemeral topics:** `options.ephemeral()` (or `pgtasks.topics.<t>.ephemeral: true`) sets
-  `Retention.none()` on `SUCCEEDED`, `FILTERED`, and `REDUNDANT`, so normal completions, filters,
-  and supersedes delete from `pgtasks.queue` without writing any row to `pgtasks.task`. `FAILED`
+  `Retention.none()` on `SUCCEEDED`, `FILTERED`, `REDUNDANT`, and `EXPIRED`, so normal completions,
+  filters, supersedes, and expiries delete from `pgtasks.queue` without writing any row to `pgtasks.task`. `FAILED`
   and `CANCELLED` keep their configured retention. Combining `ephemeral()` with
   `keepLastOutput(true)` still carries `previousOutput` across tasks via `pgtasks.identifier_state`
   with zero history rows; set `options.lastOutputRetention(Retention.ofDays(90))` (or

@@ -379,7 +379,8 @@ public final class InMemoryTaskStore implements TaskStore {
             .toList();
         List<ClaimedTask> claimed = new ArrayList<>(picked.size());
         for (Rows.Queued row : picked) {
-            Rows.Queued active = row.with(QueueState.ACTIVE, null, row.attempt() + 1, request.nodeId(), now);
+            // Started: the deadline no longer applies, through retries and dead letters alike.
+            Rows.Queued active = row.with(QueueState.ACTIVE, null, row.attempt() + 1, request.nodeId(), now).withoutDeadline();
             putQueued(memory, active);
             IdentifierOutput savedOutput = request.includePreviousOutput()
                 ? identifierState.get(new IdentifierKey(request.topicId(), row.identifier()))

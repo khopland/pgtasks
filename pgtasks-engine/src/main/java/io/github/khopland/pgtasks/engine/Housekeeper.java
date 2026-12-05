@@ -517,14 +517,17 @@ final class Housekeeper {
         EngineCore.transact(store, transaction -> store.deleteDeadNodes(transaction, FORGET_NODES_AFTER));
     }
 
-    /** Expires tasks past their deadline, then promotes everything due, a batch per transaction. */
+    /**
+     * Promotes everything due, a batch per transaction, then expires tasks past their deadline.
+     * Promotion skips expired tasks, so the order only means a failing sweep never holds it up.
+     */
     private void promote() throws Exception {
-        expireDeadlines.run();
         TaskStore.Promoted promoted;
         do {
             promoted = EngineCore.transact(store, transaction -> store.promoteDue(transaction, BATCH));
             promoted.topics().forEach(wake::accept);
         } while (promoted.tasks() == BATCH && leading());
+        expireDeadlines.run();
     }
 
     /**

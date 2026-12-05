@@ -355,7 +355,6 @@ public final class PostgresTaskStore implements TaskStore {
                 FROM pgtasks.queue o
                 WHERE o.expires_at IS NOT NULL
                   AND o.expires_at <= (SELECT clock_timestamp())
-                  AND o.state <> 'active'
                 ORDER BY o.expires_at
                 LIMIT :limit::integer
                 FOR UPDATE OF o SKIP LOCKED
@@ -1325,7 +1324,7 @@ public final class PostgresTaskStore implements TaskStore {
             : "";
         return """
             WITH picked AS MATERIALIZED (
-                SELECT c.ctid AS row
+                SELECT c.ctid AS row, c.task_id, c.expires_at
                 FROM pgtasks.queue c
                 WHERE c.topic_id = :topic::integer
                   AND c.state = 'ready'
@@ -1338,16 +1337,17 @@ public final class PostgresTaskStore implements TaskStore {
             ),
             claimed AS (
                 UPDATE pgtasks.queue q
-                SET state = 'active', node_id = :node::integer, attempt = q.attempt + 1, claimed_at = clock_timestamp()
+                SET state = 'active', node_id = :node::integer, attempt = q.attempt + 1, claimed_at = clock_timestamp(),
+                    expires_at = NULL
                 WHERE q.ctid = ANY (ARRAY(SELECT row FROM picked))
                 RETURNING q.task_id, q.identifier, q.attempt, q.priority, q.claimed_at, q.failures, q.first_failed_at,
-                          q.payload, q.payload_type, q.reference, q.parent_id, q.root_id, q.created_at, q.headers::text AS headers,
-                          q.expires_at
+                          q.payload, q.payload_type, q.reference, q.parent_id, q.root_id, q.created_at, q.headers::text AS headers
             )
             SELECT c.task_id, c.identifier, c.attempt, c.priority, c.claimed_at, c.failures, c.first_failed_at,
-                   c.payload, c.payload_type, c.reference, c.parent_id, c.root_id, c.created_at, c.headers, c.expires_at""" + previousColumn + """
+                   c.payload, c.payload_type, c.reference, c.parent_id, c.root_id, c.created_at, c.headers, p.expires_at""" + previousColumn + """
 
-            FROM claimed c""" + previousJoin + """
+            FROM claimed c
+            JOIN picked p ON p.task_id = c.task_id""" + previousJoin + """
 
             ORDER BY c.priority DESC, c.task_id
             """;
