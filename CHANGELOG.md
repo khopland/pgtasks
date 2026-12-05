@@ -91,6 +91,15 @@ break the API; the schema only ever moves forward, with migrations the store app
 
 ### Changed
 
+- **Breaking (pre-1.0) — Shared transport-agnostic `OperatorApi` in `pgtasks-http`:** Extracted the
+  shared operator REST core (`OperatorApi`, `OperatorCaller`, `OperatorAuthorizer`,
+  `OperatorResponse`) and moved `TaskOperation`, `TaskOperationRequest`, `TaskAuditEvent`, and
+  `TaskAuditListener` from `io.github.khopland.pgtasks.spring` into `io.github.khopland.pgtasks.http`.
+  `TaskHttpHandler`, `TaskDashboardApi`, and `TaskEndpoint` now delegate to `OperatorApi` as thin
+  transport adapters; standalone `TaskHttpServer` / `TaskHttpHandler` gain role-based authorization
+  and audit hooks, and redundant multi-argument positional overloads on `TaskEndpoint.readPart` and
+  `TaskEndpoint.act` were replaced with map-based programmatic overloads alongside the Actuator
+  `@ReadOperation` / `@WriteOperation` entry points.
 - **Breaking (pre-1.0) — Schema reset to `V001__tasks_schema.sql`:** Split `pgtasks.queue` and
   `pgtasks.task` cleanly into a hot, self-contained unfinished `queue` table (carrying `payload`,
   `payload_type`, `reference`, `parent_id`, `root_id`, `headers`, `error`, `created_at`, with no FK

@@ -4,10 +4,13 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Function;
 
+import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.github.khopland.pgtasks.engine.TaskEngine;
 
@@ -130,6 +133,30 @@ public final class TaskHttpServer implements AutoCloseable {
         /** When {@code true}, write actions return 403 and the dashboard hides write buttons; {@code false} by default. */
         public Builder readOnly(boolean readOnly) {
             handlerBuilder.readOnly(readOnly);
+            return this;
+        }
+
+        /** Custom authorization policy; replaces the default {@code showValues}/{@code readOnly} policy when set. */
+        public Builder authorizer(OperatorAuthorizer authorizer) {
+            handlerBuilder.authorizer(authorizer);
+            return this;
+        }
+
+        /** Resolves the {@link OperatorCaller} from each incoming HTTP exchange; defaults to {@link OperatorCaller#ANONYMOUS}. */
+        public Builder callerResolver(Function<HttpExchange, OperatorCaller> callerResolver) {
+            handlerBuilder.callerResolver(callerResolver);
+            return this;
+        }
+
+        /** Registers an audit listener notified of every mutating action and every denied request. */
+        public Builder auditListener(TaskAuditListener listener) {
+            handlerBuilder.auditListener(listener);
+            return this;
+        }
+
+        /** Registers multiple audit listeners in order. */
+        public Builder auditListeners(List<TaskAuditListener> listeners) {
+            handlerBuilder.auditListeners(listeners);
             return this;
         }
 

@@ -1,14 +1,14 @@
-package io.github.khopland.pgtasks.spring;
+package io.github.khopland.pgtasks.http;
 
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * A task's stored error as the endpoint shows it: an object, not JSON inside a string. The engine
- * stores a flat JSON object of strings ({@code type}, {@code message}, {@code stack}); anything
- * else, such as a plain text from a 1.x import, is shown as its {@code message}. Reading it needs
- * no JSON library, so the endpoint works without Jackson.
+ * A task's stored error as the operator API shows it: an object, not JSON inside a string. The
+ * engine stores a flat JSON object of strings ({@code type}, {@code message}, {@code stack});
+ * anything else is shown as its {@code message}. Reading it needs no JSON library, so
+ * {@link OperatorApi} works without Jackson.
  */
 final class StoredError {
 

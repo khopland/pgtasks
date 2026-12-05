@@ -4,39 +4,39 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.Principal;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
+import io.github.khopland.pgtasks.http.OperatorApi;
+import io.github.khopland.pgtasks.http.OperatorCaller;
+import io.github.khopland.pgtasks.http.OperatorResponse;
+
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-
 import org.jspecify.annotations.Nullable;
-import org.springframework.boot.actuate.endpoint.SecurityContext;
-import org.springframework.boot.actuate.endpoint.web.WebEndpointResponse;
 import org.springframework.web.HttpRequestHandler;
 import org.springframework.web.util.UriUtils;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * The tasks endpoint's operations at {@code <dashboard path>/api}, on the application's own port,
- * for {@code pgtasks.dashboard.api=dashboard}: when Actuator runs on a port the browser can't
- * reach. The same paths, bodies and answers as {@code /actuator/tasks}, because it calls
- * {@link TaskEndpoint}: values are hidden as {@code management.endpoint.tasks.show-values} says,
- * with the roles of the request's user. Its security is the
- * application's, like any other path.
+ * The tasks operator API at {@code <dashboard path>/api}, on the application's own port, for
+ * {@code pgtasks.dashboard.api=dashboard}: when Actuator runs on a port the browser can't reach.
+ * Delegates directly to {@link OperatorApi}, so every path, query parameter, authorization check,
+ * and audit record matches {@code /actuator/tasks} and {@code pgtasks-http}.
  */
 final class TaskDashboardApi implements HttpRequestHandler {
 
     private final String path;
-    private final TaskEndpoint endpoint;
+    private final OperatorApi api;
     private final JsonMapper json;
 
     /** @param path the API's path, without the context path, such as {@code /pgtasks/api} */
-    TaskDashboardApi(String path, TaskEndpoint endpoint, JsonMapper json) {
+    TaskDashboardApi(String path, OperatorApi api, JsonMapper json) {
         this.path = path;
-        this.endpoint = endpoint;
+        this.api = api;
         this.json = json;
     }
 
@@ -46,7 +46,7 @@ final class TaskDashboardApi implements HttpRequestHandler {
         String uri = request.getRequestURI();
         String rest = uri.startsWith(base) ? uri.substring(base.length()) : null;
         if (rest == null || !(rest.isEmpty() || rest.startsWith("/"))) {
-            write(response, new WebEndpointResponse<>(WebEndpointResponse.STATUS_NOT_FOUND));
+            write(response, OperatorResponse.status(404));
             return;
         }
         List<String> parts = new ArrayList<>();
@@ -57,59 +57,52 @@ final class TaskDashboardApi implements HttpRequestHandler {
         }
         response.setHeader("Cache-Control", "no-store");
         response.setHeader("X-Content-Type-Options", "nosniff");
+        String method = request.getMethod();
+        Map<String, String> query = query(request);
+        Map<String, Object> body;
         try {
-            write(response, dispatch(request, parts));
+            body = method.equals("POST") ? body(request) : Map.of();
         } catch (BadRequest e) {
             String message = Objects.requireNonNullElse(e.getMessage(), "invalid request");
-            Map<String, Object> error = Map.of("error", message);
-            write(response, new WebEndpointResponse<Object>(error, WebEndpointResponse.STATUS_BAD_REQUEST));
-        } catch (IOException | RuntimeException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new IllegalStateException(e);
+            write(response, OperatorResponse.of(400, Map.of("error", message)));
+            return;
         }
+        write(response, api.dispatch(method, parts, query, body, caller(request)));
     }
 
-    private WebEndpointResponse<?> dispatch(HttpServletRequest request, List<String> parts) throws Exception {
-        SecurityContext security = security(request);
-        String method = request.getMethod();
-        return switch (method + " " + parts.size()) {
-            case "GET 0" -> endpoint.overview(security);
-            case "GET 2" -> endpoint.read(parts.get(0), parts.get(1), security);
-            case "GET 3" -> endpoint.readPart(parts.get(0), parts.get(1), parts.get(2),
-                longValue(request.getParameter("after"), "after"), intValue(request.getParameter("limit"), "limit"),
-                request.getParameter("identifier"), request.getParameter("reference"), request.getParameter("state"),
-                request.getParameter("header"), request.getParameter("createdFrom"), request.getParameter("createdUntil"),
-                request.getParameter("error"), request.getParameter("failedFrom"), request.getParameter("failedUntil"), security);
-            case "POST 3" -> {
-                Map<String, Object> body = body(request);
-                yield endpoint.act(parts.get(0), parts.get(1), parts.get(2), text(body, "ids"), text(body, "outcome"), text(body, "before"),
-                    text(body, "error"), text(body, "failedFrom"), text(body, "failedUntil"), text(body, "all"), text(body, "identifier"),
-                    text(body, "key"), text(body, "topic"), params(body), security);
+    private static Map<String, String> query(HttpServletRequest request) {
+        Map<String, String[]> raw = request.getParameterMap();
+        if (raw.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> params = new LinkedHashMap<>();
+        raw.forEach((key, values) -> {
+            if (key != null && values != null && values.length > 0 && values[0] != null) {
+                params.put(key, values[0]);
             }
-            case "DELETE 2" -> endpoint.delete(parts.get(0), parts.get(1), security);
-            default -> method.equals("GET") || method.equals("POST") || method.equals("DELETE")
-                ? new WebEndpointResponse<>(WebEndpointResponse.STATUS_NOT_FOUND)
-                : new WebEndpointResponse<>(405);
-        };
+        });
+        return params;
     }
 
-    /** The user and roles of the request, as Actuator would see them. */
-    private static SecurityContext security(HttpServletRequest request) {
-        return new SecurityContext() {
+    private static OperatorCaller caller(HttpServletRequest request) {
+        Principal principal = request.getUserPrincipal();
+        if (principal == null) {
+            return OperatorCaller.ANONYMOUS;
+        }
+        String actor = principal.getName();
+        return new OperatorCaller() {
             @Override
-            public @Nullable Principal getPrincipal() {
-                return request.getUserPrincipal();
+            public @Nullable String actor() {
+                return actor;
             }
 
             @Override
-            public boolean isUserInRole(String role) {
+            public boolean isInRole(String role) {
                 return request.isUserInRole(role);
             }
         };
     }
 
-    /** A flat JSON object, as Actuator reads write operations; an empty body is an empty object. */
     @SuppressWarnings("unchecked")
     private Map<String, Object> body(HttpServletRequest request) throws IOException {
         byte[] bytes = request.getInputStream().readAllBytes();
@@ -117,8 +110,8 @@ final class TaskDashboardApi implements HttpRequestHandler {
             return Map.of();
         }
         try {
-            Object body = json.readValue(bytes, Object.class);
-            if (body instanceof Map<?, ?> map) {
+            Object parsed = json.readValue(bytes, Object.class);
+            if (parsed instanceof Map<?, ?> map) {
                 return (Map<String, Object>) map;
             }
         } catch (JacksonException e) {
@@ -127,50 +120,9 @@ final class TaskDashboardApi implements HttpRequestHandler {
         throw new BadRequest("The body is a JSON object, such as {\"ids\": \"1,2\"}");
     }
 
-    private static @Nullable String text(Map<String, Object> body, String key) {
-        Object value = body.get(key);
-        return value == null ? null : String.valueOf(value);
-    }
-
-    private static @Nullable Map<String, String> params(Map<String, Object> body) {
-        Object raw = body.get("params");
-        if (raw == null) {
-            return null;
-        }
-        if (!(raw instanceof Map<?, ?> map)) {
-            throw new BadRequest("params must be a JSON object of string values");
-        }
-        Map<String, String> result = new java.util.LinkedHashMap<>();
-        map.forEach((k, v) -> {
-            if (k != null && v != null) {
-                result.put(String.valueOf(k), String.valueOf(v));
-            }
-        });
-        return result;
-    }
-
-    private static @Nullable Long longValue(@Nullable String value, String name) {
-        if (value == null) {
-            return null;
-        }
-        try {
-            return Long.valueOf(value.strip());
-        } catch (NumberFormatException e) {
-            throw new BadRequest(name + " is a whole number");
-        }
-    }
-
-    private static @Nullable Integer intValue(@Nullable String value, String name) {
-        Long number = longValue(value, name);
-        if (number != null && (number > Integer.MAX_VALUE || number < Integer.MIN_VALUE)) {
-            throw new BadRequest(name + " is too large");
-        }
-        return number == null ? null : number.intValue();
-    }
-
-    private void write(HttpServletResponse response, WebEndpointResponse<?> answer) throws IOException {
-        response.setStatus(answer.getStatus());
-        Object body = answer.getBody();
+    private void write(HttpServletResponse response, OperatorResponse answer) throws IOException {
+        response.setStatus(answer.status());
+        Object body = answer.body();
         if (body != null) {
             byte[] bytes = json.writeValueAsBytes(body);
             response.setContentType("application/json");

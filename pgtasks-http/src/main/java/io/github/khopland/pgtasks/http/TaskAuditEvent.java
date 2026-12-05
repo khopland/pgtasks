@@ -1,4 +1,4 @@
-package io.github.khopland.pgtasks.spring;
+package io.github.khopland.pgtasks.http;
 
 import java.time.Instant;
 import java.util.Collections;
@@ -10,7 +10,7 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Structured audit record emitted for every mutating operator action and every denied operator
- * request on {@link TaskEndpoint}.
+ * request on {@link OperatorApi}.
  */
 public final class TaskAuditEvent {
 

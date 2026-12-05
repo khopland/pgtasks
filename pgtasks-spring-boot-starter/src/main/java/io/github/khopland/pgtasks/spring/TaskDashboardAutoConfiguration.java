@@ -5,6 +5,8 @@ import java.util.List;
 import java.util.Map;
 
 import io.github.khopland.pgtasks.engine.TaskEngine;
+import io.github.khopland.pgtasks.http.OperatorApi;
+import io.github.khopland.pgtasks.http.TaskAuditListener;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -92,7 +94,11 @@ public class TaskDashboardAutoConfiguration {
             TaskOperationAuthorizer authorizer = beans.getBeanProvider(TaskOperationAuthorizer.class)
                 .getIfAvailable(() -> TaskOperationAuthorizer.defaults(properties));
             List<TaskAuditListener> auditListeners = beans.getBeanProvider(TaskAuditListener.class).orderedStream().toList();
-            return new TaskDashboardApi(path, new TaskEndpoint(engine, authorizer, auditListeners), json);
+            OperatorApi api = OperatorApi.builder(engine)
+                .authorizer(authorizer.toOperatorAuthorizer())
+                .auditListeners(auditListeners)
+                .build();
+            return new TaskDashboardApi(path, api, json);
         }
     }
 

@@ -1,11 +1,11 @@
-package io.github.khopland.pgtasks.spring;
+package io.github.khopland.pgtasks.http;
 
 import java.util.Objects;
 
 import org.jspecify.annotations.Nullable;
 
 /**
- * Describes an operator request being authorized by a {@link TaskOperationAuthorizer}.
+ * Describes an operator request being authorized by an {@link OperatorAuthorizer}.
  */
 public final class TaskOperationRequest {
 
@@ -31,7 +31,7 @@ public final class TaskOperationRequest {
         return new TaskOperationRequest(TaskOperation.READ_OVERVIEW, null, null, null);
     }
 
-    /** Request to read a topic's status, settings, dead letters or unfinished tasks. */
+    /** Request to read a topic's status, settings, dead letters, unfinished tasks, or finished history. */
     public static TaskOperationRequest readTopic(String topic) {
         return new TaskOperationRequest(TaskOperation.READ_TOPIC, Objects.requireNonNull(topic, "topic"), null, null);
     }

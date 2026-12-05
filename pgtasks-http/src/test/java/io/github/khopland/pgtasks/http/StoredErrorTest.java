@@ -1,4 +1,4 @@
-package io.github.khopland.pgtasks.spring;
+package io.github.khopland.pgtasks.http;
 
 import java.util.Map;
 

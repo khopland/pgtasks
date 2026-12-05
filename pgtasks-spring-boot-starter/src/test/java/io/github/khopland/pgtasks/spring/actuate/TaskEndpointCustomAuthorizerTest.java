@@ -16,16 +16,16 @@ import io.github.khopland.pgtasks.engine.TaskConfigurer;
 import io.github.khopland.pgtasks.engine.TaskEngine;
 import io.github.khopland.pgtasks.engine.TaskTester;
 import io.github.khopland.pgtasks.memory.InMemoryTaskStore;
+import io.github.khopland.pgtasks.http.TaskAuditEvent;
+import io.github.khopland.pgtasks.http.TaskAuditListener;
+import io.github.khopland.pgtasks.http.TaskOperation;
+import io.github.khopland.pgtasks.http.TaskOperationRequest;
 import io.github.khopland.pgtasks.spring.TaskActuatorAutoConfiguration;
-import io.github.khopland.pgtasks.spring.TaskAuditEvent;
-import io.github.khopland.pgtasks.spring.TaskAuditListener;
 import io.github.khopland.pgtasks.spring.TaskAutoConfiguration;
 import io.github.khopland.pgtasks.spring.TaskDashboardAutoConfiguration;
 import io.github.khopland.pgtasks.spring.TaskEndpoint;
 import io.github.khopland.pgtasks.spring.TaskEndpointProperties;
-import io.github.khopland.pgtasks.spring.TaskOperation;
 import io.github.khopland.pgtasks.spring.TaskOperationAuthorizer;
-import io.github.khopland.pgtasks.spring.TaskOperationRequest;
 import io.github.khopland.pgtasks.spring.dashboard.ParkedTopics;
 
 import org.junit.jupiter.api.AfterEach;
@@ -140,13 +140,13 @@ class TaskEndpointCustomAuthorizerTest {
         assertThat(publicTask.get("payload")).isEqualTo("public-payload");
 
         assertThat(endpoint.read("topics", "secret-work", regular).getStatus()).isEqualTo(403);
-        assertThat(endpoint.readPart("topics", "secret-work", "dead-letters", null, null, null, null, null, null, null, null, regular).getStatus())
+        assertThat(endpoint.readPart("topics", "secret-work", "dead-letters", Map.of(), regular).getStatus())
             .isEqualTo(403);
-        assertThat(endpoint.readPart("topics", "secret-work", "tasks", null, null, null, null, null, "token=sensitive-header-val", null, null, regular)
+        assertThat(endpoint.readPart("topics", "secret-work", "tasks", Map.of("header", "token=sensitive-header-val"), regular)
             .getStatus()).isEqualTo(403);
         assertThat(endpoint.read("tasks", String.valueOf(secretId), regular).getStatus()).isEqualTo(403);
         assertThat(endpoint.read("extensions", "parking", regular).getStatus()).isEqualTo(403);
-        assertThat(endpoint.act("topics", "secret-work", "pause", null, null, null, null, null, null, null, null, null, null, regular).getStatus())
+        assertThat(endpoint.act("topics", "secret-work", "pause", Map.of(), regular).getStatus())
             .isEqualTo(403);
         assertThat(endpoint.delete("topics", "secret-work", regular).getStatus()).isEqualTo(403);
 

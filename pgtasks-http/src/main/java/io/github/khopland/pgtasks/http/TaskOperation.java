@@ -1,19 +1,20 @@
-package io.github.khopland.pgtasks.spring;
+package io.github.khopland.pgtasks.http;
 
 /**
- * Operations exposed by the {@code tasks} Actuator endpoint and the dashboard API.
+ * Operations exposed by {@link OperatorApi} (standalone HTTP server, Spring Boot Actuator endpoint,
+ * and the web dashboard API).
  *
- * @see TaskOperationAuthorizer
+ * @see OperatorAuthorizer
  */
 public enum TaskOperation {
 
-    /** Reading the overview ({@code GET /actuator/tasks}). */
+    /** Reading the overview ({@code GET /}). */
     READ_OVERVIEW,
 
-    /** Reading a topic's status, settings, dead letters or unfinished tasks. */
+    /** Reading a topic's status, settings, dead letters, unfinished tasks, or finished history. */
     READ_TOPIC,
 
-    /** Reading a single task by id. */
+    /** Reading a single task by id or its workflow flow. */
     READ_TASK,
 
     /** Reading sensitive task values: payloads, outputs, header values and error messages or stack traces. */
@@ -25,10 +26,10 @@ public enum TaskOperation {
     /** Mutating topic state or history ({@code pause}, {@code resume}, {@code purge}, {@code delete}). */
     MUTATE_TOPIC,
 
-    /** Reading an extension's operator view ({@code GET /actuator/tasks/extensions/{view}}). */
+    /** Reading an extension's operator view ({@code GET /extensions/{view}}). */
     READ_EXTENSION,
 
-    /** Running an extension's operator action ({@code POST /actuator/tasks/extensions/{view}/{action}}). */
+    /** Running an extension's operator action ({@code POST /extensions/{view}/{action}}). */
     MUTATE_EXTENSION;
 
     /** Whether this operation mutates tasks, topic state or extension state. */
