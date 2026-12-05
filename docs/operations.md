@@ -115,13 +115,14 @@ same. Add the next file instead:
 
 Most extensions keep their state in the engine's own `extension_data` table:
 one row per extension and key, written through `ExtensionContext.data()`, so they bring no table
-or migration of their own. `SELECT extension, key, value, version, updated_at FROM
+or migration of their own. `SELECT extension, key, value, version, updated_at, expires_at FROM
 pgtasks.extension_data` shows what each extension keeps, such as the cluster rate limit's counters
 and runtime overrides (`extension = 'ClusterRateLimit'`, `<topic>` for counters and
 `override/<topic>` for active overrides), recurring tasks' schedules
 (`extension = 'Recurring'`), daily outcome rollups (`extension = 'OutcomeRollup'`), cluster circuit
 breakers (`extension = 'CircuitBreaker'`), and fan-in barriers (`extension = 'FanIn'`); the rows are the extension's, so change them through the extension
-rather than by hand. A write holds its row's lock until its transaction ends, so the store's own
+rather than by hand. Entries with an optional `expires_at` TTL become invisible immediately upon
+expiry and are swept automatically by the housekeeping leader. A write holds its row's lock until its transaction ends, so the store's own
 transactions that write extension data are bound like its other locking ones: a node that goes
 silent in one is cut off after a minute.
 
@@ -177,10 +178,10 @@ Expose it like any endpoint: `management.endpoints.web.exposure.include=health,t
 ```
 GET    /actuator/tasks                                   topics by module, this node and every node, and the extensions' views
 GET    /actuator/tasks/topics/{topic}                    status, counts, settings and where each came from
-GET    /actuator/tasks/topics/{topic}/dead-letters?after=&limit=
+GET    /actuator/tasks/topics/{topic}/dead-letters?after=&limit=&identifier=&reference=&header=&createdFrom=&createdUntil=&error=&failedFrom=&failedUntil=
 GET    /actuator/tasks/topics/{topic}/tasks?after=&limit=&identifier=&reference=&state=scheduled,retrying&header=tenant=north&createdFrom=&createdUntil=
 GET    /actuator/tasks/topics/{topic}/finished?cursor=&order=newest&limit=&identifier=&reference=&outcome=succeeded,failed&header=tenant=north&error=&createdFrom=&createdUntil=&completedFrom=&completedUntil=
-POST   /actuator/tasks/topics/{topic}/revive | discard   {"ids": "1,2"}, or {"error": "...", "failedFrom": "...", "failedUntil": "..."}, or {"all": "true"}
+POST   /actuator/tasks/topics/{topic}/revive | discard   {"ids": "1,2"}, or any TaskQuery filter (identifier, reference, header, createdFrom/Until, error, failedFrom/Until), or {"all": "true"}
 POST   /actuator/tasks/topics/{topic}/release            suspended tasks: {"ids": "1,2"}, or {"identifier": "order-7"}, or {"all": "true"}
 POST   /actuator/tasks/topics/{topic}/run-now            delayed and retrying tasks: {"ids": "1,2"}, or {"identifier": "order-7"}, or {"all": "true"}
 POST   /actuator/tasks/topics/{topic}/cancel             unfinished tasks but active ones: {"ids": "1,2"}, or {"identifier": "order-7"}, or {"all": "true"}
@@ -188,6 +189,7 @@ POST   /actuator/tasks/topics/{topic}/pause | resume     no node claims from it 
 POST   /actuator/tasks/topics/{topic}/purge              {"outcome": "succeeded", "before": "2026-01-01T00:00:00Z"}
 DELETE /actuator/tasks/topics/{topic}                    a topic no longer used, with its history
 GET    /actuator/tasks/tasks/{id}                        a task
+GET    /actuator/tasks/tasks/{id}/flow                   all queued, finished, and archived tasks in the task's flow
 GET    /actuator/tasks/extensions/{view}                 an extension's view with its rows, and the actions it offers
 POST   /actuator/tasks/extensions/{view}/{action}        an extension's action: {"key": "..."} on a row, or {"topic": "orders"}
 ```
@@ -380,7 +382,12 @@ TaskHttpServer ops = TaskHttpServer.builder(engine)
 ```
 
 `TaskHttpServer` binds to loopback (`127.0.0.1`) by default and exposes `TaskHttpHandler` if you
-prefer mounting the handler on an existing `com.sun.net.httpserver.HttpServer`.
+prefer mounting the handler on an existing `com.sun.net.httpserver.HttpServer`. Both support custom
+authorization and auditing via `.authorizer(OperatorAuthorizer)`, `.callerResolver(...)`, and
+`.auditListener(TaskAuditListener)`, require `Content-Type: application/json` on API `POST`
+requests (returning `415`), cap API `POST` bodies at 1 MiB by default (configurable via
+`.maxBodyBytes(int)`, returning `413`), and set `X-Frame-Options: DENY` and
+`Referrer-Policy: no-referrer` on API responses.
 
 ### Spring AOT and GraalVM Native Image
 
@@ -397,7 +404,8 @@ With Micrometer (Spring Boot Actuator sets it up), the engine records:
 |---|---|---|
 | `pgtasks.push`, `pgtasks.batch`, `pgtasks.task` | `pgtasks_push_seconds_count`, `_sum`, `_max` (and `batch`, `task` alike) | Observations (timers, and spans with tracing) of pushes, batches, and each task a handler decides one by one |
 | `pgtasks.pushed{topic,status}` | `pgtasks_pushed_tasks_total` | Committed pushes |
-| `pgtasks.completed{topic,result}` | `pgtasks_completed_tasks_total` | Completed tasks: succeeded, filtered, suspended, delayed, unavailable (a failure the retry policy doesn't count), retrying, dead-lettered |
+| `pgtasks.completed{topic,result}` | `pgtasks_completed_tasks_total` | Completed tasks: succeeded, filtered, suspended, delayed, unavailable (a failure the retry policy doesn't count), retrying, dead-lettered, discarded, cancelled |
+| `pgtasks.queue.wait{topic,attempt}` | `pgtasks_queue_wait_seconds_count`, `_sum`, `_max` | Wait time from task creation to claim (`attempt=first` or `retry`) |
 | `pgtasks.queue{topic,state}` | `pgtasks_queue_tasks` | Unfinished tasks per state (`scheduled`, `retrying`, `ready`, `active`, `suspended`, `dead_letter`, and `due`), from the last snapshot |
 | `pgtasks.queue.oldest.ready{topic}` | `pgtasks_queue_oldest_ready_seconds` | Seconds since the oldest ready task was pushed |
 | `pgtasks.queue.failing{topic}` | `pgtasks_queue_failing_tasks` | Tasks whose last run failed |
@@ -405,6 +413,7 @@ With Micrometer (Spring Boot Actuator sets it up), the engine records:
 | `pgtasks.queue.snapshot.age{topic}` | `pgtasks_queue_snapshot_age_seconds` | Seconds since the counts were taken |
 | `pgtasks.queue.topics` | `pgtasks_queue_topics` | Topics in the last snapshot |
 | `pgtasks.claims.held{topic}` | `pgtasks_claims_held_seconds` | Seconds an extension's claim gate has held the topic back on this node without a break, 0 while it claims or a rate limit only spaces its claims out |
+| `pgtasks.jobs.failing` | `pgtasks_jobs_failing` | Housekeeping and extension jobs whose last run on this node failed |
 
 Prometheus names add the base unit and, for counters, `_total`, as Micrometer's Prometheus
 registry writes them. Write alerts against those.
@@ -635,7 +644,9 @@ keeps an outcome for good, and anything else fails the build.
   and supersedes delete from `pgtasks.queue` without writing any row to `pgtasks.task`. `FAILED`
   and `CANCELLED` keep their configured retention. Combining `ephemeral()` with
   `keepLastOutput(true)` still carries `previousOutput` across tasks via `pgtasks.identifier_state`
-  with zero history rows.
+  with zero history rows; set `options.lastOutputRetention(Retention.ofDays(90))` (or
+  `pgtasks.topics.<t>.last-output-retention: 90d`) to let housekeeping prune idle identifier state
+  automatically, or call `admin().purgeIdentifierState(topic, olderThan)` on demand.
 - **Unpartitioned history (default):** `pgtasks.task` is a single table cleaned by batched retention
   deletes (up to 30 s per run, rotating across topics; a failing topic is logged and passed over).
   Requires no runtime DDL privileges.
@@ -803,7 +814,7 @@ them from the starter's metadata.
 | `pgtasks.notifications` | `true` | Wake workers through `LISTEN`/`NOTIFY`; `false` relies on polling alone. |
 | `pgtasks.shutdown-timeout` | `20s` | How long running batches may finish when the application stops. |
 | `pgtasks.max-payload-length` | none (unlimited) | Maximum encoded payload length in characters allowed on any push, coalesce, or merge; rejects oversized payloads before writing to the store. |
-| `pgtasks.topics.<topic>.<setting>` | | A topic's settings per environment: `concurrency`, `batch-size`, `ordering`, `poll-interval`, `batch-deadline`, `keep-last-output`, `ephemeral`, `retry.*`, `retain.<outcome>` ([where settings come from](concepts.md#where-settings-come-from)), and extensions' per-topic settings (including `breaker.scope=local\|cluster`). |
+| `pgtasks.topics.<topic>.<setting>` | | A topic's settings per environment: `concurrency`, `batch-size`, `ordering`, `poll-interval`, `batch-deadline`, `keep-last-output`, `last-output-retention`, `ephemeral`, `retry.*`, `retain.<outcome>` ([where settings come from](concepts.md#where-settings-come-from)), and extensions' per-topic settings (including `breaker.scope=local\|cluster`). |
 | `pgtasks.history.mode` | `unpartitioned` | `unpartitioned` or `partitioned` (`PARTITION BY RANGE (completed_at)` on a fresh schema). |
 | `pgtasks.history.partition-duration` | `1d` | Span of each range partition when `pgtasks.history.mode=partitioned`. |
 | `pgtasks.history.partitions-ahead` | `7` | Number of upcoming partitions kept pre-created ahead of now. |

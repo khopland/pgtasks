@@ -8,13 +8,27 @@ on:
     - cron: '0 3 * * 0'
   workflow_dispatch:
     inputs:
+      scenario:
+        description: 'Which soak scenario to run'
+        required: false
+        default: 'both'
+        type: choice
+        options:
+          - both
+          - standard
+          - v03
       duration:
-        description: 'How long to generate load (e.g. 15m, 1h)'
+        description: 'How long to generate load for standard soak (e.g. 15m, 1h)'
         required: false
         default: '15m'
         type: string
+      v03_duration:
+        description: 'How long to generate load for v0.3 feature soak (e.g. 5m, 15m)'
+        required: false
+        default: '5m'
+        type: string
       rate:
-        description: 'Work tasks pushed per second'
+        description: 'Work tasks pushed per second (standard soak)'
         required: false
         default: '50'
         type: string
@@ -36,22 +50,32 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
-          key: maven-${{ runner.os }}-${{ runner.arch }}-soak-${{ hashFiles('**/pom.xml') }}
+          key: maven-v3-${{ runner.os }}-${{ runner.arch }}-soak-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
-            maven-${{ runner.os }}-${{ runner.arch }}-soak-
+            maven-v3-${{ runner.os }}-${{ runner.arch }}-soak-
+            maven-v3-${{ runner.os }}-${{ runner.arch }}-
+            maven-v2-${{ runner.os }}-${{ runner.arch }}-
             maven-${{ runner.os }}-${{ runner.arch }}-
       - name: Run soak benchmark
         env:
+          SOAK_SCENARIO: ${{ inputs.scenario || 'both' }}
           SOAK_DURATION: ${{ inputs.duration || '15m' }}
+          SOAK_V03_DURATION: ${{ inputs.v03_duration || '5m' }}
           SOAK_RATE: ${{ inputs.rate || '50' }}
-        run: >-
-          mvn -B -ntp -T 1C -Pbenchmark -pl pgtasks-benchmark -am test
-          -Dtest=SoakBenchmark -Dsurefire.failIfNoSpecifiedTests=false
-          "-Dbenchmark.soak=${SOAK_DURATION}"
-          "-Dbenchmark.soak.rate=${SOAK_RATE}"
+        run: |
+          args=()
+          if [[ "$SOAK_SCENARIO" == "standard" || "$SOAK_SCENARIO" == "both" ]]; then
+            args+=("-Dbenchmark.soak=${SOAK_DURATION}" "-Dbenchmark.soak.rate=${SOAK_RATE}")
+          fi
+          if [[ "$SOAK_SCENARIO" == "v03" || "$SOAK_SCENARIO" == "both" ]]; then
+            args+=("-Dbenchmark.soak.v03=${SOAK_V03_DURATION}")
+          fi
+          mvn -B -ntp -T 1C -Pbenchmark -pl pgtasks-benchmark -am test \
+            -Dtest=SoakBenchmark -Dsurefire.failIfNoSpecifiedTests=false \
+            "${args[@]}"
       - name: Soak summary
         if: always()
         run: |

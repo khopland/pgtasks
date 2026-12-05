@@ -15,7 +15,7 @@ housekeeping jobs, retries, reviving, metrics and wiring. It runs on Postgres on
 | `TaskSink.Insertion` APPEND, SUPERSEDE, REPLACE, DELETE | `Insertion` APPEND, SUPERSEDE, REPLACE. DELETE is not in this version: use REPLACE, and retention for the history |
 | `TaskSource.Condition` NONE, SINGULAR_BY_IDENTIFIER, …_SUSPEND_ON_FAILURE, …_SUSPEND_UNTIL_SUCCESS | `Ordering` FIFO, SINGULAR_BY_IDENTIFIER, …_ON_FAILURE, …_UNTIL_SUCCESS, now applied within the topic only, and always |
 | `TaskSource.Order` LAST_IN_FIRST_OUT | Dropped. Use `Creation.withPriority(n)` for work that should jump the queue |
-| `TaskJuncture` SINGULAR, ETERNAL | Not in this version. The waiting task checks its parts itself and decides `later(delay)` until they are done ([patterns](patterns.md#fan-out-and-fan-in)) |
+| `TaskJuncture` SINGULAR, ETERNAL | For fixed-size fan-out/fan-in with zero polling, use [`pgtasks-fanin`](extensions.md#fan-in-barriers). For dynamic joins against your own tables, let the waiting task check its parts and decide `later(delay)` until they are done ([patterns](patterns.md#fan-out-and-fan-in)) |
 | Results SUCCESS, FILTER, SUSPENSION, FAILURE | `Decision.success()`, `filtered(reason)`, `suspended()` or `later(delay)`, `failed(cause)` |
 | FAILED stays failed until `TaskReviver` resets it | A retry policy, then dead letters, revived by an operator by id or error type |
 | EXPIRED tasks from dead owners are never requeued | Requeued with backoff once the owner counts as dead; dead-lettered the third time |
