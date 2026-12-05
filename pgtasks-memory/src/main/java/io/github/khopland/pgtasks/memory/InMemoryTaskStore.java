@@ -882,10 +882,31 @@ public final class InMemoryTaskStore implements TaskStore {
             return Optional.of(queuedView(row));
         }
         Rows.Task task = tasks.get(taskId);
-        if (task == null) {
-            return Optional.empty();
+        return task == null ? Optional.empty() : Optional.of(finishedView(task));
+    }
+
+    @Override
+    public List<TaskView> flow(StoreTransaction transaction, long rootId, int limit) {
+        memory(transaction);
+        if (limit < 1) {
+            return List.of();
         }
-        return Optional.of(TaskView.builder(topic(task.topicId()).name(), task.id(), task.identifier(),
+        Map<Long, TaskView> byId = new java.util.TreeMap<>();
+        for (Rows.Queued row : queue.values()) {
+            if (row.taskId() == rootId || Objects.equals(row.rootId(), rootId)) {
+                byId.put(row.taskId(), queuedView(row));
+            }
+        }
+        for (Rows.Task task : tasks.values()) {
+            if (task.id() == rootId || Objects.equals(task.rootId(), rootId)) {
+                byId.putIfAbsent(task.id(), finishedView(task));
+            }
+        }
+        return byId.values().stream().limit(limit).toList();
+    }
+
+    private TaskView finishedView(Rows.Task task) {
+        return TaskView.builder(topic(task.topicId()).name(), task.id(), task.identifier(),
                 task.outcome(), task.createdAt())
             .finished(true)
             .attempt(task.attempts())
@@ -901,7 +922,7 @@ public final class InMemoryTaskStore implements TaskStore {
             .completedAt(task.completedAt())
             .failures(0)
             .headers(task.headers())
-            .build());
+            .build();
     }
 
     private TaskView queuedView(Rows.Queued row) {

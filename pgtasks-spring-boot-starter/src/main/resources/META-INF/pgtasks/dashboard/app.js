@@ -23,6 +23,7 @@ const ROUTES = {
   pause: ["POST", "/topics/{topic}/pause"],
   resume: ["POST", "/topics/{topic}/resume"],
   task: ["GET", "/tasks/{id}"],
+  flow: ["GET", "/tasks/{id}/flow"],
   extension: ["GET", "/extensions/{view}"],
   extensionAction: ["POST", "/extensions/{view}/{action}"],
 };
@@ -39,13 +40,18 @@ const WAITING = new Set(["scheduled", "retrying"]);
 
 const state = {
   config: null,
-  deadLetters: {}, // per topic: { cursors: [0], selected: Set }
+  canMutate: null,
+  deadLetters: {}, // per topic: { cursors: [0], selected: Set, filter: null | { identifier, error, failedFrom, failedUntil } }
   // per topic: { filter: null (no search yet) or the search's fields, cursors: [0], page, stale }. A search can
   // read a topic's whole backlog, so it runs when asked for, on a page change and after a change, not on every refresh.
   searches: {},
   timer: null,
   seq: 0, // the latest render wins
 };
+
+function editable() {
+  return state.canMutate !== false;
+}
 
 // ---------------------------------------------------------------------------------------------
 // DOM helpers: text only.
@@ -430,6 +436,7 @@ function refresh() {
 
 async function overviewView() {
   const data = await api("overview");
+  state.canMutate = data.canMutate !== false;
   showNode(data.node);
   const topics = data.topics || [];
   const total = key => topics.reduce((sum, topic) => sum + (topic.queue ? topic.queue[key] || 0 : 0), 0);
@@ -494,7 +501,7 @@ function extensionPanel(view) {
     label: column.label,
     value: row => cell(column.kind, row.values[column.key]),
   }));
-  if (actions.size) {
+  if (actions.size && editable()) {
     columns.push({ label: h("span", { class: "sr-only" }, "Actions"), value: row => h("td", { class: "nowrap" },
       (row.actions || []).filter(name => actions.has(name)).map(name => h("button", { type: "button", class: "small",
         onclick: () => extensionAction(view.name, actions.get(name), { key: row.key }, row.key) }, actions.get(name).label))) });
@@ -627,7 +634,8 @@ function showNode(node) {
   }
   el.replaceChildren(h("span", null, node.name + " #" + node.id),
     node.running ? chip("running", "ok") : chip("stopped", "bad"),
-    node.leader ? chip("leader", "info", "This node leads housekeeping") : null);
+    node.leader ? chip("leader", "info", "This node leads housekeeping") : null,
+    state.canMutate === false ? chip("read-only", null, "Operator write actions are disabled for your user") : null);
 }
 
 function nodesPanel(self, nodes) {
@@ -651,9 +659,24 @@ function nodesPanel(self, nodes) {
 
 function deadLetterState(topic) {
   if (!state.deadLetters[topic]) {
-    state.deadLetters[topic] = { cursors: [0], selected: new Set() };
+    state.deadLetters[topic] = { cursors: [0], selected: new Set(), filter: null };
   }
   return state.deadLetters[topic];
+}
+
+function deadLetterFilterFields(filter) {
+  const fields = {};
+  if (!filter) {
+    return fields;
+  }
+  for (const key of ["identifier", "error", "failedFrom", "failedUntil"]) {
+    if (filter[key]) fields[key] = filter[key];
+  }
+  return fields;
+}
+
+function hasDeadLetterFilter(filter) {
+  return Object.keys(deadLetterFilterFields(filter)).length > 0;
 }
 
 async function topicView(name) {
@@ -662,24 +685,25 @@ async function topicView(name) {
   const search = searchState(name);
   const [topic, dead, overview] = await Promise.all([
     api("topic", { topic: name }),
-    api("deadLetters", { topic: name }, { query: { after: after || null, limit: 50 } }),
+    api("deadLetters", { topic: name }, { query: Object.assign({ after: after || null, limit: 50 }, deadLetterFilterFields(paging.filter)) }),
     api("overview").catch(() => null),
     loadSearch(name, search),
   ]);
   if (overview) {
+    state.canMutate = overview.canMutate !== false;
     showNode(overview.node);
   }
   const queue = topic.queue;
   const head = h("div", null,
     h("div", { class: "crumbs" }, link("#/", "Overview"), topic.module ? " / " + topic.module : null),
     h("div", { class: "page-head" }, h("h1", null, topic.name), topicStatus(topic),
-      h("div", { class: "actions" },
+      editable() ? h("div", { class: "actions" },
         topicExtensionActions(topic),
         topic.pausedAt
           ? h("button", { type: "button", onclick: () => resumeTopic(name) }, "Resume")
           : h("button", { type: "button", onclick: () => pauseTopic(name) }, "Pause…"),
         h("button", { type: "button", class: "danger", onclick: () => purge(name) }, "Purge…"),
-        h("button", { type: "button", class: "danger", onclick: () => deleteTopic(name) }, "Delete topic…"))));
+        h("button", { type: "button", class: "danger", onclick: () => deleteTopic(name) }, "Delete topic…")) : null));
 
   const stats = queue ? h("div", { class: "stats" },
     stat("Ready", queue.ready),
@@ -705,20 +729,30 @@ async function topicView(name) {
   ];
 }
 
+function deadLetterFilterChips(filter) {
+  const fields = deadLetterFilterFields(filter);
+  const names = { identifier: "identifier", error: "error", failedFrom: "failed from", failedUntil: "failed before" };
+  const chips = Object.entries(fields).map(([key, val]) => chip(names[key] + ": " + val, "info"));
+  return chips.length ? h("span", { class: "chips" }, chips) : null;
+}
+
 function deadLettersPanel(topic, page, paging) {
   const letters = page.deadLetters || [];
+  const canEdit = editable();
+  const filtered = hasDeadLetterFilter(paging.filter);
   const visible = new Set(letters.map(letter => letter.id));
   for (const id of paging.selected) {
     if (!visible.has(id)) paging.selected.delete(id);
   }
   const selectedCount = () => paging.selected.size;
-  const reviveSelected = h("button", { type: "button", class: "small", disabled: !selectedCount(), onclick: () => byIds(topic, "revive") }, "Revive selected");
-  const discardSelected = h("button", { type: "button", class: "small danger", disabled: !selectedCount(), onclick: () => byIds(topic, "discard") }, "Discard selected…");
+  const reviveSelected = canEdit ? h("button", { type: "button", class: "small", disabled: !selectedCount(), onclick: () => byIds(topic, "revive") }, "Revive selected") : null;
+  const discardSelected = canEdit ? h("button", { type: "button", class: "small danger", disabled: !selectedCount(), onclick: () => byIds(topic, "discard") }, "Discard selected…") : null;
+  const all = h("input", { type: "checkbox", "aria-label": "Select all on this page", disabled: !letters.length });
   const update = () => {
-    reviveSelected.disabled = discardSelected.disabled = !selectedCount();
+    if (reviveSelected) reviveSelected.disabled = !selectedCount();
+    if (discardSelected) discardSelected.disabled = !selectedCount();
     all.checked = letters.length > 0 && selectedCount() === letters.length;
   };
-  const all = h("input", { type: "checkbox", "aria-label": "Select all on this page", disabled: !letters.length });
   all.addEventListener("change", () => {
     letters.forEach(letter => all.checked ? paging.selected.add(letter.id) : paging.selected.delete(letter.id));
     main().querySelectorAll("input[data-dead]").forEach(box => {
@@ -727,21 +761,25 @@ function deadLettersPanel(topic, page, paging) {
     update();
   });
   all.checked = letters.length > 0 && selectedCount() === letters.length;
-  const rows = table([
-    { label: all, value: letter => {
+  const columns = [];
+  if (canEdit) {
+    columns.push({ label: all, value: letter => {
       const box = h("input", { type: "checkbox", "data-dead": "", checked: paging.selected.has(letter.id), "aria-label": "Select task " + letter.id });
       box.addEventListener("change", () => {
         box.checked ? paging.selected.add(letter.id) : paging.selected.delete(letter.id);
         update();
       });
       return box;
-    } },
+    } });
+  }
+  columns.push(
     { label: "Task", value: letter => taskLink(letter.id) },
     { label: "Identifier", value: letter => h("td", { class: "wrap mono" }, letter.identifier) },
     { label: "Attempts", num: true, value: letter => count(letter.attempt) },
     { label: "Failed first", value: letter => time(letter.firstFailedAt) },
     { label: "Error", value: letter => h("td", { class: "wrap mono" }, errorSummary(letter.error)) },
-  ], letters, paging.cursors.length > 1 ? "No more dead letters." : "No dead letters.");
+  );
+  const rows = table(columns, letters, paging.cursors.length > 1 ? "No more dead letters." : filtered ? "No dead letter matches." : "No dead letters.");
   const pager = h("div", { class: "pager" },
     h("button", { type: "button", class: "small", disabled: paging.cursors.length <= 1, onclick: () => {
       paging.cursors = [0];
@@ -759,11 +797,93 @@ function deadLettersPanel(topic, page, paging) {
       refresh();
     } }, "Next"),
     h("span", { class: "muted" }, "Page " + paging.cursors.length + ", lowest id first"));
+  const filterBtn = h("button", { type: "button", class: "small", onclick: () => filterDeadLetters(topic) }, filtered ? "Change filter…" : "Filter…");
+  const clearBtn = filtered ? h("button", { type: "button", class: "small ghost", onclick: () => setDeadLetterFilter(topic, null) }, "Clear") : null;
+  const bulkActions = canEdit ? [
+    reviveSelected, discardSelected,
+    filtered
+      ? h("button", { type: "button", class: "small", onclick: () => matchingDeadLetters(topic, "revive", paging.filter) }, "Revive matching…")
+      : h("button", { type: "button", class: "small", onclick: () => everyDeadLetter(topic, "revive") }, "Revive all…"),
+    filtered
+      ? h("button", { type: "button", class: "small danger", onclick: () => matchingDeadLetters(topic, "discard", paging.filter) }, "Discard matching…")
+      : h("button", { type: "button", class: "small danger", onclick: () => everyDeadLetter(topic, "discard") }, "Discard all…"),
+  ] : [];
   return panel("Dead letters", {
-    actions: [reviveSelected, discardSelected,
-      h("button", { type: "button", class: "small", onclick: () => everyDeadLetter(topic, "revive") }, "Revive all…"),
-      h("button", { type: "button", class: "small danger", onclick: () => everyDeadLetter(topic, "discard") }, "Discard all…")],
+    meta: deadLetterFilterChips(paging.filter),
+    actions: [filterBtn, clearBtn, ...bulkActions],
   }, rows, pager);
+}
+
+function setDeadLetterFilter(topic, filter) {
+  const paging = deadLetterState(topic);
+  paging.filter = filter && hasDeadLetterFilter(filter) ? filter : null;
+  paging.cursors = [0];
+  paging.selected.clear();
+  refresh();
+}
+
+async function filterDeadLetters(topic) {
+  const current = deadLetterState(topic).filter || {};
+  const filter = await dialog(({ fail }) => {
+    const identifier = h("input", { name: "identifier", autocomplete: "off", spellcheck: "false", value: current.identifier || "" });
+    const error = h("input", { name: "error", autocomplete: "off", spellcheck: "false", placeholder: "java.net.ConnectException", value: current.error || "" });
+    const from = h("input", { name: "failedFrom", type: "datetime-local",
+      value: current.failedFrom ? localInput(new Date(current.failedFrom)) : "" });
+    const until = h("input", { name: "failedUntil", type: "datetime-local",
+      value: current.failedUntil ? localInput(new Date(current.failedUntil)) : "" });
+    const submit = h("button", { type: "submit", class: "primary" }, "Filter");
+    return {
+      body: [h("h2", null, "Filter dead letters"),
+        h("p", { class: "muted" }, "Every field you fill in must match. The same filter can be used to revive or discard matching dead letters."),
+        h("div", { class: "row" },
+          h("label", { class: "field" }, h("span", null, "Identifier"), identifier),
+          h("label", { class: "field" }, h("span", null, "Error type or message"), error)),
+        h("div", { class: "row" },
+          h("label", { class: "field" }, h("span", null, "First failed from (your time)"), from),
+          h("label", { class: "field" }, h("span", null, "First failed before (your time)"), until))],
+      submit,
+      valid: () => {
+        for (const input of [from, until]) {
+          if (input.value && isNaN(new Date(input.value).getTime())) {
+            fail("Pick a time, or leave it empty.");
+            return false;
+          }
+        }
+        return true;
+      },
+      onsubmit: () => ({
+        identifier: identifier.value.trim() || null,
+        error: error.value.trim() || null,
+        failedFrom: from.value ? new Date(from.value).toISOString() : null,
+        failedUntil: until.value ? new Date(until.value).toISOString() : null,
+      }),
+    };
+  });
+  if (filter) {
+    setDeadLetterFilter(topic, filter);
+  }
+}
+
+async function matchingDeadLetters(topic, action, filter) {
+  const revive = action === "revive";
+  const body = deadLetterFilterFields(filter);
+  const result = await ask({
+    title: (revive ? "Revive" : "Discard") + " matching dead letters",
+    message: revive
+      ? ["Give every dead letter of ", h("strong", null, topic), " matching the active filter another round of attempts."]
+      : ["Give up on every dead letter of ", h("strong", null, topic), " matching the active filter. They finish as failed; this can't be undone."],
+    action: revive ? "Revive matching" : "Discard matching",
+    danger: !revive,
+    typed: revive ? null : topic,
+    run: () => api(action, { topic }, { body }),
+  });
+  if (result) {
+    const paging = deadLetterState(topic);
+    paging.cursors = [0];
+    paging.selected.clear();
+    toast((revive ? "Revived " + result.revived : "Discarded " + result.discarded) + " dead letter(s).");
+    refresh();
+  }
 }
 
 async function byIds(topic, action) {
@@ -853,9 +973,10 @@ function filterChips(filter) {
 }
 
 function tasksPanel(topic, search, suspended) {
+  const canEdit = editable();
   const open = h("button", { type: "button", class: "small", onclick: () => searchTasks(topic) }, search.filter ? "Change search…" : "Search…");
   // From the last counts, which may be a minute old; the endpoint says how many it released.
-  const releaseAll = suspended ? h("button", { type: "button", class: "small", onclick: () => releaseEvery(topic) }, "Release all suspended…") : null;
+  const releaseAll = canEdit && suspended ? h("button", { type: "button", class: "small", onclick: () => releaseEvery(topic) }, "Release all suspended…") : null;
   if (!search.filter) {
     return panel("Unfinished tasks", {
       actions: [open, h("button", { type: "button", class: "small", onclick: () => setSearch(topic, {}) }, "List all"), releaseAll],
@@ -864,7 +985,7 @@ function tasksPanel(topic, search, suspended) {
     }, h("div", { class: "empty" }, "No search yet."));
   }
   const tasks = (search.page && search.page.tasks) || [];
-  const rows = table([
+  const taskCols = [
     { label: "Task", value: task => taskLink(task.id) },
     { label: "Identifier", value: task => h("td", { class: "wrap mono" }, task.identifier) },
     { label: "State", value: task => chip(task.state, BAD.has(task.state) ? "bad" : task.state === "retrying" ? "warn" : "info") },
@@ -872,12 +993,17 @@ function tasksPanel(topic, search, suspended) {
     { label: "Runs at", value: task => time(task.runAt) },
     { label: "Created", value: task => time(task.createdAt) },
     { label: "Reference", value: task => h("td", { class: "wrap mono" }, task.reference || "—") },
-    { label: h("span", { class: "sr-only" }, "Actions"), value: task => task.state === "active" ? h("td", null)
+  ];
+  if (canEdit) {
+    taskCols.push({ label: h("span", { class: "sr-only" }, "Actions"), value: task => task.state === "active" ? h("td", null)
       : h("div", { class: "actions" },
         task.state === "suspended" ? h("button", { type: "button", class: "small", onclick: () => releaseOne(topic, task.id) }, "Release") : null,
         WAITING.has(task.state) ? h("button", { type: "button", class: "small", onclick: () => runNowOne(topic, task.id) }, "Run now") : null,
-        h("button", { type: "button", class: "small danger", onclick: () => cancelOne(topic, task.id) }, "Cancel…")) },
-  ], tasks, search.cursors.length > 1 ? "No more tasks." : "No unfinished task matches.");
+        task.state === "dead_letter" ? h("button", { type: "button", class: "small", onclick: () => reviveOne(topic, task.id) }, "Revive") : null,
+        task.state === "dead_letter" ? h("button", { type: "button", class: "small danger", onclick: () => discardOne(topic, task.id) }, "Discard…") : null,
+        h("button", { type: "button", class: "small danger", onclick: () => cancelOne(topic, task.id) }, "Cancel…")) });
+  }
+  const rows = table(taskCols, tasks, search.cursors.length > 1 ? "No more tasks." : "No unfinished task matches.");
   const page = search.page || {};
   const go = cursors => {
     search.cursors = cursors;
@@ -895,6 +1021,36 @@ function tasksPanel(topic, search, suspended) {
     meta: filterChips(search.filter),
     actions: [open, h("button", { type: "button", class: "small ghost", onclick: () => setSearch(topic, null) }, "Clear"), releaseAll],
   }, rows, pager);
+}
+
+/** Revives one dead-lettered task. */
+async function reviveOne(topic, id) {
+  let result;
+  try {
+    result = await api("revive", { topic }, { body: { ids: String(id) } });
+  } catch (e) {
+    toast(e.message, true);
+    return;
+  }
+  toast(result.revived ? "Revived task #" + id + "." : "Task #" + id + " is no longer a dead letter.");
+  searchState(topic).stale = true;
+  refresh();
+}
+
+/** Discards one dead-lettered task after asking. */
+async function discardOne(topic, id) {
+  const result = await ask({
+    title: "Discard task #" + id,
+    message: ["Give up on task #" + id + " of ", h("strong", null, topic), ". It finishes as failed; this can't be undone."],
+    action: "Discard",
+    danger: true,
+    run: () => api("discard", { topic }, { body: { ids: String(id) } }),
+  });
+  if (result) {
+    toast(result.discarded ? "Discarded task #" + id + "." : "Task #" + id + " is no longer a dead letter.", !result.discarded);
+    searchState(topic).stale = true;
+    refresh();
+  }
 }
 
 /** Releases one suspended task: it becomes ready and runs again. */
@@ -1147,8 +1303,22 @@ async function taskView(idText) {
     return h("div", { class: "notice bad" }, "A task id is a number.");
   }
   let task;
+  let flow = null;
   try {
-    task = await api("task", { id: idText });
+    const requests = [
+      api("task", { id: idText }),
+      api("flow", { id: idText }, { query: { limit: 100 } }).catch(() => null),
+    ];
+    if (state.canMutate === null) {
+      requests.push(api("overview").catch(() => null));
+    }
+    const [loadedTask, loadedFlow, overview] = await Promise.all(requests);
+    task = loadedTask;
+    flow = loadedFlow;
+    if (overview) {
+      state.canMutate = overview.canMutate !== false;
+      showNode(overview.node);
+    }
   } catch (e) {
     if (e.status === 404) {
       return [h("div", { class: "crumbs" }, link("#/", "Overview")),
@@ -1175,10 +1345,25 @@ async function taskView(idText) {
     ["Payload type", task.payloadType ? h("span", { class: "mono" }, task.payloadType) : "—"],
   ];
   const headers = Object.entries(task.headers || {});
+  const flowTasks = (flow && flow.tasks) || [];
+  const flowSection = flowTasks.length > 1 ? panel("Flow", {
+    meta: h("span", { class: "muted" }, flowTasks.length + " tasks from root #" + flow.rootId + (flow.truncated ? " (truncated)" : "")),
+  }, table([
+    { label: "Task", value: each => h("td", { class: "nowrap" }, taskLink(each.id), each.id === task.id ? [" ", chip("this task", "info")] : null) },
+    { label: "Topic", value: each => h("td", { class: "wrap" }, topicLink(each.topic)) },
+    { label: "Identifier", value: each => h("td", { class: "wrap mono" }, each.identifier) },
+    { label: "State", value: each => chip(each.state, BAD.has(each.state) ? "bad" : each.finished ? "ok" : each.state === "retrying" ? "warn" : "info") },
+    { label: "Parent", value: each => taskLink(each.parentId) },
+    { label: "Created", value: each => time(each.createdAt) },
+    { label: "Completed", value: each => time(each.completedAt) },
+  ], flowTasks, "No related tasks.")) : null;
   return [
     h("div", { class: "crumbs" }, link("#/", "Overview"), " / ", topicLink(task.topic)),
     h("div", { class: "page-head" }, h("h1", null, "Task #" + task.id),
-      !task.finished && task.state !== "active" ? h("div", { class: "actions" },
+      editable() && !task.finished && task.state !== "active" ? h("div", { class: "actions" },
+        task.state === "dead_letter" ? h("button", { type: "button", class: "small", onclick: () => reviveOne(task.topic, task.id) }, "Revive") : null,
+        task.state === "dead_letter" ? h("button", { type: "button", class: "small danger", onclick: () => discardOne(task.topic, task.id) }, "Discard…") : null,
+        task.state === "suspended" ? h("button", { type: "button", class: "small", onclick: () => releaseOne(task.topic, task.id) }, "Release") : null,
         WAITING.has(task.state) ? h("button", { type: "button", class: "small", onclick: () => runNowOne(task.topic, task.id) }, "Run now") : null,
         h("button", { type: "button", class: "small danger", onclick: () => cancelOne(task.topic, task.id) }, "Cancel…")) : null),
     hidden ? h("div", { class: "notice" }, "Payloads, outputs and error messages are hidden by ",
@@ -1194,6 +1379,7 @@ async function taskView(idText) {
           { label: "Name", value: ([name]) => h("td", { class: "mono" }, name) },
           { label: "Value", value: ([, val]) => h("td", { class: "wrap mono" }, value(val)) },
         ], headers, "No headers.")))),
+    flowSection,
   ];
 }
 

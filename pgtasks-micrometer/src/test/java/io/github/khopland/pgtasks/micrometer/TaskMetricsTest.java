@@ -54,6 +54,7 @@ class TaskMetricsTest {
         assertThat(gauge(TaskMetrics.SNAPSHOT_AGE, "orders")).isEqualTo(20);
         assertThat(gauge(TaskMetrics.FAILING, "orders")).isEqualTo(3);
         assertThat(gauge(TaskMetrics.OLDEST_FAILING, "orders")).isEqualTo(600);
+        assertThat(registry.get(TaskMetrics.FAILING_JOBS).gauge().value()).isZero();
 
         clock.advance(Duration.ofSeconds(5));
         assertThat(gauge(TaskMetrics.OLDEST_READY, "orders")).isEqualTo(95);

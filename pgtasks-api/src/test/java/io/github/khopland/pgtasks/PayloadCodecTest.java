@@ -60,4 +60,32 @@ class PayloadCodecTest {
     void text_that_isnt_base64_fails_to_decode() {
         assertThatThrownBy(() -> PayloadCodec.bytes().decode("not base64!")).isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test
+    void gzip_compresses_large_payloads_and_reads_uncompressed_and_prefixed_ones_cleanly() {
+        PayloadCodec<String> codec = PayloadCodec.gzip(PayloadCodec.string());
+        String small = "hello world";
+        String large = "repeated text ".repeat(200);
+        String tricky = "gzip:literal-small";
+
+        assertThat(codec.encode(small)).isEqualTo(small);
+        assertThat(codec.decode(small)).isEqualTo(small);
+
+        String compressed = codec.encode(large);
+        assertThat(compressed).startsWith(PayloadCodec.GZIP_PREFIX);
+        assertThat(compressed.length()).isLessThan(large.length() / 4);
+        assertThat(codec.decode(compressed)).isEqualTo(large);
+
+        // Even a small payload starting with "gzip:" round-trips losslessly.
+        String encodedTricky = codec.encode(tricky);
+        assertThat(encodedTricky).startsWith(PayloadCodec.GZIP_PREFIX);
+        assertThat(codec.decode(encodedTricky)).isEqualTo(tricky);
+
+        // Always-compress mode (minLength = 0) and corrupt gzip rejection.
+        PayloadCodec<String> always = PayloadCodec.gzip(PayloadCodec.string(), 0);
+        assertThat(always.encode(small)).startsWith(PayloadCodec.GZIP_PREFIX);
+        assertThat(always.decode(always.encode(small))).isEqualTo(small);
+        assertThatThrownBy(() -> codec.decode("gzip:not-valid-base64!")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> codec.decode("gzip:aGVsbG8=")).isInstanceOf(IllegalArgumentException.class);
+    }
 }

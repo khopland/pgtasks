@@ -65,18 +65,18 @@ public final class ClusterRateLimit implements Extension {
 
     /**
      * A live runtime rate-limit override stored in extension data for one topic.
-     *
-     * @param topic     the topic name
-     * @param perWindow claims allowed per window across all nodes; {@code 0} disables the limit for this topic
-     * @param window    override window duration, or null to keep the topic's configured {@link #WINDOW}
-     * @param mode      override window mode, or null to keep the topic's configured {@link #MODE}
-     * @param version   the stored entry's version (starts at 1), for optimistic concurrency
-     * @param updatedAt when the override was last written, by the store's clock
      */
-    public record LimitOverride(String topic, long perWindow, @Nullable Duration window, @Nullable Mode mode, long version, Instant updatedAt) {
+    public static final class LimitOverride {
 
-        public LimitOverride {
-            Objects.requireNonNull(topic, "topic");
+        private final String topic;
+        private final long perWindow;
+        private final @Nullable Duration window;
+        private final @Nullable Mode mode;
+        private final long version;
+        private final Instant updatedAt;
+
+        LimitOverride(String topic, long perWindow, @Nullable Duration window, @Nullable Mode mode, long version, Instant updatedAt) {
+            this.topic = Objects.requireNonNull(topic, "topic");
             if (topic.isBlank()) {
                 throw new IllegalArgumentException("a topic name must not be blank");
             }
@@ -87,7 +87,63 @@ public final class ClusterRateLimit implements Extension {
             if (version < 1) {
                 throw new IllegalArgumentException("an override version starts at 1, not " + version);
             }
-            Objects.requireNonNull(updatedAt, "updatedAt");
+            this.perWindow = perWindow;
+            this.window = window;
+            this.mode = mode;
+            this.version = version;
+            this.updatedAt = Objects.requireNonNull(updatedAt, "updatedAt");
+        }
+
+        /** The topic name. */
+        public String topic() {
+            return topic;
+        }
+
+        /** Claims allowed per window across all nodes; {@code 0} disables the limit for this topic. */
+        public long perWindow() {
+            return perWindow;
+        }
+
+        /** Override window duration, or null to keep the topic's configured {@link #WINDOW}. */
+        public @Nullable Duration window() {
+            return window;
+        }
+
+        /** Override window mode, or null to keep the topic's configured {@link #MODE}. */
+        public @Nullable Mode mode() {
+            return mode;
+        }
+
+        /** The stored entry's version (starts at 1), for optimistic concurrency. */
+        public long version() {
+            return version;
+        }
+
+        /** When the override was last written, by the store's clock. */
+        public Instant updatedAt() {
+            return updatedAt;
+        }
+
+        @Override
+        public boolean equals(@Nullable Object other) {
+            return other instanceof LimitOverride that
+                && topic.equals(that.topic)
+                && perWindow == that.perWindow
+                && Objects.equals(window, that.window)
+                && mode == that.mode
+                && version == that.version
+                && updatedAt.equals(that.updatedAt);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(topic, perWindow, window, mode, version, updatedAt);
+        }
+
+        @Override
+        public String toString() {
+            return "LimitOverride[topic=" + topic + ", perWindow=" + perWindow + ", window=" + window
+                + ", mode=" + mode + ", version=" + version + ", updatedAt=" + updatedAt + "]";
         }
     }
 

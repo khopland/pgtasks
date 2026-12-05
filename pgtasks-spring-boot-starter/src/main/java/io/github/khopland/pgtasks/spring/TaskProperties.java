@@ -213,6 +213,9 @@ public final class TaskProperties {
     /** Postgres finished-task history layout settings under {@code pgtasks.history.*}. */
     private final History history;
 
+    /** Maximum encoded payload length in characters allowed on any push, coalesce, or merge; null or 0 for unlimited. */
+    private final @Nullable Integer maxPayloadLength;
+
     @ConstructorBinding
     TaskProperties(
         @DefaultValue("true") boolean enabled,
@@ -229,7 +232,8 @@ public final class TaskProperties {
         @Nullable String version,
         @Nullable List<String> mdcHeaders,
         @Nullable Map<String, String> extensions,
-        @Nullable History history
+        @Nullable History history,
+        @Nullable Integer maxPayloadLength
     ) {
         this.enabled = enabled;
         this.store = Objects.requireNonNull(store, "store");
@@ -246,6 +250,7 @@ public final class TaskProperties {
         this.mdcHeaders = mdcHeaders == null ? List.of() : List.copyOf(mdcHeaders);
         this.extensions = extensions == null ? Map.of() : Map.copyOf(extensions);
         this.history = history == null ? History.defaults() : history;
+        this.maxPayloadLength = maxPayloadLength;
     }
 
     /** Whether this node processes topics, runs housekeeping, and listens for notifications. */
@@ -323,6 +328,11 @@ public final class TaskProperties {
         return history;
     }
 
+    /** Maximum encoded payload length in characters, or null for the engine default (unlimited). */
+    public @Nullable Integer maxPayloadLength() {
+        return maxPayloadLength;
+    }
+
     /** As the engine builder takes them: {@code topics.<topic>.<setting>} and {@code extensions.<setting>}. */
     public Map<String, String> overrides() {
         Map<String, String> overrides = new TreeMap<>();
@@ -348,13 +358,14 @@ public final class TaskProperties {
             && Objects.equals(version, that.version)
             && mdcHeaders.equals(that.mdcHeaders)
             && extensions.equals(that.extensions)
-            && history.equals(that.history);
+            && history.equals(that.history)
+            && Objects.equals(maxPayloadLength, that.maxPayloadLength);
     }
 
     @Override
     public int hashCode() {
         return Objects.hash(enabled, store, schemaMode, schema, node, heartbeat, nodeExpiry, notifications,
-            shutdownTimeout, topics, testing, version, mdcHeaders, extensions, history);
+            shutdownTimeout, topics, testing, version, mdcHeaders, extensions, history, maxPayloadLength);
     }
 
     @Override
@@ -362,6 +373,7 @@ public final class TaskProperties {
         return "TaskProperties[enabled=" + enabled + ", store=" + store + ", schemaMode=" + schemaMode + ", schema=" + schema
             + ", node=" + node + ", heartbeat=" + heartbeat + ", nodeExpiry=" + nodeExpiry + ", notifications=" + notifications
             + ", shutdownTimeout=" + shutdownTimeout + ", topics=" + topics + ", testing=" + testing + ", version=" + version
-            + ", mdcHeaders=" + mdcHeaders + ", extensions=" + extensions + ", history=" + history + "]";
+            + ", mdcHeaders=" + mdcHeaders + ", extensions=" + extensions + ", history=" + history
+            + ", maxPayloadLength=" + maxPayloadLength + "]";
     }
 }

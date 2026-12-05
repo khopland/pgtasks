@@ -1,5 +1,6 @@
 package io.github.khopland.pgtasks.micrometer;
 
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -13,6 +14,7 @@ import io.github.khopland.pgtasks.engine.TaskObserver;
 
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationRegistry;
 import io.micrometer.observation.transport.Kind;
@@ -63,6 +65,8 @@ public final class TaskObservations implements TaskObserver {
     public static final String PUSHED = "pgtasks.pushed";
     /** The counter of completed tasks, by topic and result. */
     public static final String COMPLETED = "pgtasks.completed";
+    /** The timer of wait time from task creation to claim, by topic and attempt ({@code first} or {@code retry}). */
+    public static final String WAIT = "pgtasks.queue.wait";
     /** The MDC key of the topic. */
     public static final String MDC_TOPIC = "task.topic";
     /** The MDC key of the task's id. */
@@ -225,6 +229,20 @@ public final class TaskObservations implements TaskObserver {
 
     @Override
     public BatchObservation batch(TopicRef<?> topic, List<Task<?>> tasks) {
+        if (meters != null) {
+            for (Task<?> task : tasks) {
+                Duration wait = Duration.between(task.createdAt(), task.claimedAt());
+                if (wait.isNegative()) {
+                    wait = Duration.ZERO;
+                }
+                Timer.builder(WAIT)
+                    .description("Time from task creation to claim")
+                    .tag("topic", topic.name())
+                    .tag("attempt", task.attempt() <= 1 ? "first" : "retry")
+                    .register(meters)
+                    .record(wait);
+            }
+        }
         BatchContext context = new BatchContext(topic, tasks);
         Observation observation = Observation.createNotStarted(BATCH, () -> context, observations)
             .contextualName("process " + topic.name())

@@ -142,6 +142,25 @@ public final class TaskAdmin {
         return Unchecked.call("Finding task " + taskId, () -> EngineCore.transact(store, transaction -> store.find(transaction, taskId)));
     }
 
+    /**
+     * All tasks in the workflow containing {@code taskId} (its root task and every descendant,
+     * across topics, finished and unfinished alike), ordered by task id ascending, up to
+     * {@code limit}. Returns an empty list if {@code taskId} does not exist.
+     */
+    public List<TaskView> flow(long taskId, int limit) {
+        checkLimit(limit);
+        return Unchecked.call("Reading flow of task " + taskId, () -> EngineCore.transact(store, transaction -> {
+            Optional<TaskView> found = store.find(transaction, taskId);
+            if (found.isEmpty()) {
+                return List.of();
+            }
+            TaskView task = found.get();
+            Long root = task.rootId();
+            long rootId = root != null ? root : task.id();
+            return store.flow(transaction, rootId, limit);
+        }));
+    }
+
     /** A page of a topic's dead letters, lowest id first, after {@code afterId} (0 for the first page). */
     public List<TaskView> deadLetters(String topic, long afterId, int limit) {
         return deadLetters(topic, TaskQuery.ALL.after(afterId), limit);

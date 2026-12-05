@@ -115,12 +115,30 @@ class PartitionedHistoryTest {
 
         // Expired regular success is gone from task and not in archive.
         assertThat(fixture.view(regOk)).isEmpty();
-        // Forever failed row and audit topic row were evacuated to task_archive before partition drop.
+        // Forever failed row and audit topic row were evacuated to task_archive before partition drop,
+        // and remain visible through TaskStore.find().
         assertThat(database.count("SELECT count(*) FROM pgtasks.task_archive WHERE id = ?", regFail)).isOne();
         assertThat(database.count("SELECT count(*) FROM pgtasks.task_archive WHERE id = ?", auditOk)).isOne();
+        assertThat(fixture.view(regFail)).isPresent().get().satisfies(v -> {
+            assertThat(v.finished()).isTrue();
+            assertThat(v.state()).isEqualTo("failed");
+            assertThat(v.identifier()).isEqualTo("reg-fail");
+        });
+        assertThat(fixture.view(auditOk)).isPresent().get().satisfies(v -> {
+            assertThat(v.finished()).isTrue();
+            assertThat(v.state()).isEqualTo("succeeded");
+            assertThat(v.identifier()).isEqualTo("audit-ok");
+        });
         // Unfinished dead letter stayed in queue and did NOT prevent dropping the old history partition.
         assertThat(fixture.view(stuckDeadLetter)).isPresent();
         assertThat(fixture.view(stuckDeadLetter).orElseThrow().state()).isEqualTo("dead_letter");
+
+        // Deleting a topic whose history lives in task_archive purges archived rows cleanly too.
+        int purged = fixture.inTransaction(tx -> fixture.store().purgeAll(tx, audit, 100));
+        assertThat(purged).isEqualTo(1);
+        boolean deleted = fixture.inTransaction(tx -> fixture.store().deleteTopic(tx, audit));
+        assertThat(deleted).isTrue();
+        assertThat(fixture.view(auditOk)).isEmpty();
     }
 
     @Test

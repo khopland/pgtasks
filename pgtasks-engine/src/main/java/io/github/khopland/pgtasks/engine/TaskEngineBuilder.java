@@ -80,6 +80,7 @@ public final class TaskEngineBuilder {
     private Map<String, String> overrides = Map.of();
     private @Nullable Duration heartbeat;
     private @Nullable Duration expiry;
+    private @Nullable Integer maxPayloadLength;
     private TransactionBinding transactions = TransactionBinding.none();
     private TaskObserver observer = TaskObserver.NONE;
     private final List<Extension> extensions = new ArrayList<>();
@@ -141,6 +142,18 @@ public final class TaskEngineBuilder {
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(value, "value");
         storeOptions.put(key, value);
+        return this;
+    }
+
+    /**
+     * Maximum encoded payload length in characters allowed on any push, coalesce, or merge;
+     * overrides {@link GlobalOptions#maxPayloadLength(int)}. {@code 0} imposes no limit.
+     */
+    public TaskEngineBuilder maxPayloadLength(int characters) {
+        if (characters < 0) {
+            throw new IllegalArgumentException("maxPayloadLength must not be negative, not " + characters);
+        }
+        this.maxPayloadLength = characters;
         return this;
     }
 
@@ -433,6 +446,12 @@ public final class TaskEngineBuilder {
         }
 
         @Override
+        public GlobalOptions maxPayloadLength(int characters) {
+            settings = settings.withMaxPayloadLength(characters);
+            return this;
+        }
+
+        @Override
         public GlobalOptions defaults(Consumer<TopicOptions> defaults) {
             this.defaults.apply(Source.GLOBAL_DEFAULTS, defaults);
             return this;
@@ -519,6 +538,9 @@ public final class TaskEngineBuilder {
             } catch (IllegalArgumentException e) {
                 problems.add("Heartbeat " + interval + " with node expiry " + silence + ": " + e.getMessage());
             }
+        }
+        if (maxPayloadLength != null) {
+            global.maxPayloadLength(maxPayloadLength);
         }
 
         Map<String, TopicSpec<?>> topics = new LinkedHashMap<>();

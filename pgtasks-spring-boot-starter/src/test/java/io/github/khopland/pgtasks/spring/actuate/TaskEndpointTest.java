@@ -285,6 +285,9 @@ class TaskEndpointTest {
         assertThat(dead.body().path("deadLetters").get(0).path("id").asLong()).isEqualTo(id);
         assertThat(dead.body().path("deadLetters").get(0).path("error").path("message").asString())
             .as("the error is an object, not JSON in a string").isEqualTo("not yet");
+        assertThat(get("/tasks/topics/work/dead-letters?error=not%20yet&identifier=a").body().path("deadLetters").size()).isOne();
+        assertThat(get("/tasks/topics/work/dead-letters?error=other").body().path("deadLetters").size()).isZero();
+        assertThat(get("/tasks/topics/work/dead-letters?failedFrom=yesterday").status()).isEqualTo(400);
         assertThat(get("/tasks/topics/work/failing").status()).as("no longer a route").isEqualTo(404);
 
         assertThat(send("POST", "/tasks/topics/work/discard", "{}").status()).as("all of them only when asked for").isEqualTo(400);
@@ -389,6 +392,19 @@ class TaskEndpointTest {
         assertThat(page.statusCode()).isEqualTo(404);
         assertThat(http.send(HttpRequest.newBuilder(URI.create(server + "/pgtasks/app.js")).build(), HttpResponse.BodyHandlers.ofString())
             .statusCode()).isEqualTo(404);
+    }
+
+    @Test
+    void task_flow_returns_lineage_for_existing_task_and_404_when_missing() throws Exception {
+        long id = tasks.independently().push(WORK, Insertion.APPEND, Creation.of("flow-a", "payload").withDelay(Duration.ofHours(1))).id();
+
+        Response flow = get("/tasks/tasks/" + id + "/flow?limit=50");
+        assertThat(flow.status()).isEqualTo(200);
+        assertThat(flow.body().path("rootId").asLong()).isEqualTo(id);
+        assertThat(flow.body().path("truncated").asBoolean()).isFalse();
+        assertThat(flow.body().path("tasks").size()).isOne();
+        assertThat(flow.body().path("tasks").get(0).path("id").asLong()).isEqualTo(id);
+        assertThat(get("/tasks/tasks/999999/flow").status()).isEqualTo(404);
     }
 
     @Test

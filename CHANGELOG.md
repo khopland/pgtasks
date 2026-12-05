@@ -48,6 +48,29 @@ break the API; the schema only ever moves forward, with migrations the store app
   topic. Engine-wide settings `rollup.zone` (UTC) and `rollup.compact-interval` (15 m); its
   `outcome-history` view shows today, last-30-days, and year-over-year totals in the endpoint and
   dashboard.
+- Workflow lineage lookup: `TaskStore.flow(tx, rootId, limit)`, `TaskAdmin.flow(taskId, limit)`,
+  and `GET /actuator/tasks/tasks/{id}/flow` return all queued, finished, and archived tasks in a
+  flow across topics, backed by composite `(root_id, task_id)` / `(root_id, id)` partial indexes
+  and displayed as a Flow table on the dashboard's task detail page.
+- Filtered dead-letter browsing and richer operator dashboard controls: `GET /actuator/tasks/topics/{topic}/dead-letters`
+  now accepts unified `TaskQuery` filters (`identifier`, `reference`, `header`, `createdFrom`,
+  `createdUntil`, `error`, `failedFrom`, `failedUntil`), and the dashboard adds dead-letter
+  filtering with "Revive matching…" / "Discard matching…", single-task Revive/Discard/Release
+  buttons on the task detail view, and read-only mode honoring `canMutate`.
+- Cluster-wide circuit breaker mode (`CircuitBreaker.SCOPE` / `breaker.scope=cluster`): shares open
+  and close transitions across all nodes via `ExtensionData` and `onDataChange`, coordinates a
+  single probe per interval via compare-and-set, and loads open breakers on node startup.
+- Payload guardrails and compression: `PayloadCodec.gzip(delegate)` (transparent GZIP + Base64
+  compression with seamless uncompressed rollout decoding) and `GlobalOptions.maxPayloadLength` /
+  `TaskEngineBuilder.maxPayloadLength` / `pgtasks.max-payload-length`.
+- Additional Micrometer observability and refreshed monitoring templates: `TaskObservations.WAIT`
+  (`pgtasks.queue.wait` timer by topic and `attempt=first|retry`), `TaskMetrics.FAILING_JOBS`
+  (`pgtasks.jobs.failing` gauge), new Prometheus alert rules (`PgtasksDeadLetterBurst`,
+  `PgtasksClaimsHeld`, `PgtasksFailingJobs`), and new Grafana panels for held claims and queue wait
+  latency.
+- Transparent `pgtasks.task_archive` reads and cleanup: in partitioned history mode with archive
+  evacuation enabled, `PostgresTaskStore.find`, `flow`, and `purgeAll` (used by `deleteTopic`) now
+  also query and clean `pgtasks.task_archive`.
 
 ### Changed
 
@@ -73,12 +96,14 @@ break the API; the schema only ever moves forward, with migrations the store app
   `TaskWriter.coalesce`, `TaskWriter.merge`, and `TopicOptions.keepLastOutput` abstract instead of
   throwing `UnsupportedOperationException` by default.
 - **Breaking (pre-1.0):** Replaced extensible public `record` types with `public final class` value
-  types (`Creation`, `Task`, `TaskView`, `TopicStatus`, `NodeView`, `TaskQuery`,
+  types (`Creation`, `Task`, `TaskView`, `TopicStatus`, `NodeView`, `TaskQuery`, `Retry`,
   `TaskStore.NewTask`, `TaskStore.ClaimRequest`, `TaskStore.ClaimedTask`,
   `TaskStore.Resolution.Finished`, `TaskStore.Resolution.Waiting`,
-  `TaskProperties`, `TaskDashboardProperties`, `TaskEndpointProperties`) so fields can be added in
-  1.x minor releases without breaking canonical constructors or accumulating telescoping overloads.
-  All accessor names are unchanged; construct via static factories (`of`, `defaults`, `builder`).
+  `TaskProperties`, `TaskDashboardProperties`, `TaskEndpointProperties`, `TaskAuditEvent`,
+  `TaskOperationRequest`, `Counts`, `ClusterRateLimit.LimitOverride`, `Schedule`,
+  `Recurring.Status`) so fields can be added in 1.x minor releases without breaking canonical
+  constructors or accumulating telescoping overloads. All accessor names are unchanged; construct
+  via static factories (`of`, `defaults`, `builder`).
 - **Breaking (pre-1.0):** Unified `DeadLetterQuery` into `TaskQuery`: added `withError` and
   `failedBetween` to `TaskQuery`, updated `TaskAdmin` and `TaskStore` (`deadLetters`, `revive`,
   `discard`) to accept `TaskQuery`, and removed `DeadLetterQuery`. Dead-letter operations can now

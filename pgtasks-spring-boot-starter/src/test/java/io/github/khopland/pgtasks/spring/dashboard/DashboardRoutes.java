@@ -67,6 +67,7 @@ final class DashboardRoutes {
         examples.put("pause", new String[] {"topic=work", null, "{}"});
         examples.put("resume", new String[] {"topic=work", null, "{}"});
         examples.put("task", new String[] {"id=" + taskId, null, null});
+        examples.put("flow", new String[] {"id=" + taskId, "limit=50", null});
         examples.put("extension", new String[] {"view=parking", null, null});
         examples.put("extensionAction", new String[] {"view=parking&action=park", null, "{\"topic\": \"work\"}"});
 

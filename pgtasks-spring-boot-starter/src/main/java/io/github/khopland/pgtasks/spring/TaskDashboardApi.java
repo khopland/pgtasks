@@ -79,7 +79,8 @@ final class TaskDashboardApi implements HttpRequestHandler {
             case "GET 3" -> endpoint.readPart(parts.get(0), parts.get(1), parts.get(2),
                 longValue(request.getParameter("after"), "after"), intValue(request.getParameter("limit"), "limit"),
                 request.getParameter("identifier"), request.getParameter("reference"), request.getParameter("state"),
-                request.getParameter("header"), request.getParameter("createdFrom"), request.getParameter("createdUntil"), security);
+                request.getParameter("header"), request.getParameter("createdFrom"), request.getParameter("createdUntil"),
+                request.getParameter("error"), request.getParameter("failedFrom"), request.getParameter("failedUntil"), security);
             case "POST 3" -> {
                 Map<String, Object> body = body(request);
                 yield endpoint.act(parts.get(0), parts.get(1), parts.get(2), text(body, "ids"), text(body, "outcome"), text(body, "before"),

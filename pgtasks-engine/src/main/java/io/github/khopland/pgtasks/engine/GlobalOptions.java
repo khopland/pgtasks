@@ -22,6 +22,15 @@ public interface GlobalOptions {
      */
     GlobalOptions maxInFlightBatches(int batches);
 
+    /**
+     * Maximum encoded payload length in characters allowed on any push, coalesce, or merge;
+     * {@code 0} (the default) imposes no limit. Setting a guardrail (for example 262,144) prevents
+     * oversized payloads from bloating the hot queue table.
+     */
+    default GlobalOptions maxPayloadLength(int characters) {
+        throw new UnsupportedOperationException("maxPayloadLength is implemented by the engine");
+    }
+
     /** Defaults for every topic, below each module's own defaults. */
     GlobalOptions defaults(Consumer<TopicOptions> defaults);
 

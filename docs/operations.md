@@ -584,9 +584,29 @@ keeps an outcome for good, and anything else fails the build.
   `pgtasks.history.mode=partitioned`) provisions `pgtasks.task` as `PARTITION BY RANGE (completed_at)`
   on a fresh schema. During housekeeping, the leader pre-creates upcoming partitions, optionally
   evacuates `Retention.forever()` outcomes and configured `archive-topics` into
-  `pgtasks.task_archive`, and drops expired partitions in O(1) via `DETACH PARTITION CONCURRENTLY` +
-  `DROP TABLE`. Because `pgtasks.queue` holds unfinished tasks independently with no foreign key to
-  `pgtasks.task`, stuck or dead-lettered tasks never pin old history partitions.
+  `pgtasks.task_archive` (which `admin().find(id)`, `admin().flow(...)`, the endpoint, and the
+  dashboard continue to read transparently), and drops expired partitions in O(1) via
+  `DETACH PARTITION CONCURRENTLY` + `DROP TABLE`. Because `pgtasks.queue` holds unfinished tasks
+  independently with no foreign key to `pgtasks.task`, stuck or dead-lettered tasks never pin old
+  history partitions.
+
+#### Moving an existing unpartitioned `pgtasks.task` to partitioned history
+
+`PostgresHistory.partitioned()` refuses to run against an existing unpartitioned `pgtasks.task`
+table so a rolling deploy never surprises a live database. Because `pgtasks.queue` has no foreign
+key to `pgtasks.task`, switching an existing database during a brief maintenance window is
+straightforward:
+
+1. Stop processing nodes (or pause every topic and let active batches drain).
+2. Rename `pgtasks.task` to `pgtasks.task_old` (and drop `pgtasks.task_view` temporarily).
+3. Create the partitioned `pgtasks.task` table with `PRIMARY KEY (completed_at, id)` and its
+   indexes (`task_id_idx`, `task_identifier_idx`, `task_reference_idx`, `task_root_idx`,
+   `task_created_brin`, `task_completed_idx`), plus `pgtasks.task_archive` if using archive
+   evacuation.
+4. Start nodes with `pgtasks.history.mode=partitioned` — startup pre-creates the current and
+   upcoming partitions and reapplies `R__task_view.sql`.
+5. Backfill any rows you still need from `pgtasks.task_old` into `pgtasks.task` (or
+   `pgtasks.task_archive`) in batches, then `DROP TABLE pgtasks.task_old`.
 
 If retention empties `pgtasks.task` (or a partition) and Postgres analyzes it before vacuum gives
 its pages back, the statistics say the table has pages but no rows. Until the next analyze, the
@@ -721,7 +741,8 @@ them from the starter's metadata.
 | `pgtasks.node-expiry` | `10m` | How long a node may stay silent before another requeues its tasks; see [deploys and shutdown](#deploys-and-shutdown). |
 | `pgtasks.notifications` | `true` | Wake workers through `LISTEN`/`NOTIFY`; `false` relies on polling alone. |
 | `pgtasks.shutdown-timeout` | `20s` | How long running batches may finish when the application stops. |
-| `pgtasks.topics.<topic>.<setting>` | | A topic's settings per environment: `concurrency`, `batch-size`, `ordering`, `poll-interval`, `batch-deadline`, `keep-last-output`, `ephemeral`, `retry.*`, `retain.<outcome>` ([where settings come from](concepts.md#where-settings-come-from)), and extensions' per-topic settings. |
+| `pgtasks.max-payload-length` | none (unlimited) | Maximum encoded payload length in characters allowed on any push, coalesce, or merge; rejects oversized payloads before writing to the store. |
+| `pgtasks.topics.<topic>.<setting>` | | A topic's settings per environment: `concurrency`, `batch-size`, `ordering`, `poll-interval`, `batch-deadline`, `keep-last-output`, `ephemeral`, `retry.*`, `retain.<outcome>` ([where settings come from](concepts.md#where-settings-come-from)), and extensions' per-topic settings (including `breaker.scope=local\|cluster`). |
 | `pgtasks.history.mode` | `unpartitioned` | `unpartitioned` or `partitioned` (`PARTITION BY RANGE (completed_at)` on a fresh schema). |
 | `pgtasks.history.partition-duration` | `1d` | Span of each range partition when `pgtasks.history.mode=partitioned`. |
 | `pgtasks.history.partitions-ahead` | `7` | Number of upcoming partitions kept pre-created ahead of now. |
