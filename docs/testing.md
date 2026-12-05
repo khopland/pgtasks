@@ -59,6 +59,39 @@ Outside the extension, `new InMemoryTaskStore(clock, dataSource)` does the same.
   what waits on a step, push that step's input in the test rather than draining the topic before it.
 - `advance(duration)`: moves the clock and runs housekeeping once, as if that much time passed,
   extensions' jobs included, such as recurring tasks that came due.
+- `drainOnly(topic)`: like `drain`, but only that topic's workers claim meanwhile, so the next
+  step's handlers don't run; every topic claims again when it returns or throws.
+- `claimOnly(topic)`: holds every other topic back until the returned `Hold` is closed, so a
+  test can push a step's input, drain it, and look at what it left queued downstream:
+
+  ```java
+  try (TaskTester.Hold hold = tester.claimOnly(ORDERS)) {
+      tasks.independently().push(ORDERS, "o-1", order);
+      tester.drain(ORDERS);
+      assertThat(tester.counts(INVOICES).ready()).isEqualTo(1);   // not run yet
+  }
+  ```
+
+  Both hold the other topics back in the engine's memory, not with an admin pause, so nothing
+  stays paused when a test fails and other nodes on the store aren't affected. `drainOnly` holds
+  them back from the call on: once it returns they run again, and a task pushed before it may
+  have been taken downstream already, so look at the queued downstream tasks inside `claimOnly`.
+- `deliverTwice(topic)`: delivers every task of the topic twice, until `deliverOnce(topic)`, to
+  prove its handler and batch resources survive at-least-once delivery. It simulates a node that
+  dies just before its completion commits: the handler runs and has its side effects, resources
+  review and write their `beforeCommit` effects, and then the completion's transaction rolls
+  back, so the decisions, downstream pushes and resources' JDBC writes are lost and `afterCommit`
+  doesn't run. The same task (id, identifier, payload, headers, `idempotencyKey()`) is then
+  delivered again, and that completion commits. Unlike a real crash, the task is handed back at
+  once rather than after the node's expiry, and the attempt isn't counted, so the second delivery
+  has the same attempt number.
+
+  ```java
+  tester.deliverTwice(PAYMENTS);
+  tasks.independently().push(PAYMENTS, "p-1", payment);
+  tester.drain(PAYMENTS);
+  assertThat(gateway.charges()).hasSize(1);                     // deduplicated by idempotencyKey()
+  ```
 - `pushed(topic)`, `pushedPayloads(topic)`, `pushedIdentifiers(topic)`, `assertPushed(topic, n)`,
   `assertNothingPushed(topic)`: what was pushed and committed.
 - `counts(topic)` and `task(id)`: the queue and one task, as an operator sees them.

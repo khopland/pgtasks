@@ -3,11 +3,13 @@ package io.github.khopland.pgtasks.engine;
 import java.time.Duration;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -16,7 +18,10 @@ import java.util.OptionalInt;
 import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import javax.sql.DataSource;
 
 import io.github.khopland.pgtasks.BatchHandler;
@@ -93,6 +98,11 @@ public final class TaskEngineBuilder {
     private boolean notifications = true;
     private @Nullable Notifier notifier;
     private final Map<Class<?>, PayloadCodec<?>> codecs = new HashMap<>();
+    private List<String> includedTopics = List.of();
+    private List<String> excludedTopics = List.of();
+
+    /** A topic name, or a pattern in which {@code *} stands for any run of characters. */
+    private static final Pattern TOPIC_PATTERN = Pattern.compile("[a-z0-9*][a-z0-9._*-]{0,199}");
 
     TaskEngineBuilder() {
     }
@@ -278,6 +288,45 @@ public final class TaskEngineBuilder {
             this.extensions.add(Objects.requireNonNull(extension, "extension"));
         }
         return this;
+    }
+
+    /**
+     * Processes only these of the topics registered by name on this node; the others stay
+     * registered, so they exist in the store and take pushes, but this node runs no worker for
+     * them: it claims none of their tasks, and isn't woken for them. Housekeeping and extensions'
+     * jobs run as before. For one application deployed several times over, each deployment
+     * processing its own share of the topics, such as a fast and a heavy worker pool.
+     *
+     * <p>Each entry is a topic's name, or a pattern in which {@code *} stands for any run of
+     * characters, such as {@code reports.*}; each must match at least one topic registered by name,
+     * or the build fails. None, the default, processes every registered topic. With
+     * {@link #excludeTopics}, a topic is processed if it is included and not excluded: exclude
+     * wins. Replaces what an earlier call set.
+     */
+    public TaskEngineBuilder includeTopics(Collection<String> topics) {
+        this.includedTopics = List.copyOf(topics);
+        return this;
+    }
+
+    /** As {@link #includeTopics(Collection)}. */
+    public TaskEngineBuilder includeTopics(String... topics) {
+        return includeTopics(List.of(topics));
+    }
+
+    /**
+     * Doesn't process these of the topics registered by name on this node, which stay registered
+     * and take pushes; other nodes process them. As in {@link #includeTopics}, each entry is a
+     * name or a pattern with {@code *}, and must match at least one topic registered by name, or
+     * the build fails; exclude wins over include. Replaces what an earlier call set.
+     */
+    public TaskEngineBuilder excludeTopics(Collection<String> topics) {
+        this.excludedTopics = List.copyOf(topics);
+        return this;
+    }
+
+    /** As {@link #excludeTopics(Collection)}. */
+    public TaskEngineBuilder excludeTopics(String... topics) {
+        return excludeTopics(List.of(topics));
     }
 
     /** Wake-ups; by default the store's own, such as LISTEN/NOTIFY on Postgres. */
@@ -701,6 +750,7 @@ public final class TaskEngineBuilder {
                     + " pushes " + each.ref().payloadType().getName());
             }
         }
+        Set<String> excluded = excluded(topics.keySet(), problems);
         if (!problems.isEmpty()) {
             throw new IllegalStateException("The task setup is invalid:\n - " + String.join("\n - ", problems));
         }
@@ -725,6 +775,7 @@ public final class TaskEngineBuilder {
         TaskEngine engine = new TaskEngine(chosen, settings, resolved).withEffectiveSettings(effective).withExtensionSettings(extensionSettings)
             .withEngineSettings(engineSettingValues, engineSettingReport);
         engine.withVersion(version);
+        engine.withExcluded(excluded);
         engine.withFallbackCodecs(fallbackCodecs);
         // A codec for every topic modules push to, now rather than at the first push.
         for (Declared each : pushedTo.values()) {
@@ -750,6 +801,35 @@ public final class TaskEngineBuilder {
             }
         }
         return engine;
+    }
+
+    /**
+     * The registered topics this node doesn't process: those {@link #includeTopics} leaves out, and
+     * those {@link #excludeTopics} names. Each entry must match a registered topic.
+     */
+    private Set<String> excluded(Set<String> registered, List<String> problems) {
+        Set<String> included = includedTopics.isEmpty() ? registered : matching("includeTopics", includedTopics, registered, problems);
+        Set<String> excluded = new TreeSet<>(matching("excludeTopics", excludedTopics, registered, problems));
+        registered.stream().filter(topic -> !included.contains(topic)).forEach(excluded::add);
+        return excluded;
+    }
+
+    private static Set<String> matching(String what, List<String> entries, Set<String> registered, List<String> problems) {
+        Set<String> matched = new LinkedHashSet<>();
+        for (String entry : entries) {
+            if (!TOPIC_PATTERN.matcher(entry).matches()) {
+                problems.add(what + ": '" + entry + "' is neither a topic name nor a pattern such as reports.*");
+                continue;
+            }
+            Pattern pattern = Pattern.compile(Arrays.stream(entry.split("\\*", -1)).map(Pattern::quote).collect(Collectors.joining(".*")));
+            List<String> found = registered.stream().filter(topic -> pattern.matcher(topic).matches()).toList();
+            if (found.isEmpty()) {
+                problems.add(what + ": '" + entry + "' matches no topic this node registers with a handler; it registers "
+                    + new TreeSet<>(registered));
+            }
+            matched.addAll(found);
+        }
+        return matched;
     }
 
     /** Connections the engine may use besides claims and completions: heartbeat, housekeeping, retention, reloads. */

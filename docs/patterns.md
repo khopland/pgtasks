@@ -106,3 +106,44 @@ TaskConfigurer orderEvents = tasks -> tasks.pushesTo(BillingTopics.INVOICES, Shi
 
 With Spring, `pgtasks.enabled=false` makes a node only push. It applies the schema and registers its
 topics, but claims nothing, runs no housekeeping and doesn't listen for notifications.
+
+## One application, several deployments
+
+Often it is one JAR, deployed several times: an `api` deployment that serves requests and only
+pushes, a `worker-fast` deployment for the quick topics, and a `worker-heavy` one, with fewer and
+larger pods, for the slow ones. Every deployment registers every topic, so each can push to any
+of them and the dashboard shows them all; `pgtasks.processing.*` chooses which topics each one
+works on:
+
+```yaml
+# api: pushes only
+pgtasks.enabled: false
+
+# worker-fast
+pgtasks.processing.exclude: [reports.*, video-transcode]
+
+# worker-heavy
+pgtasks.processing.include: [reports.*, video-transcode]
+pgtasks.topics.video-transcode.concurrency: 2
+```
+
+Each entry is a topic's name, or a pattern in which `*` stands for any characters. `include`
+processes only the topics it matches; `exclude` leaves out those it matches, and wins over
+`include`; with neither, the node processes every topic. An entry that matches no registered
+topic fails startup, so a typo doesn't quietly leave a topic unprocessed. Without Spring, the
+builder takes the same as `includeTopics(...)` and `excludeTopics(...)`.
+
+A topic a node leaves out stays registered there: it exists in the store, takes pushes, and shows
+on the endpoint and the dashboard, as not processed on this node. The node starts no worker for
+it, so it claims none of its tasks and isn't woken for it. Everything else runs as on any node:
+housekeeping (any node may lead it), extensions' jobs such as recurring schedules, which push to
+whatever topic they name, and completion hooks such as fan-in's and the outcome rollup's, which
+run in the completion of the node that processed the task. Claim gates (rate limits, circuit
+breakers) only act where a topic is claimed. The `tasks` health indicator lists the topics a node
+leaves out under `notProcessing`; their backlog doesn't make it unhealthy. Make sure every topic
+is processed by some deployment: a topic every deployment excludes collects tasks, which the
+queue counts and `pgtasks.queue.oldest.ready` (see [Metrics and alerts](operations.md#metrics-and-alerts)) show.
+
+`pgtasks.enabled=false` and `exclude: ['*']` differ: the first node never starts, so it runs no
+housekeeping and listens for nothing; the second starts, runs housekeeping and extensions' jobs,
+and processes no topic.

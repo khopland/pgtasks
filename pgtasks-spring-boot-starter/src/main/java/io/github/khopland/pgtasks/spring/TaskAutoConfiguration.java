@@ -75,7 +75,9 @@ public class TaskAutoConfiguration {
             .node(properties.node() != null ? properties.node() : defaultNode(environment))
             .heartbeat(properties.heartbeat(), properties.nodeExpiry())
             .notifications(properties.notifications())
-            .overrides(properties.overrides());
+            .overrides(properties.overrides())
+            .includeTopics(properties.processing().include())
+            .excludeTopics(properties.processing().exclude());
         if (properties.maxPayloadLength() != null) {
             builder.maxPayloadLength(properties.maxPayloadLength());
         }

@@ -1,6 +1,7 @@
 package io.github.khopland.pgtasks.spring.actuate;
 
 import java.time.Duration;
+import java.util.Set;
 
 import io.github.khopland.pgtasks.Decision;
 import io.github.khopland.pgtasks.TopicRef;
@@ -33,6 +34,27 @@ class TaskHealthIndicatorTest {
 
             engine.stop(Duration.ofSeconds(5));
             assertThat(indicator.health().getStatus()).isEqualTo(Status.OUT_OF_SERVICE);
+        }
+    }
+
+    @Test
+    void up_with_a_backlog_in_a_topic_this_node_leaves_to_others() throws Exception {
+        TopicRef<String> fast = TopicRef.of("fast", String.class);
+        TopicRef<String> heavy = TopicRef.of("heavy", String.class);
+        try (TaskEngine engine = TaskEngine.builder()
+            .store(new InMemoryTaskStore())
+            .configure("work", tasks -> tasks
+                .topic(fast, batch -> batch.decide(task -> Decision.success()))
+                .topic(heavy, batch -> batch.decide(task -> Decision.success())))
+            .excludeTopics("heavy")
+            .build()
+            .start()) {
+            engine.tasks().independently().push(heavy, "h", "waits for the heavy workers");
+
+            Health health = new TaskHealthIndicator(engine).health();
+
+            assertThat(health.getStatus()).isEqualTo(Status.UP);
+            assertThat(health.getDetails()).containsEntry("stuckClaims", 0).containsEntry("notProcessing", Set.of("heavy"));
         }
     }
 }

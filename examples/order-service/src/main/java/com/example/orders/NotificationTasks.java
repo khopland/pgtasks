@@ -30,7 +30,7 @@ class NotificationTasks {
                 try {
                     partners.notify(notice.orderId(), notice.customerId(), notice.kind(), work.idempotencyKey());
                 } catch (Throttled throttled) {
-                    return Decision.later(throttled.retryAfter());
+                    return Decision.failed(throttled, throttled.retryAfter());   // not counted, retried after Retry-After at the earliest
                 } catch (Unavailable unavailable) {
                     return Decision.failed(unavailable);
                 } catch (Declined | Rejected refused) {
@@ -53,7 +53,7 @@ class NotificationTasks {
             });
         }, options -> options
             .resources(writes)
-            .retry(Retry.standard().notCounting(Unavailable.class))
+            .retry(Retry.standard().notCounting(Unavailable.class, Throttled.class))
             .ordering(Ordering.SINGULAR_BY_IDENTIFIER)
             .concurrency(2)
             .batchSize(32));
