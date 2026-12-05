@@ -573,7 +573,7 @@ input, an undecodable payload, and a task out of attempts. Failures the policy d
 | `breaker.window` | `50` | How many recent results count. |
 | `breaker.min-tasks` | `5` | How many different tasks must have failed among them. |
 | `breaker.probe-every` | `30s` | The wait between probes while open, by the store's clock. |
-| `breaker.scope` | `node` | `node` (per-node) or `cluster` (shared open/close state and single coordinated probe across all nodes via `extension_data`). |
+| `breaker.scope` | `local` | `local` (per-node) or `cluster` (shared open/close state and single coordinated probe across all nodes via `extension_data`). |
 
 They layer like any setting, `options.set(CircuitBreaker.WINDOW, 20)`, and YAML overrides them:
 `pgtasks.topics.work.breaker.enabled: false`. A value out of range fails the build, whether set in
@@ -608,9 +608,10 @@ List<PeriodComparison> yoy = rollup.compareYears(2025, 2026);
 
 - **Zero cross-node contention, transactionally exact.** Each installed engine generates a short
   shard id and tallies every batch's outcomes (`succeeded`, `filtered`, `deadLetters`,
-  `failedAttempts`, `delayed`, `suspended`) into `shard/<day>/<topic>/<shardId>` inside the batch's
-  completion transaction via `CompletionHook`. Two nodes never lock the same row, a rolled-back
-  completion leaves no phantom counts, and counts stay intact after `pgtasks.task` retention purges.
+  `failedAttempts`, `delayed`, `suspended`, plus operator-driven `discarded` and `cancelled`) into
+  `shard/<day>/<topic>/<shardId>` inside the completion transaction via `CompletionHook`. Two nodes
+  never lock the same row, a rolled-back completion leaves no phantom counts, and counts stay intact
+  after `pgtasks.task` retention purges.
 - **Leader compaction.** The `rollup compaction` leader job scans closed days (strictly before
   today in the configured time zone), folds all node shards for each `(day, topic)` into one
   canonical `day/<day>/<topic>` entry, and removes the folded shards atomically with optimistic
@@ -639,22 +640,21 @@ how to build the join task's payload from the barrier key:
 
 ```java
 FanIn fanIn = FanIn.builder()
-    .on(LINE_ITEM)
-    .thenPush(SUMMARIZE, batchId -> new SummaryRequest(batchId))
+    .join("summarize-lines", LINE_ITEM, SUMMARIZE, batchId -> new SummaryRequest(batchId))
+    .barrierTtl(Duration.ofDays(7)) // optional: automatically expire abandoned barriers
     .build();
 
 // Producer pushes N children tagged with the barrier key and expected count:
-Map<String, String> headers = FanIn.batch(batchId, items.size());
-for (LineItem item : items) {
-    tasks.push(LINE_ITEM, Creation.of(item.id(), item).withHeaders(headers));
-}
+List<Creation<LineItem>> creations = FanIn.batch(batchId, items,
+    (item, index) -> Creation.of(item.id(), item));
+tasks.push(LINE_ITEM, Insertion.APPEND, creations);
 ```
 
 - **Transactional, zero-polling join:** `FanIn` tracks each barrier in `extension_data` via
   `PushHook` and `CompletionHook` (serializing concurrent child completions with row locks and
   supporting optional `.barrierTtl(Duration)` so abandoned barriers expire automatically), and
-  pushes the join task with `context.tasks(batch.transaction())` inside the final child's
-  completion transaction.
+  pushes the join task with `context.tasks(batch.transaction(), parentId, rootId)` inside the final
+  child's completion transaction (preserving workflow lineage for `admin().flow(...)`).
 - **Operator visibility:** Its `fan-in` operator view shows open barriers, their progress
   (`completed / expected`), and offers `trigger-now` and `discard` actions in the endpoint and
   dashboard.

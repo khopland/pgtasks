@@ -60,10 +60,10 @@ if (!lines.allDone(invoiceId)) {
 both paid and reserved.
 
 When you want zero polling and know the batch size up front, use the
-[`pgtasks-fanin`](extensions.md#fan-in-barriers) extension: tag each child task with
-`FanIn.batch(barrierKey, expectedCount)` (or configure a barrier key extractor), and `FanIn` counts
-child completions in `extension_data` and pushes the join task atomically inside the final child's
-completion transaction.
+[`pgtasks-fanin`](extensions.md#fan-in-barriers) extension: tag a fan-out batch with
+`FanIn.batch(barrierKey, items, mapper)` (or configure a barrier key extractor on `FanIn.builder().join(...)`),
+and `FanIn` counts child completions in `extension_data` and pushes the join task atomically inside
+the final child's completion transaction.
 
 ## Entity reconciliation and debouncing
 

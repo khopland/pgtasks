@@ -2,9 +2,18 @@
 
 What changes in each release of pgtasks. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor version may
-break the API; the schema only ever moves forward, with migrations the store applies itself.
+break the API; from 0.3.0 onward, the schema only ever moves forward, with migrations the store
+applies itself.
 
 ## [Unreleased]
+
+## [0.3.0]
+
+> **Pre-1.0 schema & API reset:** `0.3.0` consolidates and redesigns the database schema into a
+> fresh `V001__tasks_schema.sql` (splitting unfinished `pgtasks.queue` from append-only
+> `pgtasks.task` and `pgtasks.task_archive`), so upgrading from `0.1.0`/`0.2.0` requires a fresh
+> schema rather than an in-place migration. From `0.3.0` onward, versioned migrations are frozen
+> and forward-only again. See **Changed** and **Removed** below for pre-1.0 API/SPI breaks.
 
 ### Added
 
