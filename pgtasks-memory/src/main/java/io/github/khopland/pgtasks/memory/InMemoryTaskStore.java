@@ -273,7 +273,7 @@ public final class InMemoryTaskStore implements TaskStore {
             Instant expiresAt = task.expiresAt() != null ? task.expiresAt() : task.ttl() != null ? now.plus(task.ttl()) : null;
             QueueState state = task.suspended() ? QueueState.SUSPENDED : runAt != null && runAt.isAfter(now) ? QueueState.SCHEDULED : QueueState.READY;
             putQueued(memory, new Rows.Queued(id, topicId, task.identifier(), state, task.priority(),
-                state == QueueState.SCHEDULED ? runAt : null, 0, null, null, task.dedupKey(), 0, null, 0,
+                state == QueueState.SCHEDULED ? runAt : null, 0, 0, null, null, task.dedupKey(), 0, null, 0,
                 task.reference(), task.payload(), task.payloadType(), task.parentId(), task.rootId(), task.headers(), null, now, expiresAt));
             queuedIdentifiers.add(task.identifier());
             results.add(new Pushed(task.identifier(), Pushed.Status.QUEUED, id));
@@ -380,14 +380,13 @@ public final class InMemoryTaskStore implements TaskStore {
             .toList();
         List<ClaimedTask> claimed = new ArrayList<>(picked.size());
         for (Rows.Queued row : picked) {
-            // Started: the deadline no longer applies, through retries and dead letters alike.
-            Rows.Queued active = row.with(QueueState.ACTIVE, null, row.attempt() + 1, request.nodeId(), now).withoutDeadline();
+            Rows.Queued active = row.claimedBy(request.nodeId(), now);
             putQueued(memory, active);
             IdentifierOutput savedOutput = request.includePreviousOutput()
                 ? identifierState.get(new IdentifierKey(request.topicId(), row.identifier()))
                 : null;
             String previousOutput = savedOutput == null ? null : savedOutput.output();
-            claimed.add(ClaimedTask.builder(row.taskId(), row.identifier(), active.attempt(), row.createdAt(), now)
+            claimed.add(ClaimedTask.builder(row.taskId(), row.identifier(), active.attempt(), active.claims(), row.createdAt(), now)
                 .priority(row.priority())
                 .payload(row.payload(), row.payloadType())
                 .reference(row.reference())
@@ -449,7 +448,7 @@ public final class InMemoryTaskStore implements TaskStore {
         for (ActiveClaim claim : claims) {
             Rows.Queued row = queue.get(claim.taskId());
             if (row == null || row.topicId() != topicId || row.state() != QueueState.ACTIVE
-                || row.attempt() != claim.attempt() || !Objects.equals(row.nodeId(), nodeId)) {
+                || row.claims() != claim.claim() || !Objects.equals(row.nodeId(), nodeId)) {
                 continue;
             }
             memory.put(queue, row.taskId(), row.withError(error));
@@ -474,7 +473,7 @@ public final class InMemoryTaskStore implements TaskStore {
         for (Completion completion : completions) {
             Rows.Queued row = queue.get(completion.taskId());
             if (row == null || row.topicId() != topicId || row.state() != QueueState.ACTIVE
-                || row.attempt() != completion.attempt() || !Objects.equals(row.nodeId(), nodeId)) {
+                || row.claims() != completion.claim() || !Objects.equals(row.nodeId(), nodeId)) {
                 continue;
             }
             matched.add(row.taskId());
@@ -895,7 +894,7 @@ public final class InMemoryTaskStore implements TaskStore {
         return queue.values().stream()
             .filter(row -> row.state() == QueueState.ACTIVE && Objects.equals(row.nodeId(), nodeId))
             .filter(row -> cutoff == null || !Objects.requireNonNull(row.claimedAt()).isAfter(cutoff))
-            .map(row -> new ActiveClaim(row.topicId(), row.taskId(), row.attempt(), Objects.requireNonNull(row.claimedAt())))
+            .map(row -> new ActiveClaim(row.topicId(), row.taskId(), row.attempt(), row.claims(), Objects.requireNonNull(row.claimedAt())))
             .toList();
     }
 

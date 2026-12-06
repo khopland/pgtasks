@@ -115,7 +115,7 @@ final class BatchRun<T> {
             // Nothing ran yet: fail the claims and let them go, or they stay held here, out of the
             // orphan sweep's reach, until the node restarts.
             failUnexpectedly(topic, claims, e);
-            claimed.forEach(claim -> core.held().remove(claim.id(), claim.attempt()));
+            claimed.forEach(claim -> core.held().remove(claim.id(), claim.claim()));
             return;
         }
         runPrepared(topic, claims, runnable, all, early, new LinkedHashMap<>());
@@ -160,7 +160,7 @@ final class BatchRun<T> {
             opened.values().forEach(BatchRun::closeQuietly);
             if (scope == null || !scope.abandoned()) {
                 // Abandoned claims stay held, or the stop's orphan release would hand them back.
-                claimed.forEach(claim -> core.held().remove(claim.id(), claim.attempt()));
+                claimed.forEach(claim -> core.held().remove(claim.id(), claim.claim()));
             }
             taskObservations.values().forEach(TaskObserver.TaskObservation::close);
             observation.close();
@@ -244,7 +244,7 @@ final class BatchRun<T> {
         }
         String error = ErrorJson.of("The batch failed unexpectedly", e);
         List<Completion> failures = claims.values().stream()
-            .map(claim -> Completion.of(claim.id(), claim.attempt(),
+            .map(claim -> Completion.of(claim,
                 Resolution.Waiting.of(WaitState.RETRYING, UNEXPECTED_BACKOFF, true, error)))
             .toList();
         recordFailure(topic, failures, () -> { });
@@ -265,7 +265,7 @@ final class BatchRun<T> {
         Map<Long, ClaimedTask> claims = new LinkedHashMap<>();
         claimed.forEach(claim -> claims.put(claim.id(), claim));
         release(claims, List.copyOf(claims.keySet()));
-        claimed.forEach(claim -> core.held().remove(claim.id(), claim.attempt()));
+        claimed.forEach(claim -> core.held().remove(claim.id(), claim.claim()));
     }
 
     private Task<T> task(ClaimedTask claim, @Nullable T payload) {
@@ -431,7 +431,7 @@ final class BatchRun<T> {
         String error = ErrorJson.typed("The handler ignored cancellation and still runs, since " + core.clock().instant()
             + ". The task stays active until it ends. Stopping this node frees it: other nodes requeue it once the node counts as dead.", "hung");
         List<TaskStore.ActiveClaim> claims = claimed.stream()
-            .map(claim -> new TaskStore.ActiveClaim(worker.topicId(), claim.id(), claim.attempt(), claim.claimedAt()))
+            .map(claim -> new TaskStore.ActiveClaim(worker.topicId(), claim.id(), claim.attempt(), claim.claim(), claim.claimedAt()))
             .toList();
         try {
             core.transact(transaction -> core.store().noteError(transaction, worker.topicId(), core.nodeId(), claims, error));
@@ -499,7 +499,7 @@ final class BatchRun<T> {
         taskFaults.addAll(notRun);
         unstarted.forEach(id -> {
             ClaimedTask claim = claimOf(claims, id);
-            completions.add(Completion.of(claim.id(), claim.attempt(), RELEASE));
+            completions.add(Completion.of(claim, RELEASE));
         });
         Map<Long, Throwable> errors = new LinkedHashMap<>();
         for (Decisions each : List.of(decisions, early)) {
@@ -690,7 +690,7 @@ final class BatchRun<T> {
         }
         List<Completion> releases = ids.stream().map(id -> {
             ClaimedTask claim = Objects.requireNonNull(claims.get(id));
-            return Completion.of(claim.id(), claim.attempt(), RELEASE);
+            return Completion.of(claim, RELEASE);
         }).toList();
         try {
             core.transactRetrying("Releasing tasks in " + worker.topic().ref(),
@@ -736,7 +736,7 @@ final class BatchRun<T> {
                 };
             }
         };
-        return Completion.of(claim.id(), claim.attempt(), resolution);
+        return Completion.of(claim, resolution);
     }
 
     /** The backoff, or the minimum delay a failure asked for if that is longer. */

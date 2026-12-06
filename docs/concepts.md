@@ -133,7 +133,7 @@ tasks.merge(COUNTERS, Creation.of(entityId, delta), CounterDelta::combine);
   or running a task for the identifier, a fresh waiting follow-up row is inserted instead; paired
   with `Ordering.SINGULAR_BY_IDENTIFIER`, it runs right after the active task finishes.
 - Updating a `retrying` or `scheduled` task to `ready` resets its error backoff (`failures` and
-  `first_failed_at`) while keeping its `attempt` monotonic for fencing, and wakes workers.
+  `first_failed_at`) while keeping its `attempt`, and wakes workers.
 - `merge` decodes the waiting task's payload with the topic's codec inside the caller's transaction,
   applies the `BinaryOperator`, and re-encodes. If the merger throws, nothing is written and the
   transaction rolls back. Repeated identifiers in a single batch call are folded in input order.

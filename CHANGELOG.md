@@ -126,6 +126,21 @@ applies itself.
   while the claim scanned the queue: it read the clock again for each row, so the earlier task was
   picked while live and then no longer held the later one back. The claim now compares every
   deadline with the statement's start.
+- A completion could finish a later claim of its task than its own. Completions were fenced by
+  task, node and attempt, but the attempt goes down: an uncounted failure gives it back and a
+  revive resets it. So after a revive, or a release from a stale read of the node's claims, a node
+  could claim a task again with the attempt and node of an earlier claim, and a handler of that
+  earlier claim still running (one that ignored cancellation past a lapsed heartbeat) would
+  complete the new one. Completions are now fenced by a claim number that every claim raises and
+  nothing lowers: the new `pgtasks.queue.claims` column (schema version 3, `V003__claim_numbers.sql`).
+- **Breaking (SPI):** `ClaimedTask.builder(...)` takes the claim number after the attempt, and
+  `ClaimedTask.claim()` returns it. `Completion` carries it: `Completion.of(ClaimedTask, Resolution)`,
+  `Completion.of(ActiveClaim, Resolution)` or `Completion.of(taskId, attempt, claim, Resolution)`
+  replace `Completion.of(taskId, attempt, Resolution)`. `ActiveClaim` gains a `claim` component
+  after `attempt`. A store fences completions and `noteError` by it.
+> **Upgrading:** schema version 3 records `compatible_from = 3`: nodes of a schema 2 build would
+> claim without raising the claim number, so stop them before the first node of this release
+> applies the migration.
 
 ## [0.3.0] - 2026-12-05
 

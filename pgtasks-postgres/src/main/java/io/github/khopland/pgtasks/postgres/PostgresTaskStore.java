@@ -294,9 +294,9 @@ public final class PostgresTaskStore implements TaskStore {
         // Pure queue update: zero writes to pgtasks.task while retrying, suspended, or dead-lettered.
         wait = sql("""
             WITH d AS (
-                SELECT * FROM unnest(:ids::bigint[], :attempts::integer[], :states::text[], :delays::bigint[],
+                SELECT * FROM unnest(:ids::bigint[], :claims::integer[], :states::text[], :delays::bigint[],
                                      :uncounted::integer[], :errors::text[])
-                    AS d(task_id, attempt, state, delay_ms, uncounted, error)
+                    AS d(task_id, claim, state, delay_ms, uncounted, error)
             )
             UPDATE pgtasks.queue q
             SET state = d.state::pgtasks.queue_state,
@@ -312,7 +312,7 @@ public final class PostgresTaskStore implements TaskStore {
             FROM d
             WHERE q.task_id = ANY (:ids::bigint[])
               AND q.task_id = d.task_id
-              AND q.attempt = d.attempt
+              AND q.claims = d.claim
               AND q.node_id = :node::integer
               AND q.topic_id = :topic::integer
               AND q.state = 'active'
@@ -321,14 +321,14 @@ public final class PostgresTaskStore implements TaskStore {
 
         noteError = sql("""
             WITH d AS (
-                SELECT * FROM unnest(:ids::bigint[], :attempts::integer[]) AS d(task_id, attempt)
+                SELECT * FROM unnest(:ids::bigint[], :claims::integer[]) AS d(task_id, claim)
             )
             UPDATE pgtasks.queue q
             SET error = :error::jsonb
             FROM d
             WHERE q.task_id = ANY (:ids::bigint[])
               AND q.task_id = d.task_id
-              AND q.attempt = d.attempt
+              AND q.claims = d.claim
               AND q.node_id = :node::integer
               AND q.topic_id = :topic::integer
               AND q.state = 'active'
@@ -929,13 +929,13 @@ public final class PostgresTaskStore implements TaskStore {
             ORDER BY tp.name
             """);
         activeClaims = sql("""
-            SELECT topic_id, task_id, attempt, claimed_at
+            SELECT topic_id, task_id, attempt, claims, claimed_at
             FROM pgtasks.queue
             WHERE node_id = :node::integer AND state = 'active'
             ORDER BY task_id
             """);
         settledClaims = sql("""
-            SELECT topic_id, task_id, attempt, claimed_at
+            SELECT topic_id, task_id, attempt, claims, claimed_at
             FROM pgtasks.queue
             WHERE node_id = :node::integer AND state = 'active'
               AND claimed_at <= clock_timestamp() - :age::bigint * interval '1 millisecond'
@@ -1279,15 +1279,15 @@ public final class PostgresTaskStore implements TaskStore {
             )""" : "";
         return """
             WITH d AS (
-                SELECT * FROM unnest(:ids::bigint[], :attempts::integer[], :outcomes::text[], :outputs::text[], :keep_history::boolean[])
-                    AS d(task_id, attempt, outcome, output, keep_history)
+                SELECT * FROM unnest(:ids::bigint[], :claims::integer[], :outcomes::text[], :outputs::text[], :keep_history::boolean[])
+                    AS d(task_id, claim, outcome, output, keep_history)
             ),
             done AS (
                 DELETE FROM pgtasks.queue q
                 USING d
                 WHERE q.task_id = ANY (:ids::bigint[])
                   AND q.task_id = d.task_id
-                  AND q.attempt = d.attempt
+                  AND q.claims = d.claim
                   AND q.node_id = :node::integer
                   AND q.topic_id = :topic::integer
                   AND q.state = 'active'
@@ -1351,13 +1351,13 @@ public final class PostgresTaskStore implements TaskStore {
             ),
             claimed AS (
                 UPDATE pgtasks.queue q
-                SET state = 'active', node_id = :node::integer, attempt = q.attempt + 1, claimed_at = clock_timestamp(),
+                SET state = 'active', node_id = :node::integer, attempt = q.attempt + 1, claims = q.claims + 1, claimed_at = clock_timestamp(),
                     expires_at = NULL
                 WHERE q.ctid = ANY (ARRAY(SELECT row FROM picked))
-                RETURNING q.task_id, q.identifier, q.attempt, q.priority, q.claimed_at, q.failures, q.first_failed_at,
+                RETURNING q.task_id, q.identifier, q.attempt, q.claims, q.priority, q.claimed_at, q.failures, q.first_failed_at,
                           q.payload, q.payload_type, q.reference, q.parent_id, q.root_id, q.created_at, q.headers::text AS headers
             )
-            SELECT c.task_id, c.identifier, c.attempt, c.priority, c.claimed_at, c.failures, c.first_failed_at,
+            SELECT c.task_id, c.identifier, c.attempt, c.claims, c.priority, c.claimed_at, c.failures, c.first_failed_at,
                    c.payload, c.payload_type, c.reference, c.parent_id, c.root_id, c.created_at, c.headers, p.expires_at""" + previousColumn + """
 
             FROM claimed c
@@ -1611,7 +1611,7 @@ public final class PostgresTaskStore implements TaskStore {
              ResultSet resultSet = statement.executeQuery()) {
             while (resultSet.next()) {
                 long taskId = resultSet.getLong("task_id");
-                tasks.add(ClaimedTask.builder(taskId, resultSet.getString("identifier"), resultSet.getInt("attempt"),
+                tasks.add(ClaimedTask.builder(taskId, resultSet.getString("identifier"), resultSet.getInt("attempt"), resultSet.getInt("claims"),
                         requiredInstant(resultSet, "created_at"), requiredInstant(resultSet, "claimed_at"))
                     .priority(resultSet.getInt("priority"))
                     .payload(resultSet.getString("payload"), resultSet.getString("payload_type"))
@@ -1656,7 +1656,7 @@ public final class PostgresTaskStore implements TaskStore {
             .set("topic", topicId)
             .set("node", nodeId)
             .array("ids", "bigint", claims.stream().map(ActiveClaim::taskId).toArray())
-            .array("attempts", "integer", claims.stream().map(ActiveClaim::attempt).toArray())
+            .array("claims", "integer", claims.stream().map(ActiveClaim::claim).toArray())
             .set("error", storable(error));
         Set<Long> marked = new HashSet<>();
         collect(noteError, transaction.connection(), parameters, marked);
@@ -1677,13 +1677,13 @@ public final class PostgresTaskStore implements TaskStore {
         Set<Long> matched = new HashSet<>();
         if (!finished.isEmpty()) {
             int size = finished.size();
-            @Nullable Object[] ids = new @Nullable Object[size], attempts = new @Nullable Object[size], outcomes = new @Nullable Object[size];
+            @Nullable Object[] ids = new @Nullable Object[size], claims = new @Nullable Object[size], outcomes = new @Nullable Object[size];
             @Nullable Object[] outputs = new @Nullable Object[size], keepHistory = new @Nullable Object[size];
             for (int index = 0; index < size; index++) {
                 Completion completion = finished.get(index);
                 Resolution.Finished resolution = (Resolution.Finished) completion.resolution();
                 ids[index] = completion.taskId();
-                attempts[index] = completion.attempt();
+                claims[index] = completion.claim();
                 outcomes[index] = resolution.outcome().label();
                 outputs[index] = storable(resolution.output());
                 keepHistory[index] = resolution.keepHistory();
@@ -1692,7 +1692,7 @@ public final class PostgresTaskStore implements TaskStore {
                 .set("topic", topicId)
                 .set("node", nodeId)
                 .array("ids", "bigint", ids)
-                .array("attempts", "integer", attempts)
+                .array("claims", "integer", claims)
                 .array("outcomes", "text", outcomes)
                 .array("outputs", "text", outputs)
                 .array("keep_history", "boolean", keepHistory);
@@ -1700,13 +1700,13 @@ public final class PostgresTaskStore implements TaskStore {
         }
         if (!waiting.isEmpty()) {
             int size = waiting.size();
-            @Nullable Object[] ids = new @Nullable Object[size], attempts = new @Nullable Object[size], states = new @Nullable Object[size], delays = new @Nullable Object[size];
+            @Nullable Object[] ids = new @Nullable Object[size], claims = new @Nullable Object[size], states = new @Nullable Object[size], delays = new @Nullable Object[size];
             @Nullable Object[] uncounted = new @Nullable Object[size], errors = new @Nullable Object[size];
             for (int index = 0; index < size; index++) {
                 Completion completion = waiting.get(index);
                 Resolution.Waiting resolution = (Resolution.Waiting) completion.resolution();
                 ids[index] = completion.taskId();
-                attempts[index] = completion.attempt();
+                claims[index] = completion.claim();
                 states[index] = switch (resolution.state()) {
                     case SCHEDULED -> "scheduled";
                     case RETRYING -> "retrying";
@@ -1721,7 +1721,7 @@ public final class PostgresTaskStore implements TaskStore {
                 .set("topic", topicId)
                 .set("node", nodeId)
                 .array("ids", "bigint", ids)
-                .array("attempts", "integer", attempts)
+                .array("claims", "integer", claims)
                 .array("states", "text", states)
                 .array("delays", "bigint", delays)
                 .array("uncounted", "integer", uncounted)
@@ -2156,7 +2156,8 @@ public final class PostgresTaskStore implements TaskStore {
         try (PreparedStatement statement = prepared;
              ResultSet resultSet = statement.executeQuery()) {
             while (resultSet.next()) {
-                claims.add(new ActiveClaim(resultSet.getInt(1), resultSet.getLong(2), resultSet.getInt(3), requiredInstant(resultSet, "claimed_at")));
+                claims.add(new ActiveClaim(resultSet.getInt(1), resultSet.getLong(2), resultSet.getInt(3), resultSet.getInt(4),
+                    requiredInstant(resultSet, "claimed_at")));
             }
         }
         return claims;
