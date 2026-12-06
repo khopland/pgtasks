@@ -14,7 +14,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
-import io.github.khopland.pgtasks.Ordering;
 import io.github.khopland.pgtasks.engine.extension.ClaimGate;
 import io.github.khopland.pgtasks.spi.TaskStore;
 
@@ -33,6 +32,14 @@ final class TopicWorker<T> {
     private static final Logger LOGGER = LoggerFactory.getLogger(TopicWorker.class);
 
     private static final Duration FIRST_BACKOFF = Duration.ofMillis(100);
+
+    /**
+     * How many claims in a row may come back empty, having visited only some of the topic's
+     * groups, before the worker waits for a wake-up: each visits up to
+     * {@value TaskStore.ClaimRequest#GROUP_VISITS_PER_TASK} groups per task of a batch, all at their
+     * cap or busy, and the next starts where it stopped.
+     */
+    static final int MAX_GROUP_SWEEPS = 16;
 
     /** How long past a stop's deadline threads get to react to being cancelled. */
     static final Duration PATIENCE = Duration.ofSeconds(5);
@@ -59,6 +66,13 @@ final class TopicWorker<T> {
     private volatile long signalsAtEmptyClaim;
     /** The gate holding claims back now, why, since when, and until when it said, by the store's clock; null while claims go ahead. */
     private volatile @Nullable Held held;
+    /**
+     * The group this node's last fair claim of the topic stopped at, where the next one starts:
+     * each node goes round the groups on its own.
+     */
+    private volatile @Nullable String groupCursor;
+    /** Empty claims in a row that visited only some of the groups; only the poller touches it. */
+    private int groupSweeps;
     /** The last claim a {@link TaskTester} held back, or -1. */
     private volatile long lastHeldClaim = -1;
 
@@ -106,7 +120,9 @@ final class TopicWorker<T> {
 
     private TaskStore.ClaimRequest request(int size) {
         return TaskStore.ClaimRequest.of(topicId, core.nodeId(), topic.settings().ordering(), size)
-            .withIncludePreviousOutput(topic.settings().keepLastOutput());
+            .withIncludePreviousOutput(topic.settings().keepLastOutput())
+            .withGroupCursor(groupCursor)
+            .withMaxActivePerGroup(topic.settings().maxActivePerGroup());
     }
 
     private void loop() {
@@ -212,7 +228,11 @@ final class TopicWorker<T> {
                     settle(granted, claimed == null ? List.of() : claimed.tasks().stream().map(TaskStore.ClaimedTask::id).toList());
                 }
                 failures = 0;
+                if (claimed.groupCursor() != null) {
+                    groupCursor = claimed.groupCursor();
+                }
                 if (!claimed.tasks().isEmpty()) {
+                    groupSweeps = 0;
                     claimed.tasks().forEach(task -> core.held().put(task.id(), task.claim()));
                     BatchRun<T> run = new BatchRun<>(this, core, claimed.tasks(), probing);
                     claimedTasks.addAndGet(claimed.tasks().size());
@@ -228,9 +248,10 @@ final class TopicWorker<T> {
                                 inProgress.remove(run);
                                 runningBatches.decrementAndGet();
                                 permits.release();
-                                // Finishing a task can unblock later tasks for its identifier. No
-                                // row becomes newly ready then, so no notification is sent: poll again.
-                                if (topic.settings().ordering() != Ordering.FIFO) {
+                                // Finishing a task can unblock later tasks for its identifier, or
+                                // make room under its group's cap. No row becomes newly ready then,
+                                // so no notification is sent: poll again.
+                                if (topic.settings().finishingUnblocks()) {
                                     signal.signal();
                                 }
                             }
@@ -256,6 +277,13 @@ final class TopicWorker<T> {
                 }
                 permits.release();
                 dispatched = true;
+                if (claimed.moreGroups() && groupSweeps < MAX_GROUP_SWEEPS) {
+                    // Every group it visited was at its cap or busy, and there are more: go on
+                    // from where it stopped, rather than wait while they have work.
+                    groupSweeps++;
+                    continue;
+                }
+                groupSweeps = 0;
                 signalsAtEmptyClaim = signalsBefore;
                 lastEmptyClaim = claim;
                 signal.await(topic.settings().pollInterval());

@@ -134,6 +134,16 @@ public abstract class StoreFixture implements AutoCloseable {
         return inTransaction(transaction -> store().claim(transaction, TaskStore.ClaimRequest.of(topic, node, ordering, limit)).tasks());
     }
 
+    /** Makes this claim and commits. */
+    public TaskStore.Claim claim(TaskStore.ClaimRequest request) throws SQLException {
+        return inTransaction(transaction -> store().claim(transaction, request));
+    }
+
+    /** A ready task in this group, with the payload {@code payload-<identifier>}. */
+    public static NewTask grouped(String identifier, @Nullable String group) {
+        return NewTask.builder(identifier).payload("payload-" + identifier, null).group(group).build();
+    }
+
     /** Claims up to 100 tasks, first in first out. */
     public List<ClaimedTask> claim(int topic, int node) throws SQLException {
         return claim(topic, node, Ordering.FIFO, 100);

@@ -28,6 +28,7 @@ public final class Task<T> {
     private final Map<String, String> headers;
     private final @Nullable String previousOutput;
     private final @Nullable Instant expiresAt;
+    private final @Nullable String group;
 
     private Task(Builder<T> builder) {
         this.topic = Objects.requireNonNull(builder.topic, "topic");
@@ -43,6 +44,7 @@ public final class Task<T> {
         this.headers = Headers.copy(builder.headers);
         this.previousOutput = builder.previousOutput;
         this.expiresAt = builder.expiresAt;
+        this.group = builder.group;
     }
 
     /** Starts building a claimed task with its required identity and timestamps. */
@@ -130,6 +132,11 @@ public final class Task<T> {
         return expiresAt;
     }
 
+    /** The group the task was pushed in for fair claiming, such as a tenant, or {@code null}; see {@link Creation#group()}. */
+    public @Nullable String group() {
+        return group;
+    }
+
     /**
      * A key that stays the same across automatic retries of this task, for deduplicating
      * external effects. Pushing the work again makes a new task, and so a new key.
@@ -151,6 +158,11 @@ public final class Task<T> {
     /** When this task was set to expire if not started in time, if it has a deadline. */
     public Optional<Instant> findExpiresAt() {
         return Optional.ofNullable(expiresAt);
+    }
+
+    /** The group the task was pushed in for fair claiming, if any; see {@link Creation#group()}. */
+    public Optional<String> findGroup() {
+        return Optional.ofNullable(group);
     }
 
     /** The value of a header the task was pushed with. */
@@ -183,19 +195,21 @@ public final class Task<T> {
             && claimedAt.equals(that.claimedAt)
             && headers.equals(that.headers)
             && Objects.equals(previousOutput, that.previousOutput)
-            && Objects.equals(expiresAt, that.expiresAt);
+            && Objects.equals(expiresAt, that.expiresAt)
+            && Objects.equals(group, that.group);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(topic, id, identifier, payload, attempt, reference, parentId, rootId, createdAt, claimedAt, headers, previousOutput, expiresAt);
+        return Objects.hash(topic, id, identifier, payload, attempt, reference, parentId, rootId, createdAt, claimedAt, headers, previousOutput, expiresAt, group);
     }
 
     @Override
     public String toString() {
         return "Task[topic=" + topic + ", id=" + id + ", identifier=" + identifier + ", payload=" + payload + ", attempt=" + attempt
             + ", reference=" + reference + ", parentId=" + parentId + ", rootId=" + rootId + ", createdAt=" + createdAt
-            + ", claimedAt=" + claimedAt + ", headers=" + headers + ", previousOutput=" + previousOutput + ", expiresAt=" + expiresAt + "]";
+            + ", claimedAt=" + claimedAt + ", headers=" + headers + ", previousOutput=" + previousOutput + ", expiresAt=" + expiresAt
+            + ", group=" + group + "]";
     }
 
     /** Builds a {@link Task}. */
@@ -214,6 +228,7 @@ public final class Task<T> {
         private Map<String, String> headers = Map.of();
         private @Nullable String previousOutput;
         private @Nullable Instant expiresAt;
+        private @Nullable String group;
 
         private Builder(TopicRef<T> topic, long id, String identifier, int attempt, Instant createdAt, Instant claimedAt) {
             this.topic = Objects.requireNonNull(topic, "topic");
@@ -263,6 +278,12 @@ public final class Task<T> {
         /** Sets the task's expiration deadline, if any. */
         public Builder<T> expiresAt(@Nullable Instant expiresAt) {
             this.expiresAt = expiresAt;
+            return this;
+        }
+
+        /** Sets the task's group, if any. */
+        public Builder<T> group(@Nullable String group) {
+            this.group = group;
             return this;
         }
 

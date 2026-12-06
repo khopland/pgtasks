@@ -179,12 +179,12 @@ Expose it like any endpoint: `management.endpoints.web.exposure.include=health,t
 GET    /actuator/tasks                                   topics by module, this node and every node, and the extensions' views
 GET    /actuator/tasks/topics/{topic}                    status, counts, settings and where each came from
 GET    /actuator/tasks/topics/{topic}/dead-letters?after=&limit=&identifier=&reference=&header=&createdFrom=&createdUntil=&error=&failedFrom=&failedUntil=
-GET    /actuator/tasks/topics/{topic}/tasks?after=&limit=&identifier=&reference=&state=scheduled,retrying&header=tenant=north&createdFrom=&createdUntil=
-GET    /actuator/tasks/topics/{topic}/finished?cursor=&order=newest&limit=&identifier=&reference=&outcome=succeeded,failed&header=tenant=north&error=&createdFrom=&createdUntil=&completedFrom=&completedUntil=
+GET    /actuator/tasks/topics/{topic}/tasks?after=&limit=&identifier=&reference=&group=&state=scheduled,retrying&header=tenant=north&createdFrom=&createdUntil=
+GET    /actuator/tasks/topics/{topic}/finished?cursor=&order=newest&limit=&identifier=&reference=&group=&outcome=succeeded,failed&header=tenant=north&error=&createdFrom=&createdUntil=&completedFrom=&completedUntil=
 POST   /actuator/tasks/topics/{topic}/revive | discard   {"ids": "1,2"}, or any TaskQuery filter (identifier, reference, header, createdFrom/Until, error, failedFrom/Until), or {"all": "true"}
-POST   /actuator/tasks/topics/{topic}/release            suspended tasks: {"ids": "1,2"}, or {"identifier": "order-7"}, or {"all": "true"}
-POST   /actuator/tasks/topics/{topic}/run-now            delayed and retrying tasks: {"ids": "1,2"}, or {"identifier": "order-7"}, or {"all": "true"}
-POST   /actuator/tasks/topics/{topic}/cancel             unfinished tasks but active ones: {"ids": "1,2"}, or {"identifier": "order-7"}, or {"all": "true"}
+POST   /actuator/tasks/topics/{topic}/release            suspended tasks: {"ids": "1,2"}, or {"identifier": "order-7"}, or {"group": "tenant-a"}, or {"all": "true"}
+POST   /actuator/tasks/topics/{topic}/run-now            delayed and retrying tasks: {"ids": "1,2"}, or {"identifier": "order-7"}, or {"group": "tenant-a"}, or {"all": "true"}
+POST   /actuator/tasks/topics/{topic}/cancel             unfinished tasks but active ones: {"ids": "1,2"}, or {"identifier": "order-7"}, or {"group": "tenant-a"}, or {"all": "true"}
 POST   /actuator/tasks/topics/{topic}/pause | resume     no node claims from it until it is resumed: {}
 POST   /actuator/tasks/topics/{topic}/purge              {"outcome": "succeeded", "before": "2026-01-01T00:00:00Z"}
 DELETE /actuator/tasks/topics/{topic}                    a topic no longer used, with its history
@@ -622,6 +622,7 @@ a task's page.
 
 ```java
 admin.cancel("reminders", TaskQuery.ALL.withIdentifier("order-7"));   // every reminder still queued for order 7
+admin.cancel("reports", TaskQuery.ALL.withGroup("tenant-a"));         // every report still queued for one tenant
 ```
 
 - Ready, delayed, retrying, suspended and dead-lettered tasks are cancelled. They finish as
@@ -645,7 +646,7 @@ admin.tasks("assessment", stuck, 50);            // a page, lowest id first; nex
 ```
 
 - Cost: a search finds its tasks by identifier, reference or ids through an index.
-  With only a state, a header or a time range it reads the topic's whole backlog once per page,
+  With only a group, a state, a header or a time range it reads the topic's whole backlog once per page,
   as counting the topic does. Fine for occasional use; don't poll it. (An index on
   `queue (topic_id, task_id)` would avoid that, at a cost to every push and claim, so there is none.)
 - The search shows payloads, outputs, errors and header values under the same `show-values` rules
@@ -671,7 +672,8 @@ admin.finished("assessment", FinishedQuery.ALL.oldestFirst(), 50); // chronologi
   or oldest first (`Order.OLDEST_FIRST`). HTTP callers pass the opaque `next` token back as
   `cursor=` (and optional `order=newest|oldest`).
 - Indexed by `(topic_id, completed_at DESC, id DESC)`, `(topic_id, outcome, completed_at DESC, id DESC)`,
-  `(topic_id, identifier, id)`, and `(topic_id, reference, id)`, with dynamic SQL predicates and
+  `(topic_id, identifier, id)`, `(topic_id, reference, id)`, and, for tasks with a group,
+  `(topic_id, group_key, completed_at DESC, id DESC)`, with dynamic SQL predicates and
   partition-pruning keyset bounds so browsing recent history touches only the needed pages/partitions.
 - Under `show-values` masking, payloads, outputs, errors, and header values stay redacted while
   filtering by header value still works.
@@ -723,7 +725,7 @@ straightforward:
 1. Stop processing nodes (or pause every topic and let active batches drain).
 2. Rename `pgtasks.task` to `pgtasks.task_old` (and drop `pgtasks.task_view` temporarily).
 3. Create the partitioned `pgtasks.task` table with `PRIMARY KEY (completed_at, id)` and its
-   indexes (`task_id_idx`, `task_identifier_idx`, `task_reference_idx`, `task_root_idx`,
+   indexes (`task_id_idx`, `task_identifier_idx`, `task_reference_idx`, `task_group_idx`, `task_root_idx`,
    `task_created_brin`, `task_topic_completed_idx`, `task_completed_idx`). `pgtasks.task_archive`
    is already created by `V001`.
 4. Start nodes with `pgtasks.history.mode=partitioned` — startup pre-creates the current and
@@ -867,7 +869,7 @@ them from the starter's metadata.
 | `pgtasks.notifications` | `true` | Wake workers through `LISTEN`/`NOTIFY`; `false` relies on polling alone. |
 | `pgtasks.shutdown-timeout` | `20s` | How long running batches may finish when the application stops. |
 | `pgtasks.max-payload-length` | none (unlimited) | Maximum encoded payload length in characters allowed on any push, coalesce, or merge; rejects oversized payloads before writing to the store. |
-| `pgtasks.topics.<topic>.<setting>` | | A topic's settings per environment: `concurrency`, `batch-size`, `ordering`, `poll-interval`, `batch-deadline`, `keep-last-output`, `last-output-retention`, `ephemeral`, `retry.*`, `retain.<outcome>` ([where settings come from](concepts.md#where-settings-come-from)), and extensions' per-topic settings (including `breaker.scope=local\|cluster`). |
+| `pgtasks.topics.<topic>.<setting>` | | A topic's settings per environment: `concurrency`, `batch-size`, `ordering`, `max-active-per-group`, `poll-interval`, `batch-deadline`, `keep-last-output`, `last-output-retention`, `ephemeral`, `retry.*`, `retain.<outcome>` ([where settings come from](concepts.md#where-settings-come-from)), and extensions' per-topic settings (including `breaker.scope=local\|cluster`). |
 | `pgtasks.history.mode` | `unpartitioned` | `unpartitioned` or `partitioned` (`PARTITION BY RANGE (completed_at)` on a fresh schema). |
 | `pgtasks.history.partition-duration` | `1d` | Span of each range partition when `pgtasks.history.mode=partitioned`. |
 | `pgtasks.history.partitions-ahead` | `7` | Number of upcoming partitions kept pre-created ahead of now. |

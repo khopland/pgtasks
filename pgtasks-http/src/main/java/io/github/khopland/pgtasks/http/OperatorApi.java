@@ -342,7 +342,7 @@ public final class OperatorApi {
         if (part.equals("finished")) {
             FinishedQuery filter;
             try {
-                filter = finishedFilter(query.get("identifier"), query.get("reference"), query.get("outcome"),
+                filter = finishedFilter(query.get("identifier"), query.get("reference"), query.get("group"), query.get("outcome"),
                     query.get("header"), query.get("createdFrom"), query.get("createdUntil"),
                     query.get("completedFrom"), query.get("completedUntil"), query.get("error"),
                     query.get("order"), query.get("cursor"));
@@ -366,7 +366,7 @@ public final class OperatorApi {
         }
         TaskQuery filter;
         try {
-            filter = filter(TaskQuery.ALL, query.get("identifier"), query.get("reference"),
+            filter = filter(TaskQuery.ALL, query.get("identifier"), query.get("reference"), query.get("group"),
                 part.equals("tasks") ? query.get("state") : null,
                 query.get("header"), query.get("createdFrom"), query.get("createdUntil"),
                 query.get("error"), query.get("failedFrom"), query.get("failedUntil"))
@@ -422,7 +422,8 @@ public final class OperatorApi {
         String failedUntil = text(body, "failedUntil");
         String all = text(body, "all");
         String identifier = text(body, "identifier");
-        Map<String, Object> auditParams = topicActionParameters(action, ids, outcome, before, error, failedFrom, failedUntil, all, identifier);
+        String group = text(body, "group");
+        Map<String, Object> auditParams = topicActionParameters(action, ids, outcome, before, error, failedFrom, failedUntil, all, identifier, group);
         if (!authorizer.isAllowed(request, effective)) {
             emitAudit(new TaskAuditEvent(Instant.now(), effective.actor(), request.operation(), name, action, auditParams, false, "forbidden"));
             return forbidden();
@@ -453,15 +454,16 @@ public final class OperatorApi {
             }
             case "release", "run-now", "cancel" -> {
                 String only = blankToNull(identifier);
-                if (taskIds == null && only == null && !"true".equalsIgnoreCase(all)) {
+                String ofGroup = blankToNull(group);
+                if (taskIds == null && only == null && ofGroup == null && !"true".equalsIgnoreCase(all)) {
                     String which = switch (action) {
                         case "release" -> "suspended";
                         case "run-now" -> "delayed or retrying";
                         default -> "unfinished";
                     };
-                    return badRequest("Name the " + which + " tasks: \"ids\", or \"identifier\", or \"all\": \"true\" for every one");
+                    return badRequest("Name the " + which + " tasks: \"ids\", \"identifier\" or \"group\", or \"all\": \"true\" for every one");
                 }
-                TaskQuery query = (taskIds == null ? TaskQuery.ALL : TaskQuery.ids(taskIds)).withIdentifier(only);
+                TaskQuery query = (taskIds == null ? TaskQuery.ALL : TaskQuery.ids(taskIds)).withIdentifier(only).withGroup(ofGroup);
                 switch (action) {
                     case "release" -> out.put("released", engine.admin().release(name, query));
                     case "run-now" -> out.put("madeReady", engine.admin().runNow(name, query));
@@ -852,7 +854,8 @@ public final class OperatorApi {
 
     private static Map<String, Object> topicActionParameters(String action, @Nullable String ids, @Nullable String outcome,
                                                              @Nullable String before, @Nullable String error, @Nullable String failedFrom,
-                                                             @Nullable String failedUntil, @Nullable String all, @Nullable String identifier) {
+                                                             @Nullable String failedUntil, @Nullable String all, @Nullable String identifier,
+                                                             @Nullable String group) {
         Map<String, Object> params = new LinkedHashMap<>();
         switch (action) {
             case "revive", "discard" -> {
@@ -866,6 +869,7 @@ public final class OperatorApi {
             case "release", "run-now", "cancel" -> {
                 putIfPresent(params, "ids", ids);
                 putIfPresent(params, "identifier", identifier);
+                putIfPresent(params, "group", group);
                 putIfPresent(params, "all", all);
             }
             case "purge" -> {
@@ -906,12 +910,13 @@ public final class OperatorApi {
             .failedBetween(from == null ? null : Instant.parse(from.strip()), until == null ? null : Instant.parse(until.strip()));
     }
 
-    private static TaskQuery filter(TaskQuery query, @Nullable String identifier, @Nullable String reference, @Nullable String state,
+    private static TaskQuery filter(TaskQuery query, @Nullable String identifier, @Nullable String reference, @Nullable String group,
+                                    @Nullable String state,
                                     @Nullable String header, @Nullable String createdFrom, @Nullable String createdUntil,
                                     @Nullable String error, @Nullable String failedFrom, @Nullable String failedUntil) {
         String from = blankToNull(createdFrom), until = blankToNull(createdUntil), states = blankToNull(state), pair = blankToNull(header);
         String fFrom = blankToNull(failedFrom), fUntil = blankToNull(failedUntil);
-        TaskQuery narrowed = query.withIdentifier(blankToNull(identifier)).withReference(blankToNull(reference))
+        TaskQuery narrowed = query.withIdentifier(blankToNull(identifier)).withReference(blankToNull(reference)).withGroup(blankToNull(group))
             .withError(blankToNull(error))
             .createdBetween(from == null ? null : Instant.parse(from.strip()), until == null ? null : Instant.parse(until.strip()))
             .failedBetween(fFrom == null ? null : Instant.parse(fFrom.strip()), fUntil == null ? null : Instant.parse(fUntil.strip()));
@@ -928,7 +933,8 @@ public final class OperatorApi {
         return narrowed;
     }
 
-    private static FinishedQuery finishedFilter(@Nullable String identifier, @Nullable String reference, @Nullable String outcome,
+    private static FinishedQuery finishedFilter(@Nullable String identifier, @Nullable String reference, @Nullable String group,
+                                                @Nullable String outcome,
                                                 @Nullable String header, @Nullable String createdFrom, @Nullable String createdUntil,
                                                 @Nullable String completedFrom, @Nullable String completedUntil, @Nullable String error,
                                                 @Nullable String order, @Nullable String cursor) {
@@ -941,6 +947,7 @@ public final class OperatorApi {
             .after(cursorText == null ? null : FinishedQuery.Cursor.decode(cursorText))
             .withIdentifier(blankToNull(identifier))
             .withReference(blankToNull(reference))
+            .withGroup(blankToNull(group))
             .withError(blankToNull(error))
             .createdBetween(from == null ? null : Instant.parse(from.strip()), until == null ? null : Instant.parse(until.strip()))
             .completedBetween(cFrom == null ? null : Instant.parse(cFrom.strip()), cUntil == null ? null : Instant.parse(cUntil.strip()));
@@ -1047,6 +1054,7 @@ public final class OperatorApi {
         task.put("priority", view.priority());
         task.put("node", view.nodeId());
         task.put("reference", view.reference());
+        task.put("group", view.group());
         task.put("parentId", view.parentId());
         task.put("rootId", view.rootId());
         task.put("payloadType", view.payloadType());

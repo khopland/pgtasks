@@ -136,6 +136,39 @@ class BuilderTest {
     }
 
     @Test
+    void a_group_cap_comes_from_the_topic_and_an_override_can_lift_it() {
+        engine = TaskEngine.builder()
+            .store(new InMemoryTaskStore())
+            .configure("tenants", tasks -> tasks
+                .topic("capped", String.class, batch -> batch.decide(task -> Decision.success()), topic -> topic.maxActivePerGroup(3))
+                .topic("lifted", String.class, batch -> batch.decide(task -> Decision.success()), topic -> topic.maxActivePerGroup(3))
+                .topic("tightened", String.class, batch -> batch.decide(task -> Decision.success())))
+            .overrides(Map.of("topics.lifted.max-active-per-group", "unlimited", "topics.tightened.max-active-per-group", "1"))
+            .build();
+
+        assertThat(settings(engine, "capped").get("max-active-per-group")).isEqualTo(new EffectiveSettings.Setting("3", Source.TOPIC));
+        assertThat(settings(engine, "lifted").get("max-active-per-group")).isEqualTo(new EffectiveSettings.Setting("unlimited", Source.OVERRIDE));
+        assertThat(settings(engine, "tightened").get("max-active-per-group")).isEqualTo(new EffectiveSettings.Setting("1", Source.OVERRIDE));
+        Map<String, Integer> caps = new HashMap<>();
+        engine.topics().forEach(topic -> caps.put(topic.ref().name(), topic.settings().maxActivePerGroup()));
+        assertThat(caps).containsEntry("capped", 3).containsEntry("lifted", 0).containsEntry("tightened", 1);
+    }
+
+    @Test
+    void a_group_cap_below_one_is_refused() {
+        assertThatThrownBy(() -> TaskEngine.builder().store(new InMemoryTaskStore())
+            .configure("tenants", tasks -> tasks.topic("t", String.class, batch -> batch.decide(task -> Decision.success()), topic -> topic.maxActivePerGroup(0)))
+            .build())
+            .hasMessageContaining("max-active-per-group must be at least 1, was 0");
+        assertThatThrownBy(() -> TaskEngine.builder().store(new InMemoryTaskStore())
+            .configure("tenants", tasks -> tasks.topic("t", String.class, batch -> batch.decide(task -> Decision.success())))
+            .overrides(Map.of("topics.t.max-active-per-group", "0"))
+            .build())
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("topics.t.max-active-per-group: must be at least 1, or unlimited");
+    }
+
+    @Test
     void every_problem_is_reported_at_once() {
         assertThatThrownBy(() -> TaskEngine.builder()
             .store(new InMemoryTaskStore())

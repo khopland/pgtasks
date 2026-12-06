@@ -50,6 +50,11 @@ public interface Work<T> {
         return task().findExpiresAt();
     }
 
+    /** The group the task was pushed in for fair claiming, if any; see {@link Task#findGroup()}. */
+    default Optional<String> findGroup() {
+        return task().findGroup();
+    }
+
     /** Stages a downstream task, appended; see {@link #push(TopicRef, Insertion, Creation)}. */
     default <C> void push(TopicRef<C> topic, String identifier, C payload) {
         push(topic, Insertion.APPEND, Creation.of(identifier, payload));

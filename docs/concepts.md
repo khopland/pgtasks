@@ -184,6 +184,51 @@ database out of its reach) fences itself shortly before that: it stops claiming 
 running handlers, whose tasks go back without counting an attempt. A handler that ignores
 cancellation can still run beside the task's next run elsewhere.
 
+### Groups: fair claiming and per-group caps
+
+Give a task a group, such as its tenant, and a topic shares its workers between the groups that
+have work instead of serving one tenant's burst first:
+
+```java
+tasks.push(REPORTS, Creation.of(reportId, request).withGroup(tenantId));
+```
+
+While no ready task of a topic has a group, claims work exactly as above: priority, then push
+order. Once some do, each claim takes its tasks round-robin:
+
+- Tasks without a group form one shared group, which takes part in every claim.
+- The groups with ready tasks are visited in order of their names (by code point), starting after
+  the one this node's previous claim ended with and wrapping around, so successive claims rotate
+  through every tenant. Each group gets an equal share of the batch, and the batch comes in rounds:
+  every group's first task, then every group's second, and so on.
+- Priority orders tasks within a group, and within a round; it doesn't let one group take
+  another's share. A tenant that pushes 100,000 tasks and a tenant that pushes one each get a turn
+  in the next claim.
+- One claim visits at most four times its batch size of groups. With more groups than that, the
+  node claims again at once and goes on from where the last claim stopped, until every group had a
+  turn or the batch is full.
+
+`maxActivePerGroup(n)` caps how many tasks of one group run at once, across every node:
+
+```java
+.topic(REPORTS, handler, topic -> topic.maxActivePerGroup(4))    // or pgtasks.topics.reports.max-active-per-group=4
+```
+
+A claim passes over a group at its cap and takes from the others; the group's next task runs once
+one of its active tasks finishes, and that node claims again at once to fill the slot. The cap is
+exact, whichever nodes claim at the same time (a capped claim takes a short lock per group on
+Postgres). Tasks without a group are never capped. It generalises
+`SINGULAR_BY_IDENTIFIER`'s "one at a time" from an identifier to any number for a group, and the
+two combine: under a `SINGULAR_*` ordering with a cap, a tenant runs at most `n` tasks at once and
+never two for one identifier.
+
+A task keeps its group through retries, a coalescing push (which takes the new creation's group),
+a replay and into its history; tasks a handler pushes don't inherit it, so pass it on with
+`withGroup(task.findGroup()...)` where a downstream topic should be fair too. A group is at most
+2,048 bytes of UTF-8, like an identifier, and never empty. Search a topic's tasks by group with
+`TaskQuery.withGroup` and `FinishedQuery.withGroup` or the endpoint's `group=`, and cancel, release
+or run one group's tasks now with `{"group": "tenant-a"}`.
+
 ## Handlers and decisions
 
 The common case is a `TaskHandler`: it succeeds when it returns and fails when it throws.
@@ -298,7 +343,7 @@ policy says, so a task that crashes the JVM can't take down node after node.
 
 ## Searching unfinished tasks
 
-Operators can search a topic's unfinished tasks by identifier, reference, state, one header's
+Operators can search a topic's unfinished tasks by identifier, reference, group, state, one header's
 value and when they were pushed, a page at a time, lowest id first (`engine.admin().tasks(...)`,
 the endpoint and the dashboard; see [operations](operations.md#unfinished-tasks)). A delayed or
 retrying task can be run now, with the attempts it took ([operations](operations.md#running-tasks-now)).
@@ -309,7 +354,7 @@ A task that should never run can be cancelled: it finishes as `cancelled`, unles
 
 A topic's finished history — `succeeded`, `filtered`, `failed`, `redundant`, `cancelled` and `expired` — is
 searched separately from the queue, newest completed first by default (or oldest first), paged by
-keyset cursor (`(completedAt, id)`), and narrowed by identifier, reference, outcome, one header's
+keyset cursor (`(completedAt, id)`), and narrowed by identifier, reference, group, outcome, one header's
 value, error, and when tasks were pushed or completed (`engine.admin().finished(...)`, the endpoint
 and the dashboard; see [operations](operations.md#finished-tasks)). Retention decides how long each
 outcome stays searchable.
@@ -325,7 +370,7 @@ Each layer overrides the one before it:
 3. A configurer's `defaults(...)`, for its own topics.
 4. The topic's own options.
 5. Overrides: `pgtasks.topics.<topic>.<setting>` in Spring, or `builder.overrides(map)`. The keys
-   are `concurrency`, `batch-size`, `ordering`, `poll-interval`, `batch-deadline`,
+   are `concurrency`, `batch-size`, `ordering`, `max-active-per-group` (a number, or `unlimited`), `poll-interval`, `batch-deadline`,
    `keep-last-output`, `last-output-retention`, `ephemeral`, `retry.max-attempts`, `retry.give-up-after`,
    `retry.first-backoff`, `retry.max-backoff` and `retain.<outcome>`. Each `retry.*` key changes
    one part of the topic's policy. Keys that contradict each other fail the build:
