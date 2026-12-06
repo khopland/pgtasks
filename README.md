@@ -73,6 +73,7 @@ Import the BOM, then add modules without versions:
 | `pgtasks-fanin` | Event-driven fan-in barriers built on the extension hooks and data: triggers a join task atomically inside the final child's completion transaction with zero polling. |
 | `pgtasks-feed` | Feeds read across the cluster, built on the extension hooks: one node at a time reads each partition of a JSON Feed, Atom feed, Kafka topic or any source with a cursor, which moves in the commit that pushes what was read. Pause, seek, reset and read again. `pgtasks-feed-test` has the TCK for a source of your own. |
 | `pgtasks-feed-sqs` | An Amazon SQS queue as a feed: received on lanes across the cluster, each message deleted once the tasks made from it have committed. |
+| `pgtasks-feed-web` | Feeds from the web: Atom, RSS and JSON Feed documents (walking back through older pages, reporting gaps), Server-Sent Events resumed by `Last-Event-ID`, and JSON Text Sequence, NDJSON or length-prefixed logs read from a file or by HTTP range. |
 | `pgtasks-http` | Standalone operator REST API and web dashboard over `jdk.httpserver`, for non-Spring applications (and sharing the dashboard assets with `pgtasks-spring-boot-starter`). |
 | `pgtasks-micrometer` | Metrics and tracing through Micrometer Observation. |
 | `pgtasks-jackson` | JSON payloads with Jackson 3, for payload types without a codec of their own. |
