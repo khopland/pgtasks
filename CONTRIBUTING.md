@@ -42,6 +42,35 @@ mvn -Pbenchmark -pl pgtasks-benchmark -am test -Dtest=NotifyBenchmark -Dsurefire
 CI runs the build, Postgres 18 and 19, Fray, coverage, the examples (built against the snapshot)
 and the release check on every pull request.
 
+### Finding flaky tests
+
+A test that passes here and fails in CI now and then usually waits for the wrong thing: most often
+for a handler to run rather than for its batch to commit. A CI runner has fewer CPUs and is
+slower, so the race goes the other way there. `scripts/flaky-hunt.sh` runs tests over and over
+the way such a runner does, so the race goes the other way here too:
+
+```sh
+scripts/flaky-hunt.sh pgtasks-spring-boot-starter TaskAutoConfigurationTest   # 20 runs, stops at the first failure
+scripts/flaky-hunt.sh -n 50 -k pgtasks-engine 'CoalesceAndMergeTest#coalesce*' # 50 runs, counts the failures
+scripts/flaky-hunt.sh -n 5 -s 1234567 pgtasks-spring-boot-starter TaskAutoConfigurationTest       # a failing seed again
+```
+
+Each run gives the test JVM two CPUs and turns on the engine's test jitter
+(`-Dpgtasks.test.jitter=<seed>`, see `Jitter.java` in the engine). Jitter adds seeded random
+pauses where the engine's threads race: before a claim, before a handler runs, after it returns,
+before and after the completion commits, and before a wake-up is sent. Each seed turns on only some
+of these points, so one thread is held back while the other goes ahead. A failing run prints its
+seed and the command to run it again, on the same tests: the pauses are counted per JVM, so the
+seed gives other pauses to one test run alone. The seed repeats the pauses, not the threads'
+timing, so it may take a few runs to fail again. To use jitter in a plain Maven run:
+
+```sh
+mvn test -pl pgtasks-engine -Dtest=CoalesceAndMergeTest -DargLine='-Dpgtasks.test.jitter=random'
+```
+
+To fix such a test, wait for what the assertion reads. Wait for the stored state (`TaskTester.awaitIdle()`,
+`admin().find(...)`, or the finished row in `task`), not for a list the handler fills.
+
 ## What a change needs
 
 - **A test that fails without it.** Behaviour every store must share goes in the store TCK in

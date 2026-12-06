@@ -220,6 +220,7 @@ final class TopicWorker<T> {
                 TaskStore.ClaimRequest request = request(limit);
                 TaskStore.Claim claimed = null;
                 try {
+                    Jitter.pause(Jitter.Point.CLAIM);
                     claimed = core.transact(transaction -> core.store().claim(transaction, request));
                 } finally {
                     core.inFlight().release();

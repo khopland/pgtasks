@@ -109,6 +109,7 @@ final class BatchRun<T> {
         List<Task<T>> runnable = new ArrayList<>();
         List<Task<?>> all = new ArrayList<>(claimed.size());
         Decisions.Builder early = Decisions.builder();
+        Jitter.pause(Jitter.Point.RUN);
         try {
             prepare(topic, runnable, all, early);
         } catch (RuntimeException e) {
@@ -173,6 +174,7 @@ final class BatchRun<T> {
     private void runBatch(Topic<T> topic, Map<Long, ClaimedTask> claims, List<Task<T>> runnable, Decisions early, Map<BatchResource<?>, Object> opened,
                           TaskObserver.BatchObservation observation) {
         Decisions decisions = runnable.isEmpty() ? Decisions.builder().build() : process(topic, runnable, opened, observation);
+        Jitter.pause(Jitter.Point.HANDLED);
         if (scope != null && scope.abandoned()) {
             // The handler still runs: handing its tasks back would let them run twice at once.
             observation.released();
@@ -535,6 +537,7 @@ final class BatchRun<T> {
                         hook.completing(completing);
                     }
                 }
+                Jitter.pause(Jitter.Point.COMMIT);
                 if (lost) {
                     throw new TesterControls.LostCompletion();
                 }
@@ -590,6 +593,7 @@ final class BatchRun<T> {
             });
             return;
         }
+        Jitter.pause(Jitter.Point.COMMITTED);
         observation.completed(results(completions));
         tell(topic, results);
         observations.forEach(Runnable::run);

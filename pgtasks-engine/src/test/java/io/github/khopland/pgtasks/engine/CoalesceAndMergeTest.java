@@ -142,9 +142,10 @@ class CoalesceAndMergeTest {
             assertThat(updated.status()).isEqualTo(Pushed.Status.COALESCED);
             assertThat(updated.id()).isEqualTo(pushed.id());
 
-            EngineFixture.await("fresh coalesced payload to run immediately", Duration.ofSeconds(5), () -> payloads.contains("fresh"));
+            // The handler sees "fresh" before its batch commits: wait for the stored state, not the handler.
+            EngineFixture.await("fresh coalesced payload to run immediately", Duration.ofSeconds(5), () ->
+                engine.admin().find(pushed.findId().orElseThrow()).map(v -> "succeeded".equals(v.state())).orElse(false));
             assertThat(payloads).containsExactly("stale", "fresh");
-            assertThat(engine.admin().find(pushed.findId().orElseThrow()).orElseThrow().state()).isEqualTo("succeeded");
         } finally {
             engine.close();
         }
@@ -614,13 +615,13 @@ class CoalesceAndMergeTest {
         ManualClock clock = new ManualClock(Instant.parse("2026-06-01T00:00:00Z"));
         InMemoryTaskStore store = new InMemoryTaskStore(clock);
         TopicRef<String> kept = TopicRef.of("kept-ttl", String.class);
-        List<Optional<String>> seen = new CopyOnWriteArrayList<>();
+        List<String> seen = new CopyOnWriteArrayList<>();
 
         try (TaskEngine engine = TaskEngine.builder()
             .store(store)
             .overrides(Map.of("topics.kept-ttl.last-output-retention", "2h"))
             .configure(tasks -> tasks.topic(kept, batch -> batch.decide(task -> {
-                seen.add(task.findPreviousOutput());
+                seen.add(task.payload() + "|prev=" + task.findPreviousOutput().orElse("none"));
                 return Decision.success(task.payload());
             }), options -> options.keepLastOutput(true)))
             .build()) {
@@ -646,18 +647,18 @@ class CoalesceAndMergeTest {
             engine.tasks().independently().push(kept, "id-fresh", "f2");
             tester.drain(kept);
 
-            assertThat(seen).containsExactly(
-                Optional.empty(),      // id-old first run
-                Optional.empty(),      // id-fresh first run
-                Optional.empty(),      // id-old was pruned by housekeeping
-                Optional.of("f1")      // id-fresh survived
+            assertThat(seen.subList(0, 2)).containsExactly("v1|prev=none", "f1|prev=none");
+            // Two identifiers, so they may run in either order.
+            assertThat(seen.subList(2, 4)).containsExactlyInAnyOrder(
+                "v2|prev=none",        // id-old was pruned by housekeeping
+                "f2|prev=f1"           // id-fresh survived
             );
 
             // Admin manual purge removes both entries before a future cutoff.
             assertThat(engine.admin().purgeIdentifierState("kept-ttl", clock.instant().plusSeconds(1))).isEqualTo(2);
             engine.tasks().independently().push(kept, "id-fresh", "f3");
             tester.drain(kept);
-            assertThat(seen.getLast()).isEmpty();
+            assertThat(seen.getLast()).isEqualTo("f3|prev=none");
         }
 
         // Retention.none() / "none" is rejected with a clear message.
