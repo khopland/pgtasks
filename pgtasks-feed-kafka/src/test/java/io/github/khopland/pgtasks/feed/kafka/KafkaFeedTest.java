@@ -100,6 +100,20 @@ class KafkaFeedTest {
         assertThat(feeds.status("records")).extracting(PartitionStatus::partition).containsExactly("0", "1", "2", "3");
         assertThat(feeds.status("records")).filteredOn(status -> status.partition().equals("0"))
             .singleElement().satisfies(status -> assertThat(status.cursor()).isEqualTo("60"));
+        assertThat(feeds.status("records")).extracting(PartitionStatus::lag).containsOnly(0L);
+
+        feeds.pause("records", "0");
+        List<String> waiting = values("p0-", 67).subList(60, 67);
+        Broker.send(topic, 0, waiting);
+        sent.addAll(waiting);
+        assertThat(status(feeds, "0").lag()).as("records sent to a paused partition").isEqualTo(7L);
+        feeds.resume("records", "0");
+        await("the paused partition's records", () -> received.size() >= sent.size() && Long.valueOf(0).equals(status(feeds, "0").lag()));
+        assertThat(received).containsExactlyInAnyOrderElementsOf(sent);
+    }
+
+    private static PartitionStatus status(Feeds feeds, String partition) {
+        return feeds.status("records").stream().filter(status -> status.partition().equals(partition)).findFirst().orElseThrow();
     }
 
     @Test

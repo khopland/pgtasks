@@ -14,6 +14,7 @@ import java.util.function.Supplier;
 import io.github.khopland.pgtasks.feed.source.Bounded;
 import io.github.khopland.pgtasks.feed.source.CursorCodec;
 import io.github.khopland.pgtasks.feed.source.CursorSource;
+import io.github.khopland.pgtasks.feed.source.Lag;
 import io.github.khopland.pgtasks.feed.source.Page;
 import io.github.khopland.pgtasks.feed.source.SeeksToLatest;
 import io.github.khopland.pgtasks.feed.source.TimeSeekable;
@@ -49,7 +50,8 @@ import org.slf4j.LoggerFactory;
  * <p>The feed's partitions are the topic's, named by number ({@code "0"}, {@code "1"}, ...), and
  * partitions added to the topic are picked up by the feed's keeper. A cursor is the offset of the
  * next record to read, so operators can seek to an offset, to the end, or to a time, and replay
- * part of a partition.
+ * part of a partition. How far a partition is behind is its end offset less the cursor, shown in
+ * the {@code feeds} view and the feed metrics.
  *
  * <p>A node keeps a few consumers, made as reads need them and closed when the engine stops; each
  * read takes one, assigns it the partition, seeks to the cursor and polls. An offset that is no
@@ -61,7 +63,7 @@ import org.slf4j.LoggerFactory;
  * @param <V> the records' values
  */
 public final class KafkaSource<K, V> implements CursorSource<ConsumerRecord<K, V>, Long>, Bounded<ConsumerRecord<K, V>, Long>,
-    TimeSeekable<Long>, SeeksToLatest<Long> {
+    TimeSeekable<Long>, SeeksToLatest<Long>, Lag<Long> {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(KafkaSource.class);
     private static final Duration POLL_STEP = Duration.ofMillis(50);
@@ -159,6 +161,16 @@ public final class KafkaSource<K, V> implements CursorSource<ConsumerRecord<K, V
     public Long latest(String partition) throws Exception {
         TopicPartition tp = partition(partition);
         return use(consumer -> offset(consumer.endOffsets(List.of(tp), requestTimeout), tp));
+    }
+
+    /**
+     * The records after the cursor: the partition's end offset (as {@link #latest}) less the
+     * cursor, or 0 past it. Transaction markers and aborted records count, so a transactional
+     * topic can show a few more than a read gives.
+     */
+    @Override
+    public long behind(String partition, Long cursor) throws Exception {
+        return Math.max(0, latest(partition) - cursor);
     }
 
     /** The offset of the partition's first record at or after the time, from the records' timestamps. */

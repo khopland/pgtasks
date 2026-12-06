@@ -58,6 +58,17 @@ class KafkaSourceTest extends CursorSourceTck<ConsumerRecord<String, String>, Lo
     }
 
     @Test
+    void a_partition_is_behind_by_the_records_after_the_cursor() throws Exception {
+        KafkaSource<String, String> source = (KafkaSource<String, String>) source();
+        append(source, "0", 5);
+        assertThat(source.behind("0", 0L)).isEqualTo(5);
+        assertThat(source.behind("0", 3L)).isEqualTo(2);
+        assertThat(source.behind("0", 5L)).isZero();
+        assertThat(source.behind("0", 9L)).as("past the end").isZero();
+        assertThat(source.behind("1", 0L)).as("an empty partition").isZero();
+    }
+
+    @Test
     void a_source_reads_only_while_open_and_closes_when_every_engine_has_closed_it() throws Exception {
         KafkaSource<String, String> source = Broker.source(Broker.topic("open", 1)).build();
         assertThatThrownBy(source::partitions).isInstanceOf(IllegalStateException.class).hasMessageContaining("isn't open");
