@@ -758,6 +758,26 @@ Feeds.of(Feed.builder("orders", orders)
     .build());
 ```
 
+`pgtasks-feed-kafka` has `KafkaSource` for a Kafka topic. Its partitions are the topic's, by
+number, and partitions added to the topic are picked up by the keeper. A cursor is the offset of
+the next record, kept by pgtasks: no consumer group, no committed offsets. Each node keeps a few
+consumers, made as reads need them and closed when the engine stops. A read assigns one of them
+the partition, seeks, and polls until records come or it knows the partition has nothing more.
+It is `Bounded`, `TimeSeekable` (Kafka's offsets for a timestamp) and `SeeksToLatest`, so its
+partitions can be moved to any offset, the end or a time, and replayed. An offset that retention
+has deleted is read from the topic's earliest record, unless the consumer's
+`auto.offset.reset` says otherwise:
+
+```java
+KafkaSource<String, String> orders = KafkaSource.builder("orders",
+        Map.of(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, "kafka:9092"),
+        new StringDeserializer(), new StringDeserializer())
+    .build();
+Feeds.of(Feed.builder("orders", orders)
+    .into(ORDERS, record -> Creation.of(record.key(), record.value()))
+    .build());
+```
+
 - **One reader per partition.** Each feed has a topic of its own, `feed.<name>`, with one poll task
   per partition (`SINGULAR_BY_IDENTIFIER`, batches of one). Claiming spreads the partitions over
   the nodes, at most four of a feed's partitions at once per node unless

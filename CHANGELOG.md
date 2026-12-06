@@ -31,6 +31,10 @@ applies itself.
   be moved. `Feed.source()` now returns `FeedSource`, and `Feed.acknowledged()` says which kind.
   New module `pgtasks-feed-sqs` with `SqsSource` (lanes, long polling, visibility timeout, decoding).
   `pgtasks-feed-test` adds `AckSourceTck` and `MemoryQueue`.
+- New module `pgtasks-feed-kafka` with `KafkaSource`: a Kafka topic's partitions read as a feed's,
+  from offsets pgtasks keeps (assign and seek, no consumer group), through a pool of consumers per
+  node; partitions added to the topic are picked up. `Bounded`, `TimeSeekable` (offsets for a
+  time) and `SeeksToLatest`, so partitions can be moved, sought by time and replayed.
 - Extension API: `Extension.topics(TaskRegistry, Supplier<ExtensionContext>)` registers topics an
   extension handles itself, as a module named after it; the handlers get the engine's context once
   the extension is installed.
