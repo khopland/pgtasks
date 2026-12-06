@@ -69,6 +69,12 @@ lambda with a name: `Extension.of("audit", context -> context.batchListener(audi
 | `operatorView(OperatorView)` | Shows operators what the extension knows, and lets them act on it, in the starter's endpoint and dashboard. |
 | `onStart` / `onStop` | Runs each time the engine starts (before its reloads, jobs and topics) and stops (after them). |
 
+An extension can also bring topics it handles itself by overriding `Extension.topics(tasks, context)`,
+such as a feed's poll topic. They are registered like a configurer's, as a module named after the
+extension, so their settings take defaults and overrides like any topic's. It runs while the engine
+is built, before `install`: the handlers get the engine's context from `context.get()` once they
+run, not while `topics` does.
+
 And what it can use:
 
 - `capability(Type.class)`: the extension's own view of the store (below), when `data()` isn't enough.
@@ -707,3 +713,60 @@ a join must never run without every part and someone watches the operator view.
 - **Upgrading from 0.3:** barriers 0.3 stored are read as they are (every child they counted had
   succeeded) and rewritten in the new format when their next child finishes, so open barriers
   needn't drain first.
+
+### Feeds
+
+`pgtasks-feed` reads feeds across the cluster: each partition of a feed is read by one node at a
+time, and its cursor moves in the transaction that pushes the tasks made from what was read. If
+that commit fails, neither moved, and the page is read again.
+
+```java
+Feeds feeds = Feeds.of(Feed.builder("orders", new OrderEventSource(client))
+    .into(ORDER_EVENTS, event -> Creation.of(event.orderId(), event).withDedupKey(event.id()))
+    .pageSize(200)
+    .pollInterval(Duration.ofSeconds(2))
+    .build());
+TaskEngine engine = TaskEngine.builder().extension(feeds).configure(new OrderTasks()).build();
+```
+
+With Spring, make the `Feeds` a bean. A source implements `CursorSource<E, C>`: `read(partition,
+cursor, max)` returns a `Page` of entries, oldest first, with the cursor after them and whether
+more can be read at once; `beginning(partition)` says where to start, `cursors()` how a cursor is
+stored as text, and `partitions()` what to read (one, `"0"`, unless overridden). Anything whose
+position you can hold fits: JSON Feed, Atom, Kafka offsets, a change log, a JSON Text Sequence,
+Redis Streams read by id. A source that also implements `SeeksToLatest` lets operators skip to
+the end.
+
+- **One reader per partition.** Each feed has a topic of its own, `feed.<name>`, with one poll task
+  per partition (`SINGULAR_BY_IDENTIFIER`, batches of one). Claiming spreads the partitions over
+  the nodes, at most four of a feed's partitions at once per node unless
+  `topics.feed.<name>.concurrency` says otherwise. Only nodes that declare a feed register its
+  topic, so only they read it.
+- **The cursor moves with the pushes.** A poll that read entries pushes their tasks and the
+  partition's next poll, and succeeds with the cursor after the page; a completion hook writes it
+  in the completion's transaction, only from the version the poll read. A node that hangs while it
+  reads loses the partition when its claim goes stale, and what it read is never committed.
+- **Nothing new costs nothing.** A read that finds nothing waits for the poll interval
+  (`Decision.later`), writing nothing. A read that fails is retried from a second up to five
+  minutes, forever: a feed is never dead-lettered.
+- **Operators.** `pause(feed)` and `resume(feed)` for a whole feed, `pause(feed, partition)` and
+  `resume(feed, partition)` for one; once a pause returns, no page of it commits, and a page being
+  read is thrown away. `seek(feed, partition, cursor)` moves the cursor backwards to read entries
+  again or forwards to skip them, `resetToBeginning` and `resetToLatest` move it to either end, and
+  `pollNow(feed)` reads at once. A page being read as the cursor moves is thrown away, and read
+  again from the new cursor, without using up an attempt. The `feeds` operator view shows each
+  partition's cursor, when it moved, its poll and whether it is paused, with the same actions.
+- **Settings.** `feed.page-size` and `feed.poll-interval` are settings of each feed's topic:
+  `pgtasks.topics.feed.orders.feed.page-size: 500`. `feeds.keeper-interval` (one minute) is how
+  often each node makes sure every partition has a poll task, which also picks up partitions a
+  source added: `pgtasks.extensions.feeds.keeper-interval: 30s`.
+
+Feeds are read at least once from the source and handed to topics exactly once: a page whose
+commit failed is read again, and a seek backwards reads entries again on purpose. Give the
+creations a dedup key, such as the entry's id, where a duplicate still waiting must not be queued
+twice, and make handlers idempotent where an entry can come again after it was handled.
+
+`pgtasks-feed-test` has `CursorSourceTck`, which a source of your own extends to show it reads as
+pgtasks needs (oldest first, repeatable from a cursor, cursors that survive their codec, read whole
+and once through `Feeds` when a commit is lost), and `MemoryFeed`, a feed in memory for an
+application's tests.

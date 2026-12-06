@@ -3,8 +3,10 @@ package io.github.khopland.pgtasks.engine.extension;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import io.github.khopland.pgtasks.engine.TaskEngineBuilder;
+import io.github.khopland.pgtasks.engine.TaskRegistry;
 
 /**
  * A feature added to the engine from outside its core, through the hooks of
@@ -50,6 +52,19 @@ public interface Extension {
 
     /** Registers the extension's hooks. Called once per engine, while the engine is built. */
     void install(ExtensionContext context);
+
+    /**
+     * The topics the extension handles itself, such as the poll topic of a feed reader: registered
+     * as a configurer's are, as a module named after the extension, in every engine it is installed
+     * in, so their settings take defaults and overrides like any topic's. Called once per engine,
+     * while it is built, before {@link #install}.
+     *
+     * <p>The handlers can't reach the engine's context yet while this runs: {@code context} gives
+     * it once the extension is installed, which is before any handler runs. Keep the handlers that
+     * use it in what this creates, so each engine's handlers get that engine's context.
+     */
+    default void topics(TaskRegistry tasks, Supplier<ExtensionContext> context) {
+    }
 
     /**
      * A small extension from a name and what it installs, such as a single hook:

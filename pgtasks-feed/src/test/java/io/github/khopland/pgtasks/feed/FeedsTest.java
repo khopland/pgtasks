@@ -1,0 +1,280 @@
+package io.github.khopland.pgtasks.feed;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BooleanSupplier;
+import java.util.stream.IntStream;
+
+import io.github.khopland.pgtasks.Creation;
+import io.github.khopland.pgtasks.Ordering;
+import io.github.khopland.pgtasks.TopicRef;
+import io.github.khopland.pgtasks.admin.QueueState;
+import io.github.khopland.pgtasks.engine.TaskEngine;
+import io.github.khopland.pgtasks.engine.TaskTester;
+import io.github.khopland.pgtasks.feed.source.FeedSource;
+import io.github.khopland.pgtasks.junit.EveryStore;
+import io.github.khopland.pgtasks.memory.InMemoryTaskStore;
+import io.github.khopland.pgtasks.spi.ManualClock;
+import io.github.khopland.pgtasks.spi.TaskStore;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/** Feeds read by one or several nodes on one store, in memory and on Postgres. */
+class FeedsTest {
+
+    private static final TopicRef<String> EVENTS = TopicRef.of("events", String.class);
+    private static final String P = FeedSource.SINGLE;
+
+    private final List<TaskEngine> engines = new ArrayList<>();
+    private final List<String> received = new CopyOnWriteArrayList<>();
+    private boolean manualClock;
+
+    @AfterEach
+    void stop() {
+        engines.forEach(TaskEngine::close);
+    }
+
+    private static Feed<String, Long> feed(ListSource source, int pageSize) {
+        return Feed.builder("orders", source)
+            .into(EVENTS, entry -> Creation.of(entry.substring(0, entry.indexOf(':')), entry))
+            .pageSize(pageSize)
+            .pollInterval(Duration.ofMillis(50))
+            .build();
+    }
+
+    private TaskEngine start(TaskStore store, String node, Feeds feeds) {
+        manualClock = store.clock() instanceof ManualClock;
+        TaskEngine engine = TaskEngine.builder()
+            .store(store)
+            .node(node)
+            // Handled in the order they were pushed, per partition, on whichever node.
+            .configure("events", tasks -> tasks.eachTask(EVENTS, task -> received.add(task.payload()),
+                options -> options.ordering(Ordering.SINGULAR_BY_IDENTIFIER)))
+            .extension(feeds)
+            .set(Feeds.KEEPER_INTERVAL, Duration.ofMillis(100))
+            .build()
+            .start();
+        engines.add(engine);
+        return engine;
+    }
+
+    /** Waits, moving a manual clock along as real time passes, so polls that wait come due. */
+    private void await(String what, BooleanSupplier condition) throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+        while (!condition.getAsBoolean()) {
+            if (System.nanoTime() > deadline) {
+                throw new AssertionError("Timed out waiting for " + what);
+            }
+            pause(20);
+        }
+    }
+
+    private void pause(long millis) throws InterruptedException {
+        Thread.sleep(millis);
+        if (manualClock && !engines.isEmpty()) {
+            TaskTester.of(engines).advance(Duration.ofMillis(Math.max(millis, 50)));
+        }
+    }
+
+    private void settle() throws InterruptedException {
+        for (int i = 0; i < 10; i++) {
+            pause(30);
+        }
+    }
+
+    private static List<String> range(String partition, int from, int to) {
+        return IntStream.range(from, to).mapToObj(i -> partition + ":" + i).toList();
+    }
+
+    private static PartitionStatus status(Feeds feeds, String partition) {
+        return feeds.status("orders").stream().filter(status -> status.partition().equals(partition)).findFirst().orElseThrow();
+    }
+
+    @EveryStore
+    void a_feed_is_read_in_order_page_by_page_and_its_cursor_moves_with_the_pushes(TaskStore store) throws Exception {
+        ListSource source = new ListSource(P);
+        source.append(P, 250);
+        Feeds feeds = Feeds.of(feed(source, 100));
+        start(store, "node-a", feeds);
+
+        await("every entry", () -> received.size() >= 250);
+        await("the cursor at the end", () -> "250".equals(status(feeds, P).cursor()));
+        assertThat(received).containsExactlyElementsOf(range(P, 0, 250));
+
+        source.append(P, 3);
+        await("the new entries", () -> received.size() >= 253);
+        settle();
+        assertThat(received).containsExactlyElementsOf(range(P, 0, 253));
+        assertThat(status(feeds, P).cursor()).isEqualTo("253");
+        assertThat(status(feeds, P).poll()).as("one poll, waiting or reading").isIn(QueueState.SCHEDULED, QueueState.READY, QueueState.ACTIVE);
+    }
+
+    @EveryStore
+    void nodes_share_the_partitions_and_never_read_one_twice_at_once(TaskStore store) throws Exception {
+        List<String> partitions = List.of("a", "b", "c", "d");
+        ListSource source = new ListSource(partitions.toArray(String[]::new));
+        source.slowReads(5);
+        Feeds feeds = Feeds.of(feed(source, 7));
+        start(store, "node-a", feeds);
+        start(store, "node-b", feeds);
+        start(store, "node-c", feeds);
+
+        for (int round = 0; round < 5; round++) {
+            partitions.forEach(partition -> source.append(partition, 20));
+            pause(30);
+        }
+        await("every entry", () -> received.size() >= 400);
+        settle();
+        TaskTester.of(engines).awaitIdle();
+
+        assertThat(source.overlapped).as("two reads of one partition at once").isFalse();
+        assertThat(received).hasSize(400).doesNotHaveDuplicates();
+        for (String partition : partitions) {
+            assertThat(received.stream().filter(entry -> entry.startsWith(partition + ":")).toList())
+                .as("partition %s in order", partition).containsExactlyElementsOf(range(partition, 0, 100));
+        }
+    }
+
+    @EveryStore
+    void a_lost_commit_moves_neither_the_cursor_nor_the_pushes(TaskStore store) throws Exception {
+        ListSource source = new ListSource(P);
+        source.append(P, 10);
+        Feeds feeds = Feeds.of(feed(source, 100));
+        Feed<?, ?> orders = feeds.feed("orders").orElseThrow();
+        TaskEngine engine = TaskEngine.builder()
+            .store(store)
+            .configure("events", tasks -> tasks.eachTask(EVENTS, task -> received.add(task.payload())))
+            .extension(feeds)
+            .build();
+        engines.add(engine);
+        manualClock = store.clock() instanceof ManualClock;
+        TaskTester tester = TaskTester.of(engine);
+        tester.deliverTwice(orders.topic());
+        engine.start();
+
+        await("the entries", () -> received.size() >= 10);
+        settle();
+        assertThat(received).containsExactlyElementsOf(range(P, 0, 10));
+        assertThat(source.reads.get()).as("the page whose commit was lost was read again").isGreaterThanOrEqualTo(2);
+        assertThat(status(feeds, P).cursor()).isEqualTo("10");
+    }
+
+    @EveryStore
+    void a_seek_during_a_read_throws_the_page_away_and_reads_from_the_new_cursor(TaskStore store) throws Exception {
+        ListSource source = new ListSource(P);
+        source.append(P, 10);
+        ListSource.Hold hold = source.holdNextRead();
+        Feeds feeds = Feeds.of(feed(source, 100));
+        start(store, "node-a", feeds);
+
+        hold.awaitReading();
+        feeds.seek("orders", P, "7");
+        hold.release();
+
+        await("the entries from the new cursor", () -> received.size() >= 3);
+        await("the cursor at the end", () -> "10".equals(status(feeds, P).cursor()));
+        settle();
+        assertThat(received).as("nothing of the page read from 0").containsExactlyElementsOf(range(P, 7, 10));
+    }
+
+    @EveryStore
+    void a_paused_partition_is_read_again_only_once_resumed(TaskStore store) throws Exception {
+        ListSource source = new ListSource("a", "b");
+        Feeds feeds = Feeds.of(feed(source, 100));
+        start(store, "node-a", feeds);
+        await("both partitions polled", () -> feeds.status("orders").size() == 2);
+
+        feeds.pause("orders", "a");
+        source.append("a", 5);
+        source.append("b", 5);
+        await("partition b", () -> received.size() >= 5);
+        await("partition a's poll to suspend", () -> status(feeds, "a").poll() == QueueState.SUSPENDED);
+        assertThat(received).containsExactlyElementsOf(range("b", 0, 5));
+        assertThat(status(feeds, "a").paused()).isTrue();
+        assertThat(status(feeds, "a").cursor()).isNull();
+
+        feeds.resume("orders", "a");
+        await("partition a", () -> received.size() >= 10);
+        assertThat(received.subList(5, 10)).containsExactlyElementsOf(range("a", 0, 5));
+        assertThat(status(feeds, "a").paused()).isFalse();
+    }
+
+    @EveryStore
+    void a_whole_feed_pauses_with_its_topic(TaskStore store) throws Exception {
+        ListSource source = new ListSource(P);
+        Feeds feeds = Feeds.of(feed(source, 100));
+        start(store, "node-a", feeds);
+        await("the partition polled", () -> !feeds.status("orders").isEmpty());
+
+        assertThat(feeds.pause("orders")).isTrue();
+        source.append(P, 4);
+        settle();
+        assertThat(received).isEmpty();
+        assertThat(status(feeds, P).feedPaused()).isTrue();
+
+        assertThat(feeds.resume("orders")).isTrue();
+        await("the entries", () -> received.size() >= 4);
+    }
+
+    @EveryStore
+    void reset_to_the_beginning_reads_again_and_skip_to_latest_skips(TaskStore store) throws Exception {
+        ListSource source = new ListSource(P);
+        source.append(P, 5);
+        Feeds feeds = Feeds.of(feed(source, 100));
+        start(store, "node-a", feeds);
+        await("the entries", () -> received.size() >= 5);
+        await("the cursor at the end", () -> "5".equals(status(feeds, P).cursor()));
+
+        feeds.resetToBeginning("orders", P);
+        await("the entries again", () -> received.size() >= 10);
+        assertThat(received.subList(5, 10)).containsExactlyElementsOf(range(P, 0, 5));
+        await("the cursor at the end again", () -> "5".equals(status(feeds, P).cursor()));
+
+        feeds.pause("orders", P);
+        source.append(P, 5);
+        feeds.resetToLatest("orders", P);
+        assertThat(status(feeds, P).cursor()).isEqualTo("10");
+        feeds.resume("orders", P);
+        source.append(P, 2);
+        await("only what came after", () -> received.size() >= 12);
+        settle();
+        assertThat(received.subList(10, received.size())).containsExactlyElementsOf(range(P, 10, 12));
+    }
+
+    @EveryStore
+    void the_keeper_picks_up_partitions_a_source_adds(TaskStore store) throws Exception {
+        ListSource source = new ListSource("a");
+        Feeds feeds = Feeds.of(feed(source, 100));
+        start(store, "node-a", feeds);
+        await("partition a", () -> feeds.status("orders").size() == 1);
+
+        source.add("b");
+        source.append("b", 3);
+        await("partition b's entries", () -> received.size() >= 3);
+        assertThat(received).containsExactlyElementsOf(range("b", 0, 3));
+        assertThat(feeds.status("orders")).extracting(PartitionStatus::partition).containsExactly("a", "b");
+    }
+
+    @Test
+    void a_seek_must_be_a_cursor_the_source_can_read() throws Exception {
+        TaskStore store = new InMemoryTaskStore();
+        Feeds feeds = Feeds.of(feed(new ListSource(P), 100));
+        start(store, "node-a", feeds);
+        assertThatThrownBy(() -> feeds.seek("orders", P, "not a number")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> feeds.seek("other", P, "1")).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("no feed named 'other'");
+    }
+
+    @Test
+    void feeds_are_named_for_good() {
+        ListSource source = new ListSource(P);
+        assertThatThrownBy(() -> Feed.builder("Orders", source)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> Feed.builder("orders", source).build()).isInstanceOf(IllegalStateException.class).hasMessageContaining("into(...)");
+        assertThatThrownBy(() -> Feeds.of(feed(source, 1), feed(source, 2))).isInstanceOf(IllegalArgumentException.class);
+    }
+}
