@@ -32,7 +32,7 @@
     </changeSet>
 
     <changeSet id="${pgtasks_schema}-V003" author="pgtasks">
-        <sqlFile path="V003__claim_numbers.sql" relativeToChangelogFile="true" splitStatements="false"/>
+        <sqlFile path="V003__fencing.sql" relativeToChangelogFile="true" splitStatements="false"/>
     </changeSet>
 
     <changeSet id="${pgtasks_schema}-R__create_topic" author="pgtasks" runOnChange="true">

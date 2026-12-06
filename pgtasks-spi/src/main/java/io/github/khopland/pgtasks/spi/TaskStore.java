@@ -331,7 +331,9 @@ public interface TaskStore {
     /**
      * Writes the extension's entry of this key: whatever is there, with a {@code version} of null;
      * otherwise only if the entry is at that version, 0 meaning it doesn't exist yet (or its
-     * previous value has already expired). A write raises the version by one, or starts it at 1.
+     * previous value has already expired). A write gives the entry a new version, higher than any
+     * the store gave before, for any key: a key deleted and written again, or written again once it
+     * expired, never gets back a version it had, so a write at a version read before can't match.
      *
      * @param ttl how long the entry lives from the store's clock at write time, or null for no
      *            expiry; when non-null, must be positive

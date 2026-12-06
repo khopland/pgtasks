@@ -292,8 +292,8 @@ Each call takes a transaction the extension holds, so its writes commit or roll 
 everything else in it: an extension's own `transact`, or the transaction a push or completion
 hook is given. `get`, `getForUpdate`, `put` and `delete` read, lock, write and remove one entry;
 `list(transaction, prefix)` reads those whose keys start with the prefix, in key order. Every entry
-has a version, 1 when it is first written and one more on each write: `putIf(transaction, key, version, value)`
-writes only if nobody wrote in between, and `update` locks the row with `getForUpdate`, changes it,
+has a version, new on each write and never one an earlier write had, even of a key deleted and
+written again: `putIf(transaction, key, version, value)` writes only if nobody wrote in between, and `update` locks the row with `getForUpdate`, changes it,
 and writes it back in one round trip (avoiding compare-and-set retry storms on hot keys). `put`,
 `putIf` and `update` also accept an optional positive `Duration ttl`; expired entries become
 invisible immediately and are swept automatically by housekeeping. Keys are up to 200 characters,

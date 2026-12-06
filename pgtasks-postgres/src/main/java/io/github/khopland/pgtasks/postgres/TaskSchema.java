@@ -91,7 +91,7 @@ public final class TaskSchema {
     static final List<String> FILES = List.of(
         "V001__tasks_schema.sql",
         "V002__task_ttl.sql",
-        "V003__claim_numbers.sql",
+        "V003__fencing.sql",
         "R__create_topic.sql",
         "R__notify_ready.sql",
         "R__notify_topic.sql",

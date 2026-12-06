@@ -70,7 +70,7 @@ class SchemaTest {
         assertThat(database.rows(sql("SELECT version, script FROM pgtasks.schema_history ORDER BY installed_rank"))).containsExactly(
             Arrays.asList(1, "V001__tasks_schema.sql"),
             Arrays.asList(2, "V002__task_ttl.sql"),
-            Arrays.asList(3, "V003__claim_numbers.sql"),
+            Arrays.asList(3, "V003__fencing.sql"),
             Arrays.asList(null, "R__create_topic.sql"),
             Arrays.asList(null, "R__notify_ready.sql"),
             Arrays.asList(null, "R__notify_topic.sql"),

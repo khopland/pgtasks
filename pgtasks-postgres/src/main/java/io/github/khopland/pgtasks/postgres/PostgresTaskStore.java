@@ -865,24 +865,24 @@ public final class PostgresTaskStore implements TaskStore {
             """);
         putExtensionEntry = guarded("""
             INSERT INTO pgtasks.extension_data AS d (extension, key, value, version, updated_at, expires_at)
-            SELECT :extension, :key, :value, 1, now(),
+            SELECT :extension, :key, :value, nextval('pgtasks.extension_data_version_seq'), now(),
                    CASE WHEN :ttl::bigint IS NULL THEN NULL ELSE now() + :ttl::bigint * interval '1 millisecond' END
             FROM (SELECT %s) AS guard
             ON CONFLICT (extension, key) DO UPDATE
                 SET value = excluded.value,
-                    version = CASE WHEN d.expires_at IS NOT NULL AND d.expires_at <= now() THEN 1 ELSE d.version + 1 END,
+                    version = excluded.version,
                     updated_at = excluded.updated_at,
                     expires_at = excluded.expires_at
             RETURNING key, value, version, updated_at, expires_at
             """, guard);
         insertExtensionEntry = guarded("""
             INSERT INTO pgtasks.extension_data AS d (extension, key, value, version, updated_at, expires_at)
-            SELECT :extension, :key, :value, 1, now(),
+            SELECT :extension, :key, :value, nextval('pgtasks.extension_data_version_seq'), now(),
                    CASE WHEN :ttl::bigint IS NULL THEN NULL ELSE now() + :ttl::bigint * interval '1 millisecond' END
             FROM (SELECT %s) AS guard
             ON CONFLICT (extension, key) DO UPDATE
                 SET value = excluded.value,
-                    version = 1,
+                    version = excluded.version,
                     updated_at = excluded.updated_at,
                     expires_at = excluded.expires_at
                 WHERE d.expires_at IS NOT NULL AND d.expires_at <= now()
@@ -891,7 +891,7 @@ public final class PostgresTaskStore implements TaskStore {
         updateExtensionEntry = guarded("""
             UPDATE pgtasks.extension_data AS d
             SET value = :value,
-                version = d.version + 1,
+                version = nextval('pgtasks.extension_data_version_seq'),
                 updated_at = now(),
                 expires_at = CASE WHEN :ttl::bigint IS NULL THEN NULL ELSE now() + :ttl::bigint * interval '1 millisecond' END
             FROM (SELECT %s) AS guard

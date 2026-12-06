@@ -24,6 +24,7 @@ import java.util.OptionalInt;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
@@ -79,6 +80,8 @@ public final class InMemoryTaskStore implements TaskStore {
     private final Map<String, Held> leases = new HashMap<>();
     private final Map<Class<?>, Object> shared = new ConcurrentHashMap<>();
     private final TreeMap<DataKey, ExtensionEntry> extensionData = new TreeMap<>();
+    /** The last extension data version given: one sequence for every key, so a key written again never gets back a version it had. */
+    private final AtomicLong dataVersions = new AtomicLong();
     private final Map<IdentifierKey, IdentifierOutput> identifierState = new HashMap<>();
     private int nextTopic = 1, nextNode = 1;
     private long nextTask = 1;
@@ -654,7 +657,7 @@ public final class InMemoryTaskStore implements TaskStore {
             return Optional.empty();
         }
         Instant expiresAt = ttl == null ? null : now.plus(ttl);
-        ExtensionEntry written = new ExtensionEntry(key, value, current == null ? 1 : current.version() + 1, now, expiresAt);
+        ExtensionEntry written = new ExtensionEntry(key, value, dataVersions.incrementAndGet(), now, expiresAt);
         memory.put(extensionData, at, written);
         return Optional.of(written);
     }
