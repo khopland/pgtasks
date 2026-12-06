@@ -1094,7 +1094,7 @@ function searchState(topic) {
 /** The search's fields as the endpoint takes them, as query parameters or in a body. */
 function filterFields(filter) {
   const fields = {};
-  for (const key of ["identifier", "reference", "header", "createdFrom", "createdUntil"]) {
+  for (const key of ["identifier", "reference", "group", "header", "createdFrom", "createdUntil"]) {
     if (filter[key]) fields[key] = filter[key];
   }
   if (filter.state && filter.state.length) fields.state = filter.state.join(",");
@@ -1112,7 +1112,7 @@ async function loadSearch(topic, search) {
 
 function filterChips(filter) {
   const fields = filterFields(filter);
-  const names = { identifier: "identifier", reference: "reference", state: "state", header: "header", createdFrom: "created from",
+  const names = { identifier: "identifier", reference: "reference", group: "group", state: "state", header: "header", createdFrom: "created from",
     createdUntil: "created before" };
   const chips = Object.entries(fields).map(([key, val]) => chip(names[key] + ": " + val, "info"));
   return h("span", { class: "chips" }, chips.length ? chips : chip("every unfinished task", "info"));
@@ -1126,7 +1126,7 @@ function tasksPanel(topic, search, suspended) {
   if (!search.filter) {
     return panel("Unfinished tasks", {
       actions: [open, h("button", { type: "button", class: "small", onclick: () => setSearch(topic, {}) }, "List all"), releaseAll],
-      note: "Find tasks by identifier, reference, state, a header or when they were pushed. "
+      note: "Find tasks by identifier, reference, group, state, a header or when they were pushed. "
         + "Without an identifier or a reference a search reads the topic's whole backlog, so it runs when you ask, not on every refresh.",
     }, h("div", { class: "empty" }, "No search yet."));
   }
@@ -1181,7 +1181,7 @@ function finishedState(topic) {
 /** The finished search's fields as the endpoint takes them, as query parameters. */
 function finishedFields(filter) {
   const fields = {};
-  for (const key of ["identifier", "reference", "header", "error", "createdFrom", "createdUntil", "completedFrom", "completedUntil"]) {
+  for (const key of ["identifier", "reference", "group", "header", "error", "createdFrom", "createdUntil", "completedFrom", "completedUntil"]) {
     if (filter[key]) fields[key] = filter[key];
   }
   if (filter.outcome && filter.outcome.length) fields.outcome = filter.outcome.join(",");
@@ -1203,7 +1203,7 @@ async function loadFinished(topic, search) {
 function finishedChips(filter) {
   const fields = finishedFields(filter);
   const names = {
-    identifier: "identifier", reference: "reference", outcome: "outcome", header: "header", error: "error",
+    identifier: "identifier", reference: "reference", group: "group", outcome: "outcome", header: "header", error: "error",
     createdFrom: "created from", createdUntil: "created before", completedFrom: "completed from",
     completedUntil: "completed before", order: "order",
   };
@@ -1220,7 +1220,7 @@ function finishedPanel(topic, search) {
   if (!search.filter) {
     return panel("Finished tasks", {
       actions: [open, h("button", { type: "button", class: "small", onclick: () => setFinished(topic, {}) }, "List recent")],
-      note: "Find finished tasks by identifier, reference, outcome, a header, error, when they were pushed or when they completed. "
+      note: "Find finished tasks by identifier, reference, group, outcome, a header, error, when they were pushed or when they completed. "
         + "Shown newest completed first by default, paged by keyset cursor.",
     }, h("div", { class: "empty" }, "No search yet."));
   }
@@ -1274,6 +1274,7 @@ async function searchFinished(topic) {
   const filter = await dialog(({ fail }) => {
     const identifier = h("input", { name: "identifier", autocomplete: "off", spellcheck: "false", value: current.identifier || "" });
     const reference = h("input", { name: "reference", autocomplete: "off", spellcheck: "false", value: current.reference || "" });
+    const group = h("input", { name: "group", autocomplete: "off", spellcheck: "false", value: current.group || "" });
     const header = h("input", { name: "header", autocomplete: "off", spellcheck: "false", placeholder: "name=value", value: current.header || "" });
     const error = h("input", { name: "error", autocomplete: "off", spellcheck: "false", placeholder: "exception type or message", value: current.error || "" });
     const order = h("select", { name: "order" },
@@ -1296,6 +1297,7 @@ async function searchFinished(topic) {
         h("div", { class: "row" },
           h("label", { class: "field" }, h("span", null, "Identifier"), identifier),
           h("label", { class: "field" }, h("span", null, "Reference"), reference)),
+        h("label", { class: "field" }, h("span", null, "Group"), group),
         h("fieldset", { class: "field" }, h("legend", null, "Outcome (any of)"),
           h("div", { class: "chips" }, outcomes.map(box => h("label", { class: "toggle" }, box, box.value)))),
         h("div", { class: "row" },
@@ -1325,6 +1327,7 @@ async function searchFinished(topic) {
       onsubmit: () => ({
         identifier: identifier.value.trim() || null,
         reference: reference.value.trim() || null,
+        group: group.value.trim() || null,
         header: header.value.trim() || null,
         error: error.value.trim() || null,
         order: order.value,
@@ -1449,6 +1452,7 @@ async function searchTasks(topic) {
   const filter = await dialog(({ fail }) => {
     const identifier = h("input", { name: "identifier", autocomplete: "off", spellcheck: "false", value: current.identifier || "" });
     const reference = h("input", { name: "reference", autocomplete: "off", spellcheck: "false", value: current.reference || "" });
+    const group = h("input", { name: "group", autocomplete: "off", spellcheck: "false", value: current.group || "" });
     const header = h("input", { name: "header", autocomplete: "off", spellcheck: "false", placeholder: "name=value", value: current.header || "" });
     const from = h("input", { name: "createdFrom", type: "datetime-local",
       value: current.createdFrom ? localInput(new Date(current.createdFrom)) : "" });
@@ -1463,6 +1467,7 @@ async function searchTasks(topic) {
         h("div", { class: "row" },
           h("label", { class: "field" }, h("span", null, "Identifier"), identifier),
           h("label", { class: "field" }, h("span", null, "Reference"), reference)),
+        h("label", { class: "field" }, h("span", null, "Group"), group),
         h("fieldset", { class: "field" }, h("legend", null, "State (any of)"),
           h("div", { class: "chips" }, states.map(box => h("label", { class: "toggle" }, box, box.value)))),
         h("label", { class: "field" }, h("span", null, "Header"), header),
@@ -1486,6 +1491,7 @@ async function searchTasks(topic) {
       onsubmit: () => ({
         identifier: identifier.value.trim() || null,
         reference: reference.value.trim() || null,
+        group: group.value.trim() || null,
         header: header.value.trim() || null,
         state: states.filter(box => box.checked).map(box => box.value),
         createdFrom: from.value ? new Date(from.value).toISOString() : null,
@@ -1659,6 +1665,7 @@ async function taskView(idText) {
     ["Created", time(task.createdAt)],
     ["Completed", time(task.completedAt)],
     ["Reference", task.reference ? h("span", { class: "mono" }, task.reference) : "—"],
+    ["Group", task.group ? h("span", { class: "mono" }, task.group) : "—"],
     ["Parent", taskLink(task.parentId)],
     ["Root", taskLink(task.rootId)],
     ["Payload type", task.payloadType ? h("span", { class: "mono" }, task.payloadType) : "—"],
@@ -1774,7 +1781,7 @@ async function editAndRevive(task) {
 async function replayOne(task) {
   const result = await ask({
     title: "Replay task #" + task.id,
-    message: ["Push a new task to ", h("strong", null, task.topic), " with the identifier, payload, headers and reference of #" + task.id
+    message: ["Push a new task to ", h("strong", null, task.topic), " with the identifier, payload, headers, reference and group of #" + task.id
       + ". It runs again as #" + task.id + "'s child in its flow" + (task.finished ? "" : ", beside the dead letter, which stays") + "."],
     action: "Replay",
     run: () => api("replay", { id: task.id }, { body: {} }),

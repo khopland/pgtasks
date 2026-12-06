@@ -424,6 +424,11 @@ public final class TaskEngineBuilder {
         }
 
         @Override
+        public TopicOptions maxActivePerGroup(int tasks) {
+            return set("max-active-per-group", positive("max-active-per-group", tasks));
+        }
+
+        @Override
         public TopicOptions batchDeadline(Duration deadline) {
             return set("batch-deadline", deadline);
         }
@@ -735,7 +740,9 @@ public final class TaskEngineBuilder {
                 problems.add("Topic " + topic.name + " (" + topic.module + "): " + e.getMessage());
             }
             Map<String, Setting> report = new TreeMap<>();
-            values.forEach((key, value) -> report.put(key, new Setting(describe(value), Objects.requireNonNull(sources.get(key)))));
+            values.forEach((key, value) -> report.put(key, new Setting(
+                key.equals("max-active-per-group") && Integer.valueOf(0).equals(value) ? "unlimited" : describe(value),
+                Objects.requireNonNull(sources.get(key)))));
             effective.add(new EffectiveSettings(topic.name, topic.module, report));
         }
         Map<String, Declared> pushedTo = new LinkedHashMap<>();
@@ -872,6 +879,7 @@ public final class TaskEngineBuilder {
         values.put("poll-interval", defaults.pollInterval());
         values.put("keep-last-output", defaults.keepLastOutput());
         values.put("last-output-retention", defaults.lastOutputRetention());
+        values.put("max-active-per-group", defaults.maxActivePerGroup());
         for (Outcome outcome : Outcome.values()) {
             values.put("retain." + outcome.label(), defaults.retentionOf(outcome));
         }
@@ -913,7 +921,8 @@ public final class TaskEngineBuilder {
             setting(values, "poll-interval", Duration.class),
             retention,
             setting(values, "keep-last-output", Boolean.class),
-            setting(values, "last-output-retention", Retention.class)
+            setting(values, "last-output-retention", Retention.class),
+            setting(values, "max-active-per-group", Integer.class)
         );
         return new Topic<>(TopicRef.of(topic.name, topic.type), topic.handler, codec, settings, topic.spec.resources);
     }
@@ -1061,6 +1070,16 @@ public final class TaskEngineBuilder {
                 }
                 yield number;
             }
+            case "max-active-per-group" -> {
+                if (Set.of("unlimited", "none").contains(value.trim().toLowerCase(Locale.ROOT))) {
+                    yield 0;
+                }
+                int number = Integer.parseInt(value.trim());
+                if (number < 1) {
+                    throw new IllegalArgumentException("must be at least 1, or unlimited");
+                }
+                yield number;
+            }
             case "ordering" -> Ordering.valueOf(value.trim().toUpperCase(Locale.ROOT).replace('-', '_'));
             case "batch-deadline", "poll-interval" -> duration(value);
             case "keep-last-output" -> parseBoolean(value);
@@ -1081,7 +1100,7 @@ public final class TaskEngineBuilder {
                 if (outcome != null) {
                     yield TopicSettings.checkRetention(outcome, Retention.parse(value));
                 }
-                throw new IllegalArgumentException("unknown setting; known: batch-size, concurrency, ordering, batch-deadline, "
+                throw new IllegalArgumentException("unknown setting; known: batch-size, concurrency, ordering, max-active-per-group, batch-deadline, "
                     + "poll-interval, keep-last-output, last-output-retention, ephemeral, retry.max-attempts, retry.give-up-after, retry.first-backoff, retry.max-backoff, retain.<outcome>");
             }
         };

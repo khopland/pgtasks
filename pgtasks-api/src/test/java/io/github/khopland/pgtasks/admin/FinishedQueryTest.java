@@ -51,16 +51,16 @@ class FinishedQueryTest {
         Instant t2 = Instant.parse("2026-12-05T11:00:00Z");
 
         FinishedQuery newest = FinishedQuery.ALL.after(FinishedQuery.Cursor.of(t2, 10L));
-        assertThat(newest.matches(9L, "a", null, Outcome.SUCCEEDED, Map.of(), t1, null, t2)).isTrue();
-        assertThat(newest.matches(10L, "a", null, Outcome.SUCCEEDED, Map.of(), t1, null, t2)).isFalse();
-        assertThat(newest.matches(11L, "a", null, Outcome.SUCCEEDED, Map.of(), t1, null, t2)).isFalse();
-        assertThat(newest.matches(99L, "a", null, Outcome.SUCCEEDED, Map.of(), t1, null, t1)).isTrue();
+        assertThat(newest.matches(9L, "a", null, null, Outcome.SUCCEEDED, Map.of(), t1, null, t2)).isTrue();
+        assertThat(newest.matches(10L, "a", null, null, Outcome.SUCCEEDED, Map.of(), t1, null, t2)).isFalse();
+        assertThat(newest.matches(11L, "a", null, null, Outcome.SUCCEEDED, Map.of(), t1, null, t2)).isFalse();
+        assertThat(newest.matches(99L, "a", null, null, Outcome.SUCCEEDED, Map.of(), t1, null, t1)).isTrue();
 
         FinishedQuery oldest = FinishedQuery.ALL.oldestFirst().after(FinishedQuery.Cursor.of(t1, 10L));
-        assertThat(oldest.matches(11L, "a", null, Outcome.SUCCEEDED, Map.of(), t1, null, t1)).isTrue();
-        assertThat(oldest.matches(10L, "a", null, Outcome.SUCCEEDED, Map.of(), t1, null, t1)).isFalse();
-        assertThat(oldest.matches(1L, "a", null, Outcome.SUCCEEDED, Map.of(), t1, null, t2)).isTrue();
-        assertThat(oldest.matches(99L, "a", null, Outcome.SUCCEEDED, Map.of(), t1, null, t1.minusSeconds(1))).isFalse();
+        assertThat(oldest.matches(11L, "a", null, null, Outcome.SUCCEEDED, Map.of(), t1, null, t1)).isTrue();
+        assertThat(oldest.matches(10L, "a", null, null, Outcome.SUCCEEDED, Map.of(), t1, null, t1)).isFalse();
+        assertThat(oldest.matches(1L, "a", null, null, Outcome.SUCCEEDED, Map.of(), t1, null, t2)).isTrue();
+        assertThat(oldest.matches(99L, "a", null, null, Outcome.SUCCEEDED, Map.of(), t1, null, t1.minusSeconds(1))).isFalse();
 
         assertThat(FinishedQuery.ids(List.of(1L, 2L)).taskIds()).containsExactly(1L, 2L);
     }

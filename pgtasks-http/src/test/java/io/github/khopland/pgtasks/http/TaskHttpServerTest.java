@@ -152,6 +152,41 @@ class TaskHttpServerTest {
     }
 
     @Test
+    void lists_and_cancels_one_groups_tasks() throws Exception {
+        try (TaskEngine engine = TaskEngine.builder()
+                .store(new InMemoryTaskStore())
+                .configure("work", tasks -> tasks.topic(WORK, batch -> batch.decide(task -> Decision.success())))
+                .build()
+                .start();
+             TaskHttpServer server = TaskHttpServer.builder(engine).bind("127.0.0.1", 0).build().start()) {
+
+            String base = "http://127.0.0.1:" + server.port() + "/pgtasks";
+            engine.tasks().independently().push(WORK, Insertion.APPEND, List.of(
+                Creation.of("a-1", "x").withDelay(Duration.ofHours(1)).withGroup("tenant-a"),
+                Creation.of("a-2", "x").withDelay(Duration.ofHours(1)).withGroup("tenant-a"),
+                Creation.of("b-1", "x").withDelay(Duration.ofHours(1)).withGroup("tenant-b"),
+                Creation.of("none", "x").withDelay(Duration.ofHours(1))));
+
+            JsonNode tenantA = json.readTree(send("GET", base + "/api/topics/work/tasks?group=tenant-a", null).body());
+            assertThat(tenantA.path("tasks").valueStream().map(task -> task.path("identifier").asString())).containsExactly("a-1", "a-2");
+            assertThat(tenantA.path("tasks").get(0).path("group").asString()).isEqualTo("tenant-a");
+            long ungrouped = json.readTree(send("GET", base + "/api/topics/work/tasks?identifier=none", null).body())
+                .path("tasks").get(0).path("id").asLong();
+            assertThat(json.readTree(send("GET", base + "/api/tasks/" + ungrouped, null).body()).path("group").isNull()).isTrue();
+
+            JsonNode cancelled = json.readTree(send("POST", base + "/api/topics/work/cancel", "{\"group\": \"tenant-a\"}").body());
+            assertThat(cancelled.path("cancelled").asInt()).isEqualTo(2);
+            JsonNode left = json.readTree(send("GET", base + "/api/topics/work/tasks", null).body());
+            assertThat(left.path("tasks").valueStream().map(task -> task.path("identifier").asString())).containsExactly("b-1", "none");
+            JsonNode finished = json.readTree(send("GET", base + "/api/topics/work/finished?group=tenant-a&order=oldest", null).body());
+            assertThat(finished.path("tasks").valueStream().map(task -> task.path("identifier").asString())).containsExactly("a-1", "a-2");
+            Response unnamed = send("POST", base + "/api/topics/work/cancel", "{}");
+            assertThat(unnamed.status()).isEqualTo(400);
+            assertThat(json.readTree(unnamed.body()).path("error").asString()).contains("\"group\"");
+        }
+    }
+
+    @Test
     void read_only_mode_blocks_mutations_and_sets_can_mutate_false() throws Exception {
         try (TaskEngine engine = TaskEngine.builder()
                 .store(new InMemoryTaskStore())
