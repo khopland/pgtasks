@@ -66,11 +66,12 @@ class SchemaTest {
     void creates_every_table_and_records_its_version(PostgresDatabase database) {
         assertThat(database.count(sql("SELECT count(*) FROM information_schema.tables WHERE table_schema = 'pgtasks' AND table_name IN ('queue', 'task', 'task_archive', 'topic', 'node', 'topic_count', 'lease', 'extension_data', 'identifier_state', 'meta', 'schema_history')")))
             .isEqualTo(11);
-        assertThat(database.rows(sql("SELECT version, compatible_from FROM pgtasks.meta"))).containsExactly(List.of(3, 3));
+        assertThat(database.rows(sql("SELECT version, compatible_from FROM pgtasks.meta"))).containsExactly(List.of(4, 4));
         assertThat(database.rows(sql("SELECT version, script FROM pgtasks.schema_history ORDER BY installed_rank"))).containsExactly(
             Arrays.asList(1, "V001__tasks_schema.sql"),
             Arrays.asList(2, "V002__task_ttl.sql"),
             Arrays.asList(3, "V003__fencing.sql"),
+            Arrays.asList(4, "V004__fairness_groups.sql"),
             Arrays.asList(null, "R__create_topic.sql"),
             Arrays.asList(null, "R__notify_ready.sql"),
             Arrays.asList(null, "R__notify_topic.sql"),
@@ -114,14 +115,16 @@ class SchemaTest {
         assertThat(database.rows(sql("SELECT indexname FROM pg_indexes WHERE schemaname = 'pgtasks' AND tablename IN ('queue', 'task', 'task_archive', 'extension_data', 'identifier_state') ORDER BY indexname")))
             .extracting(row -> (String) row.getFirst())
             .contains(
-                "queue_ready_idx", "queue_identifier_idx", "queue_due_idx", "queue_active_idx", "queue_dedup_idx", "queue_reference_idx",
-                "task_identifier_idx", "task_reference_idx", "task_root_idx", "task_created_brin", "task_topic_completed_idx", "task_completed_idx",
+                "queue_ready_idx", "queue_group_ready_idx", "queue_group_active_idx", "queue_identifier_idx", "queue_due_idx", "queue_active_idx", "queue_dedup_idx", "queue_reference_idx",
+                "task_identifier_idx", "task_reference_idx", "task_group_idx", "task_archive_group_idx", "task_root_idx", "task_created_brin", "task_topic_completed_idx", "task_completed_idx",
                 "task_archive_identifier_idx", "task_archive_reference_idx", "task_archive_root_idx", "task_archive_topic_completed_idx", "task_archive_completed_idx",
                 "extension_data_expires_idx",
                 "identifier_state_updated_idx"
             );
         assertThat((String) database.rows(sql("SELECT indexdef FROM pg_indexes WHERE indexname = 'queue_ready_idx'")).getFirst().getFirst())
-            .contains("(topic_id, priority DESC, task_id) WHERE (state = 'ready'");
+            .contains("(topic_id, priority DESC, task_id) WHERE ((state = 'ready'").contains("(group_key IS NULL)");
+        assertThat((String) database.rows(sql("SELECT indexdef FROM pg_indexes WHERE indexname = 'queue_group_ready_idx'")).getFirst().getFirst())
+            .contains("(topic_id, group_key, priority DESC, task_id) WHERE ((state = 'ready'").contains("(group_key IS NOT NULL)");
     }
 
     @Test

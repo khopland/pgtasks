@@ -15,6 +15,7 @@ import io.github.khopland.pgtasks.test.tck.StoreFixture;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -84,6 +85,44 @@ class ClaimPlanTest {
         Duration elapsed = Duration.ofNanos(System.nanoTime() - started);
 
         assertThat(elapsed).as("draining 20,000 tasks for 5,000 identifiers on a queue analyzed while empty").isLessThan(Duration.ofSeconds(8));
+    }
+
+    /**
+     * A grouped topic claims by walking its groups, so draining one must cost about the same as
+     * an ungrouped one: one tenant with a tenth of the backlog and 2,000 with nine tasks each, with
+     * and without a cap, on a queue analyzed while it was empty. (Capped, the big tenant's last
+     * tasks come three per claim, as the cap says.)
+     */
+    @ParameterizedTest
+    @CsvSource({"FIFO, 0", "FIFO, 3", "SINGULAR_BY_IDENTIFIER, 0", "SINGULAR_BY_IDENTIFIER, 3"})
+    void grouped_claims_stay_fast(Ordering ordering, int cap, PostgresDatabase database) throws SQLException {
+        PostgresStoreFixture fixture = new PostgresStoreFixture(database);
+        int topic = fixture.topic("topic");
+        int node = fixture.node("node-a");
+        fixture.push(topic, Insertion.APPEND, StoreFixture.many("warm-up", 20_000));
+        drain(fixture, topic, node, Ordering.FIFO, 20_000);
+        database.execute("ANALYZE pgtasks.queue");
+        TaskStore.NewTask[] burst = new TaskStore.NewTask[20_000];
+        for (int index = 0; index < burst.length; index++) {
+            burst[index] = StoreFixture.grouped("id-" + index % 5_000, index % 10 == 0 ? "tenant-big" : "tenant-" + index % 2_000);
+        }
+        fixture.push(topic, Insertion.APPEND, burst);
+
+        long started = System.nanoTime();
+        String cursor = null;
+        int claimed = 0;
+        while (claimed < 20_000) {
+            TaskStore.Claim claim = fixture.claim(TaskStore.ClaimRequest.of(topic, node, ordering, 100).withGroupCursor(cursor).withMaxActivePerGroup(cap));
+            cursor = claim.groupCursor();
+            fixture.inTransaction(transaction -> {
+                fixture.store().complete(transaction, CompleteRequest.of(topic, node, claim.tasks().stream().map(task -> StoreFixture.completion(task, StoreFixture.succeeded())).toList()));
+                return null;
+            });
+            claimed += claim.tasks().size();
+        }
+        Duration elapsed = Duration.ofNanos(System.nanoTime() - started);
+
+        assertThat(elapsed).as("draining 20,000 tasks of 2,001 groups on a queue analyzed while empty").isLessThan(Duration.ofSeconds(8));
     }
 
     private static void drain(PostgresStoreFixture fixture, int topic, int node, Ordering ordering, int count) throws SQLException {

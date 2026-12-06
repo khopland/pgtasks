@@ -32,16 +32,16 @@ import org.springframework.boot.actuate.endpoint.web.annotation.WebEndpoint;
  * GET    /actuator/tasks                                   topics by module, this node and every node, and the extensions' views
  * GET    /actuator/tasks/topics/{topic}                    status, counts, settings and where each came from
  * GET    /actuator/tasks/topics/{topic}/dead-letters?after=&amp;limit=
- * GET    /actuator/tasks/topics/{topic}/tasks?after=&amp;limit=&amp;identifier=&amp;reference=&amp;state=ready,retrying&amp;header=tenant=north
+ * GET    /actuator/tasks/topics/{topic}/tasks?after=&amp;limit=&amp;identifier=&amp;reference=&amp;group=&amp;state=ready,retrying&amp;header=tenant=north
  *                                                        &amp;createdFrom=&amp;createdUntil=   unfinished tasks, lowest id first
- * GET    /actuator/tasks/topics/{topic}/finished?cursor=&amp;order=newest&amp;limit=&amp;identifier=&amp;reference=&amp;outcome=succeeded,failed
+ * GET    /actuator/tasks/topics/{topic}/finished?cursor=&amp;order=newest&amp;limit=&amp;identifier=&amp;reference=&amp;group=&amp;outcome=succeeded,failed
  *                                                        &amp;header=tenant=north&amp;createdFrom=&amp;createdUntil=
  *                                                        &amp;completedFrom=&amp;completedUntil=&amp;error=   finished tasks, newest first by default
  * POST   /actuator/tasks/topics/{topic}/revive | discard   {"ids": "1,2"}; or {"error": "java.net.ConnectException",
  *                                                        "failedFrom": "...", "failedUntil": "..."}; or {"all": "true"}
- * POST   /actuator/tasks/topics/{topic}/release            suspended tasks: {"ids": "1,2"}; or {"identifier": "order-7"}; or {"all": "true"}
- * POST   /actuator/tasks/topics/{topic}/run-now            delayed and retrying tasks: {"ids": "1,2"}; or {"identifier": "order-7"}; or {"all": "true"}
- * POST   /actuator/tasks/topics/{topic}/cancel             unfinished tasks but active ones: {"ids": "1,2"}; or {"identifier": "order-7"}; or {"all": "true"}
+ * POST   /actuator/tasks/topics/{topic}/release            suspended tasks: {"ids": "1,2"}; or {"identifier": "order-7"}; or {"group": "tenant-a"}; or {"all": "true"}
+ * POST   /actuator/tasks/topics/{topic}/run-now            delayed and retrying tasks: {"ids": "1,2"}; or {"identifier": "order-7"}; or {"group": "tenant-a"}; or {"all": "true"}
+ * POST   /actuator/tasks/topics/{topic}/cancel             unfinished tasks but active ones: {"ids": "1,2"}; or {"identifier": "order-7"}; or {"group": "tenant-a"}; or {"all": "true"}
  * POST   /actuator/tasks/topics/{topic}/pause              no node claims from it until it is resumed: {}
  * POST   /actuator/tasks/topics/{topic}/resume             every node claims from it again: {}
  * POST   /actuator/tasks/topics/{topic}/purge              {"outcome": "succeeded", "before": "2026-01-01T00:00:00Z"}
@@ -152,7 +152,7 @@ public class TaskEndpoint {
     @ReadOperation
     public WebEndpointResponse<Object> readPart(@Selector String kind, @Selector String name, @Selector String part,
                                                 @Nullable Long after, @Nullable Integer limit, @Nullable String identifier,
-                                                @Nullable String reference, @Nullable String state, @Nullable String header,
+                                                @Nullable String reference, @Nullable String group, @Nullable String state, @Nullable String header,
                                                 @Nullable String createdFrom, @Nullable String createdUntil,
                                                 @Nullable String error, @Nullable String failedFrom, @Nullable String failedUntil,
                                                 @Nullable String outcome, @Nullable String completedFrom, @Nullable String completedUntil,
@@ -163,6 +163,7 @@ public class TaskEndpoint {
         putIfNotNull(query, "limit", limit == null ? null : limit.toString());
         putIfNotNull(query, "identifier", identifier);
         putIfNotNull(query, "reference", reference);
+        putIfNotNull(query, "group", group);
         putIfNotNull(query, "state", state);
         putIfNotNull(query, "header", header);
         putIfNotNull(query, "createdFrom", createdFrom);
@@ -196,7 +197,7 @@ public class TaskEndpoint {
     public WebEndpointResponse<Object> act(@Selector String kind, @Selector String name, @Selector String action,
                                            @Nullable String ids, @Nullable String outcome, @Nullable String before,
                                            @Nullable String error, @Nullable String failedFrom, @Nullable String failedUntil,
-                                           @Nullable String all, @Nullable String identifier, @Nullable String key,
+                                           @Nullable String all, @Nullable String identifier, @Nullable String group, @Nullable String key,
                                            @Nullable String topic, @Nullable Map<String, String> params,
                                            @Nullable String payload, @Nullable String payloadType,
                                            @Nullable SecurityContext security) {
@@ -209,6 +210,7 @@ public class TaskEndpoint {
         putIfNotNull(body, "failedUntil", failedUntil);
         putIfNotNull(body, "all", all);
         putIfNotNull(body, "identifier", identifier);
+        putIfNotNull(body, "group", group);
         putIfNotNull(body, "key", key);
         putIfNotNull(body, "topic", topic);
         if (params != null) {

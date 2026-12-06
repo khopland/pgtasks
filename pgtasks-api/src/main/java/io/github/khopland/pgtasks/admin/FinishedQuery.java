@@ -18,7 +18,7 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Which finished tasks of a topic to read: some by id or all, ordered newest-first (the default)
- * or oldest-first, paged by keyset {@link Cursor}, and narrowed by identifier, reference, outcome,
+ * or oldest-first, paged by keyset {@link Cursor}, and narrowed by identifier, reference, group, outcome,
  * one header's value, when they were pushed, when they completed, and their last error. Every
  * condition that is set must hold; {@code null}, or an empty outcome set, means any.
  */
@@ -142,13 +142,14 @@ public final class FinishedQuery {
 
     /** Every finished task of the topic, newest first. */
     public static final FinishedQuery ALL = new FinishedQuery(
-        null, Order.NEWEST_FIRST, null, null, null, Set.of(), null, null, null, null, null, null, null);
+        null, Order.NEWEST_FIRST, null, null, null, null, Set.of(), null, null, null, null, null, null, null);
 
     private final @Nullable List<Long> taskIds;
     private final Order order;
     private final @Nullable Cursor cursor;
     private final @Nullable String identifier;
     private final @Nullable String reference;
+    private final @Nullable String group;
     private final Set<Outcome> outcomes;
     private final @Nullable String headerName;
     private final @Nullable String headerValue;
@@ -159,7 +160,7 @@ public final class FinishedQuery {
     private final @Nullable String error;
 
     private FinishedQuery(@Nullable Collection<Long> taskIds, Order order, @Nullable Cursor cursor,
-                          @Nullable String identifier, @Nullable String reference, Set<Outcome> outcomes,
+                          @Nullable String identifier, @Nullable String reference, @Nullable String group, Set<Outcome> outcomes,
                           @Nullable String headerName, @Nullable String headerValue,
                           @Nullable Instant createdFrom, @Nullable Instant createdUntil,
                           @Nullable Instant completedFrom, @Nullable Instant completedUntil, @Nullable String error) {
@@ -168,6 +169,7 @@ public final class FinishedQuery {
         this.cursor = cursor;
         this.identifier = identifier;
         this.reference = reference;
+        this.group = group;
         this.outcomes = outcomes.isEmpty() ? Set.of() : Set.copyOf(EnumSet.copyOf(outcomes));
         if ((headerName == null) != (headerValue == null)) {
             throw new IllegalArgumentException("A header condition needs both a name and a value");
@@ -214,6 +216,11 @@ public final class FinishedQuery {
         return reference;
     }
 
+    /** The exact group, or {@code null} for any. */
+    public @Nullable String group() {
+        return group;
+    }
+
     /** Any of these outcomes; empty for any outcome. */
     public Set<Outcome> outcomes() {
         return outcomes;
@@ -256,13 +263,13 @@ public final class FinishedQuery {
 
     /** Only these tasks; {@code null} for all. */
     public FinishedQuery withIds(@Nullable Collection<Long> taskIds) {
-        return new FinishedQuery(taskIds, order, cursor, identifier, reference, outcomes, headerName, headerValue,
+        return new FinishedQuery(taskIds, order, cursor, identifier, reference, group, outcomes, headerName, headerValue,
             createdFrom, createdUntil, completedFrom, completedUntil, error);
     }
 
     /** Returns a copy with the given sort order. */
     public FinishedQuery ordered(Order order) {
-        return new FinishedQuery(taskIds, order, cursor, identifier, reference, outcomes, headerName, headerValue,
+        return new FinishedQuery(taskIds, order, cursor, identifier, reference, group, outcomes, headerName, headerValue,
             createdFrom, createdUntil, completedFrom, completedUntil, error);
     }
 
@@ -278,7 +285,7 @@ public final class FinishedQuery {
 
     /** Only tasks strictly after this cursor in the query's {@link #order()}; {@code null} for the first page. */
     public FinishedQuery after(@Nullable Cursor cursor) {
-        return new FinishedQuery(taskIds, order, cursor, identifier, reference, outcomes, headerName, headerValue,
+        return new FinishedQuery(taskIds, order, cursor, identifier, reference, group, outcomes, headerName, headerValue,
             createdFrom, createdUntil, completedFrom, completedUntil, error);
     }
 
@@ -289,19 +296,25 @@ public final class FinishedQuery {
 
     /** Only tasks with this identifier; {@code null} for any. */
     public FinishedQuery withIdentifier(@Nullable String identifier) {
-        return new FinishedQuery(taskIds, order, cursor, identifier, reference, outcomes, headerName, headerValue,
+        return new FinishedQuery(taskIds, order, cursor, identifier, reference, group, outcomes, headerName, headerValue,
+            createdFrom, createdUntil, completedFrom, completedUntil, error);
+    }
+
+    /** Only tasks of this group, such as one tenant's; {@code null} for any. */
+    public FinishedQuery withGroup(@Nullable String group) {
+        return new FinishedQuery(taskIds, order, cursor, identifier, reference, group, outcomes, headerName, headerValue,
             createdFrom, createdUntil, completedFrom, completedUntil, error);
     }
 
     /** Only tasks with this reference; {@code null} for any. */
     public FinishedQuery withReference(@Nullable String reference) {
-        return new FinishedQuery(taskIds, order, cursor, identifier, reference, outcomes, headerName, headerValue,
+        return new FinishedQuery(taskIds, order, cursor, identifier, reference, group, outcomes, headerName, headerValue,
             createdFrom, createdUntil, completedFrom, completedUntil, error);
     }
 
     /** Tasks that finished with any of these outcomes; empty for any outcome. */
     public FinishedQuery inOutcomes(Collection<Outcome> outcomes) {
-        return new FinishedQuery(taskIds, order, cursor, identifier, reference, Set.copyOf(outcomes), headerName, headerValue,
+        return new FinishedQuery(taskIds, order, cursor, identifier, reference, group, Set.copyOf(outcomes), headerName, headerValue,
             createdFrom, createdUntil, completedFrom, completedUntil, error);
     }
 
@@ -312,25 +325,25 @@ public final class FinishedQuery {
 
     /** Tasks pushed with this header and value; nulls for any. */
     public FinishedQuery withHeader(@Nullable String name, @Nullable String value) {
-        return new FinishedQuery(taskIds, order, cursor, identifier, reference, outcomes, name, value,
+        return new FinishedQuery(taskIds, order, cursor, identifier, reference, group, outcomes, name, value,
             createdFrom, createdUntil, completedFrom, completedUntil, error);
     }
 
     /** Tasks pushed in this time range: from inclusive, until exclusive, either {@code null} for open. */
     public FinishedQuery createdBetween(@Nullable Instant from, @Nullable Instant until) {
-        return new FinishedQuery(taskIds, order, cursor, identifier, reference, outcomes, headerName, headerValue,
+        return new FinishedQuery(taskIds, order, cursor, identifier, reference, group, outcomes, headerName, headerValue,
             from, until, completedFrom, completedUntil, error);
     }
 
     /** Tasks that finished in this time range: from inclusive, until exclusive, either {@code null} for open. */
     public FinishedQuery completedBetween(@Nullable Instant from, @Nullable Instant until) {
-        return new FinishedQuery(taskIds, order, cursor, identifier, reference, outcomes, headerName, headerValue,
+        return new FinishedQuery(taskIds, order, cursor, identifier, reference, group, outcomes, headerName, headerValue,
             createdFrom, createdUntil, from, until, error);
     }
 
     /** Only tasks with this error, its type or its message; {@code null} for any. */
     public FinishedQuery withError(@Nullable String error) {
-        return new FinishedQuery(taskIds, order, cursor, identifier, reference, outcomes, headerName, headerValue,
+        return new FinishedQuery(taskIds, order, cursor, identifier, reference, group, outcomes, headerName, headerValue,
             createdFrom, createdUntil, completedFrom, completedUntil, error);
     }
 
@@ -343,12 +356,13 @@ public final class FinishedQuery {
     }
 
     /** Whether a finished task with these values matches the query, ids and keyset cursor included. */
-    public boolean matches(long id, String identifier, @Nullable String reference, Outcome outcome, Map<String, String> headers,
+    public boolean matches(long id, String identifier, @Nullable String reference, @Nullable String group, Outcome outcome, Map<String, String> headers,
                            Instant createdAt, @Nullable String error, Instant completedAt) {
         return matchesCursor(completedAt, id)
             && (taskIds == null || taskIds.contains(id))
             && (this.identifier == null || this.identifier.equals(identifier))
             && (this.reference == null || this.reference.equals(reference))
+            && (this.group == null || this.group.equals(group))
             && (outcomes.isEmpty() || outcomes.contains(outcome))
             && (headerName == null || Objects.equals(headers.get(headerName), headerValue))
             && (createdFrom == null || !createdAt.isBefore(createdFrom))
@@ -377,6 +391,7 @@ public final class FinishedQuery {
             && Objects.equals(cursor, that.cursor)
             && Objects.equals(identifier, that.identifier)
             && Objects.equals(reference, that.reference)
+            && Objects.equals(group, that.group)
             && outcomes.equals(that.outcomes)
             && Objects.equals(headerName, that.headerName)
             && Objects.equals(headerValue, that.headerValue)
@@ -389,14 +404,14 @@ public final class FinishedQuery {
 
     @Override
     public int hashCode() {
-        return Objects.hash(taskIds, order, cursor, identifier, reference, outcomes, headerName, headerValue,
+        return Objects.hash(taskIds, order, cursor, identifier, reference, group, outcomes, headerName, headerValue,
             createdFrom, createdUntil, completedFrom, completedUntil, error);
     }
 
     @Override
     public String toString() {
         return "FinishedQuery[taskIds=" + taskIds + ", order=" + order + ", cursor=" + cursor + ", identifier=" + identifier
-            + ", reference=" + reference + ", outcomes=" + outcomes + ", headerName=" + headerName
+            + ", reference=" + reference + ", group=" + group + ", outcomes=" + outcomes + ", headerName=" + headerName
             + ", headerValue=" + headerValue + ", createdFrom=" + createdFrom + ", createdUntil=" + createdUntil
             + ", completedFrom=" + completedFrom + ", completedUntil=" + completedUntil + ", error=" + error + "]";
     }
