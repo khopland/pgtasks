@@ -96,3 +96,35 @@ groups:
           description: >-
             No scraped instance exports pgtasks_queue_topics: the application is down, isn't scraped,
             or runs without pgtasks-micrometer.
+
+  # Feeds (pgtasks-feed): every node that declares a feed reports the same values, read from the
+  # store, so these take max by (feed, partition) too. A failing feed also shows in PgtasksFailing,
+  # on its topic feed.<name>, after 30 minutes; this says which partition, sooner.
+  - name: pgtasks-feeds
+    rules:
+      - alert: PgtasksFeedFailing
+        expr: max by (feed, partition) (pgtasks_feed_failing_seconds) > 600
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "pgtasks feed {{ $labels.feed }}, partition {{ $labels.partition }}: reads have failed for over 10 minutes"
+          description: >-
+            Reads of the partition have failed for {{ $value | humanizeDuration }}. A feed is retried forever
+            and never dead-lettered: look at the error on its poll task, in topic feed.{{ $labels.feed }}, or the
+            feeds view of the dashboard.
+
+      - alert: PgtasksFeedFallingBehind
+        expr: >-
+          max by (feed, partition) (pgtasks_feed_lag_entries) > 1000
+          and max by (feed, partition) (deriv(pgtasks_feed_lag_entries[15m])) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "pgtasks feed {{ $labels.feed }}, partition {{ $labels.partition }} is falling behind"
+          description: >-
+            The partition is {{ $value }} entries behind, and the lag has grown for 15 minutes: the feed is
+            written faster than it is read. Raise feed.page-size or lower feed.poll-interval on topic
+            feed.{{ $labels.feed }}, or split it into more partitions. Only sources that report lag
+            (such as Kafka) have this metric.

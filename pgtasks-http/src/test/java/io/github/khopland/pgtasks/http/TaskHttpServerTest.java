@@ -267,6 +267,13 @@ class TaskHttpServerTest {
                 "{\"key\":\"work\",\"params\":{\"limit\":\"5\",\"mode\":\"strict\"}}");
             assertThat(ok.status()).isEqualTo(200);
             assertThat(captured.get()).containsEntry("limit", "5").containsEntry("mode", "strict");
+
+            // As the Actuator endpoint passes them: the object written as a string.
+            Response text = send("POST", base + "/extensions/demo/tune",
+                "{\"key\":\"work\",\"params\":\"{\\\"limit\\\":\\\"7\\\",\\\"mode\\\":\\\"sliding\\\"}\"}");
+            assertThat(text.status()).isEqualTo(200);
+            assertThat(captured.get()).containsEntry("limit", "7").containsEntry("mode", "sliding");
+            assertThat(send("POST", base + "/extensions/demo/tune", "{\"key\":\"work\",\"params\":\"limit=7\"}").status()).isEqualTo(400);
         }
     }
 

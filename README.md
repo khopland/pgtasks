@@ -75,7 +75,7 @@ Import the BOM, then add modules without versions:
 | `pgtasks-feed-sqs` | An Amazon SQS queue as a feed: received on lanes across the cluster, each message deleted once the tasks made from it have committed. |
 | `pgtasks-feed-web` | Feeds from the web: Atom, RSS and JSON Feed documents (walking back through older pages, reporting gaps), Server-Sent Events resumed by `Last-Event-ID`, and JSON Text Sequence, NDJSON or length-prefixed logs read from a file or by HTTP range. |
 | `pgtasks-http` | Standalone operator REST API and web dashboard over `jdk.httpserver`, for non-Spring applications (and sharing the dashboard assets with `pgtasks-spring-boot-starter`). |
-| `pgtasks-micrometer` | Metrics and tracing through Micrometer Observation. |
+| `pgtasks-micrometer` | Metrics and tracing through Micrometer Observation, and gauges of each feed partition's lag, cursor age and failing reads. |
 | `pgtasks-jackson` | JSON payloads with Jackson 3, for payload types without a codec of their own. |
 | `pgtasks-junit` | A JUnit Jupiter extension: an engine per test on the in-memory store, with a manual clock, and `@EveryStore` to run an extension's tests on every store. |
 | `pgtasks-test` | The store TCK, for a store of your own, and a real Postgres per test run without Docker. |

@@ -38,10 +38,21 @@
       <groupId>org.slf4j</groupId>
       <artifactId>slf4j-api</artifactId>
     </dependency>
+    <!-- FeedMetrics: only for applications that have pgtasks-feed. -->
+    <dependency>
+      <groupId>io.github.khopland.pgtasks</groupId>
+      <artifactId>pgtasks-feed</artifactId>
+      <optional>true</optional>
+    </dependency>
 
     <dependency>
       <groupId>io.github.khopland.pgtasks</groupId>
       <artifactId>pgtasks-memory</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.github.khopland.pgtasks</groupId>
+      <artifactId>pgtasks-feed-test</artifactId>
       <scope>test</scope>
     </dependency>
     <dependency>

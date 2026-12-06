@@ -15,6 +15,7 @@ POST /orders ──► orders.payment
                     └─► customer.notify "shipped", and "feedback" 30 s later (delayed)
 declined payment ──► orders.ship REPLACE (cancel: release stock, waits with later() for the stock step)
                         └─► customer.notify "declined"
+carrier's tracking feed (JSON Feed, read by one node at a time) ──► orders.delivered ──► customer.notify "delivered"
 orders.reconcile: about every minute, once per cluster (each run pushes the next), counts orders in flight > 5 min
 ```
 
@@ -23,12 +24,29 @@ orders.reconcile: about every minute, once per cluster (each run pushes the next
 | `orders.payment` | gateway call per task, `decideConcurrently(16)`; 5xx/timeout → `failed`, not counted (`Retry.notCounting`), 429 → `failed(e, Retry-After)`, not counted either, 402 → cancel | dedup key `pay:<id>`, backoff 2 s..1 min, gives up after 1 h (YAML) |
 | `orders.stock` | stock reservation in our own tables, staged in a `BatchResource` (`StagedWrites`) | |
 | `orders.ship` | carrier call once the order is paid and reserved (`later(2 s)` until then); 422 → `failed` (3 attempts, then dead letter) | |
+| `orders.delivered` | pushed by the feed `carrier`; records `delivered_at`, tells the customer; an order that isn't ours is `filtered` | dedup key `delivered:<feed item id>` |
 | `customer.notify` | mailer call | `SINGULAR_BY_IDENTIFIER` per customer, dedup keys |
 | `orders.reconcile` | counts stuck orders, then pushes the next run a minute later (SUPERSEDE) | |
 
 Every write to our own tables from a handler goes through `StagedWrites`, a `BatchResource` that
 runs the SQL on the completion's connection, so it commits exactly when the task's decision does.
 Calls to partners carry `task.idempotencyKey()` as `Idempotency-Key`.
+
+### The carrier's tracking feed
+
+The carrier doesn't call us back: it publishes deliveries as a JSON Feed (`/tracking/feed.json`,
+500 to a document, newest first, older ones through `next_url`), and `DeliveryTasks` reads it with
+`pgtasks-feed-web`'s `WebFeedSource` as the feed `carrier`. One node at a time reads it, about
+every second (a `304` while nothing is new), and the tasks for a page of deliveries are pushed in
+the transaction that moves the feed's cursor, so a delivery is neither lost nor pushed twice when
+a node dies or the carrier is down; reads that fail are retried with backoff. A read walks back at
+most 20 documents to where it left off, 10,000 deliveries: a longer backlog would be logged as a
+gap. The feed's page size comes from `application.yml` (`pgtasks.topics.feed.carrier`).
+
+Operators see the feed in the dashboard's Feeds view (its cursor, the last read, failures) and can
+pause it, read it now, or move its cursor to a time and replay from there; `/actuator/health` has
+a `feeds` component that lists failing partitions, and Prometheus gets `pgtasks_feed_*` gauges
+(`pgtasks_feed_failing_seconds` is what to alert on).
 
 ### Schema and roles
 
@@ -60,7 +78,7 @@ for n in 1 2 3; do scripts/cluster.sh start $n; done
 - Dashboard: <http://localhost:8081/pgtasks/>, user `ops`/`ops`.
 - Prometheus: `localhost:8081/actuator/prometheus`; health: `localhost:8081/actuator/health`.
 - Operator calls from the shell, with the dashboard's session and CSRF token: `scripts/ops.sh 8081 POST topics/orders.ship/revive '{"all":"true"}'`.
-- The stub: `curl -XPOST 'localhost:9091/config?fail=1.0'` (every call 500), `?down=true` (connection refused), `?reject=0`; `curl localhost:9091/stats`.
+- The stub: `curl -XPOST 'localhost:9091/config?fail=1.0'` (every call 500), `?down=true` (connection refused, the tracking feed too), `?reject=0`, `?deliver=60` (parcels arrive a minute after booking; 10 s unless set); `curl localhost:9091/stats`; the tracking feed: `curl localhost:9090/tracking/feed.json`.
 
 ### Load, chaos, verification
 
@@ -74,13 +92,15 @@ scripts/verify.sh
 The load generator places 40 orders a second, with a burst of 300 a second for 2 s every 2
 minutes, spread round robin over the instances (skipping one that refuses connections), and
 resends 2 % of requests with an earlier request id. `verify.sh` checks every order's final state,
-stock bookkeeping, notifications, the stub's side effects per order and idempotency key, what is
-left in the queues, and that the reconcile task ran about once a minute.
+stock bookkeeping, notifications, the stub's side effects per order and idempotency key, that
+every delivery in the tracking feed was recorded and told, what is left in the queues, and that
+the reconcile task ran about once a minute.
 
 ### Tests
 
 `mvn test` runs `OrderFlowTest` (the real configurers on the in-memory store with
-`TaskEngineExtension`, fake partners, and staged SQL recorded instead of run) and
+`TaskEngineExtension`, fake partners, the tracking feed as a `MemoryFeed`, and staged SQL recorded
+instead of run) and
 `OrderServicePostgresTest` (Testcontainers: an order and its tasks commit and roll back together,
-the runtime role without DDL rights). With colima, Testcontainers needs
+the runtime role without DDL rights, the feed's settings from `application.yml`). With colima, Testcontainers needs
 `DOCKER_HOST=unix://$HOME/.config/colima/default/docker.sock TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock`.

@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import io.github.khopland.pgtasks.feed.source.Bounded;
 import io.github.khopland.pgtasks.feed.source.CursorCodec;
 import io.github.khopland.pgtasks.feed.source.CursorSource;
+import io.github.khopland.pgtasks.feed.source.Lag;
 import io.github.khopland.pgtasks.feed.source.Page;
 import io.github.khopland.pgtasks.feed.source.SeeksToLatest;
 import io.github.khopland.pgtasks.feed.source.TimeSeekable;
@@ -25,7 +26,7 @@ import org.jspecify.annotations.Nullable;
  * A feed in memory: each partition a list of entries, the cursor an index into it. Counts reads,
  * notices two reads of one partition at once, and can hold a read until it is let go.
  */
-final class ListSource implements CursorSource<String, Long>, SeeksToLatest<Long>, Bounded<String, Long>, TimeSeekable<Long> {
+final class ListSource implements CursorSource<String, Long>, SeeksToLatest<Long>, Bounded<String, Long>, TimeSeekable<Long>, Lag<Long> {
 
     /** When entry {@code i} of every partition was written: one a second from here. */
     static final Instant EPOCH = Instant.parse("2026-01-01T00:00:00Z");
@@ -37,6 +38,7 @@ final class ListSource implements CursorSource<String, Long>, SeeksToLatest<Long
     final AtomicInteger reads = new AtomicInteger();
     final AtomicBoolean overlapped = new AtomicBoolean();
     private volatile long readDelayMillis;
+    private volatile boolean failing;
     private volatile @Nullable Hold hold;
 
     ListSource(String... partitions) {
@@ -64,6 +66,11 @@ final class ListSource implements CursorSource<String, Long>, SeeksToLatest<Long
 
     List<String> entries(String partition) {
         return List.copyOf(partitions.get(partition));
+    }
+
+    /** Makes every read throw, or not. */
+    void failReads(boolean fail) {
+        this.failing = fail;
     }
 
     void slowReads(long millis) {
@@ -98,6 +105,11 @@ final class ListSource implements CursorSource<String, Long>, SeeksToLatest<Long
     }
 
     @Override
+    public long behind(String partition, Long cursor) {
+        return Math.max(0, partitions.get(partition).size() - cursor);
+    }
+
+    @Override
     public Long after(String partition, String entry) {
         return Long.parseLong(entry.substring(entry.indexOf(':') + 1)) + 1;
     }
@@ -122,6 +134,9 @@ final class ListSource implements CursorSource<String, Long>, SeeksToLatest<Long
         }
         try {
             reads.incrementAndGet();
+            if (failing) {
+                throw new IllegalStateException("The feed can't be read");
+            }
             Hold held = hold;
             if (held != null) {
                 hold = null;

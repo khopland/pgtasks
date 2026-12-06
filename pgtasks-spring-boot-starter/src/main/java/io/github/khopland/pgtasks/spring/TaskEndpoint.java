@@ -53,8 +53,12 @@ import org.springframework.boot.actuate.endpoint.web.annotation.WebEndpoint;
  * POST   /actuator/tasks/tasks/{id}/replay                 the task pushed again as its child: {}
  * DELETE /actuator/tasks/topics/{topic}                    a topic no longer used, with its history
  * GET    /actuator/tasks/extensions/{view}                 an extension's view with its rows, and the actions it offers
- * POST   /actuator/tasks/extensions/{view}/{action}        an extension's action: {"key": "..."} on a row, or {"topic": "orders"}
+ * POST   /actuator/tasks/extensions/{view}/{action}        an extension's action: {"key": "..."} on a row, or {"topic": "orders"},
+ *                                                          with "params": "{\"cursor\": \"42\"}" if it takes any
  * </pre>
+ *
+ * An Actuator body holds only strings, so an action's parameters are a JSON object written as a
+ * string.
  */
 @WebEndpoint(id = "tasks")
 public class TaskEndpoint {
@@ -191,14 +195,15 @@ public class TaskEndpoint {
      * Topic actions: revive, discard, release, run-now, cancel, pause, resume, purge; one task's:
      * revive-with-payload ({@code payload}, and {@code payloadType} to change it) and replay; and
      * an extension's actions, on one of its view's rows ({@code key}) or on a topic
-     * ({@code topic}), with optional {@code params} for parameterized extension actions.
+     * ({@code topic}), with {@code params} for an action that takes parameters: a JSON object of
+     * strings, as a string, since an Actuator body holds only strings.
      */
     @WriteOperation
     public WebEndpointResponse<Object> act(@Selector String kind, @Selector String name, @Selector String action,
                                            @Nullable String ids, @Nullable String outcome, @Nullable String before,
                                            @Nullable String error, @Nullable String failedFrom, @Nullable String failedUntil,
                                            @Nullable String all, @Nullable String identifier, @Nullable String group, @Nullable String key,
-                                           @Nullable String topic, @Nullable Map<String, String> params,
+                                           @Nullable String topic, @Nullable String params,
                                            @Nullable String payload, @Nullable String payloadType,
                                            @Nullable SecurityContext security) {
         Map<String, Object> body = new LinkedHashMap<>();

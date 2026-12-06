@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Checks that every order ended in the right state and counts side effects.
-# Run it once the load has stopped and the queues have drained.
+# Run it once the load has stopped, the queues have drained, and the carrier has delivered what it
+# shipped (the stub delivers 10 s after booking) and the tracking feed has been read.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p run
@@ -56,6 +57,11 @@ JOIN orders.orders o ON o.id = s.order_id WHERE o.paid_at IS NULL;
 \echo '== stub effects vs our records'
 SELECT count(*) FILTER (WHERE o.shipped_at IS NULL) AS shipped_at_carrier_not_recorded
 FROM (SELECT DISTINCT order_id FROM stub_call WHERE endpoint = 'shipments' AND ok > 0) s JOIN orders.orders o ON o.id = s.order_id;
+
+\echo '== deliveries in the carrier tracking feed: recorded and the customer told (0 and 0 is right)'
+SELECT count(*) AS delivered, count(*) FILTER (WHERE o.delivered_at IS NULL) AS not_recorded,
+       count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM orders.notification_log n WHERE n.order_id = o.id AND n.kind = 'delivered')) AS not_told
+FROM (SELECT DISTINCT order_id FROM stub_call WHERE endpoint = 'deliveries') d JOIN orders.orders o ON o.id = d.order_id;
 
 \echo '== pgtasks: unfinished tasks per topic and state'
 SELECT topic, state, count(*) FROM pgtasks.task_view WHERE completed_at IS NULL GROUP BY topic, state ORDER BY topic, state;

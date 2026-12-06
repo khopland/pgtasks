@@ -826,7 +826,13 @@ Feeds.of(Feed.builder("prices", prices)
   again or forwards to skip them, `resetToBeginning` and `resetToLatest` move it to either end, and
   `pollNow(feed)` reads at once. A page being read as the cursor moves is thrown away, and read
   again from the new cursor, without using up an attempt. The `feeds` operator view shows each
-  partition's cursor, when it moved, its poll and whether it is paused, with the same actions.
+  partition's cursor, its lag, when it moved, its poll, whether its reads fail and whether it is
+  paused, with the same actions and read now, offering only what the source can do.
+- **Monitoring.** A source that is `Lag` says how many entries come after a cursor
+  (`behind(partition, cursor)`), for `PartitionStatus.lag()`, the view and the
+  `pgtasks.feed.lag` gauge. `FeedMetrics` in `pgtasks-micrometer` gauges each partition's lag,
+  cursor age, failing reads and pause, and the starter adds a `feeds` health indicator; see
+  [Operations](operations.md#feeds).
 - **Replays.** `replay(feed, partition, from, to)` reads a part of a partition again, between two
   cursors (or two times with `replay(feed, partition, Instant, Instant)`), beside the live reading:
   its tasks are pushed again with the `pgtasks-feed-replay` header naming the replay, and the

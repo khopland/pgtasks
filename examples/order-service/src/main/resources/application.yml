@@ -32,6 +32,9 @@ pgtasks:
     enabled: true
   topics:
     orders.payment: { retry.give-up-after: 1h }
+    # The carrier's tracking feed (DeliveryTasks): a page per carrier document, so a read that
+    # walks back through several of them pushes what it fetched at once.
+    feed.carrier: { feed.page-size: 500 }
 
 management:
   endpoints.web.exposure.include: health,info,metrics,prometheus,tasks

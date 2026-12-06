@@ -35,6 +35,21 @@ final class StoredError {
         return ordered;
     }
 
+    /**
+     * A flat JSON object of strings, such as an extension action's parameters given as text.
+     *
+     * @throws IllegalArgumentException if it isn't one
+     */
+    static Map<String, String> strings(String text) {
+        Map<String, String> strings = new LinkedHashMap<>();
+        try {
+            new StoredError(text).object().forEach((name, value) -> strings.put(name, String.valueOf(value)));
+        } catch (StringIndexOutOfBoundsException | NumberFormatException e) {
+            throw new IllegalArgumentException("not a JSON object of strings", e);
+        }
+        return strings;
+    }
+
     /** Only the exception type, the message hidden: {@code {"type": ..., "message": hidden}}, or hidden without a type. */
     static Object typeOnly(String text, String hidden) {
         Object type = parse(text).get("type");

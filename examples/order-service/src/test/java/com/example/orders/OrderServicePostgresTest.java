@@ -2,6 +2,8 @@ package com.example.orders;
 
 import java.util.List;
 
+import io.github.khopland.pgtasks.engine.TaskEngine;
+
 import com.example.orders.OrderService.Line;
 import com.example.orders.OrderService.PlaceOrder;
 import com.example.orders.OrderService.Placed;
@@ -49,6 +51,15 @@ class OrderServicePostgresTest {
 
     @Autowired
     TransactionTemplate transactions;
+
+    @Autowired
+    TaskEngine engine;
+
+    @Test
+    void the_carrier_feed_takes_its_page_size_from_application_yml() {
+        assertThat(engine.effectiveSettings()).filteredOn(each -> each.topic().equals("feed.carrier")).singleElement()
+            .extracting(each -> each.settings().get("feed.page-size").value()).isEqualTo("500");
+    }
 
     private int tasksFor(String orderId) {
         Integer count = jdbc.queryForObject("SELECT count(*) FROM pgtasks.task_view WHERE identifier = ?", Integer.class, orderId);
