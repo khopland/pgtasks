@@ -224,10 +224,11 @@ class TextLimitsTest {
         database.execute("UPDATE pgtasks.queue SET headers = '{\"\": \"no name\", \"kept\": \"yes\"}' WHERE task_id = " + ids.get(1));
         engine.start();
 
-        EngineFixture.await("every task to run", Duration.ofSeconds(10), () -> seen.size() == 3);
+        // The handler sees each task before its batch commits: wait for the stored states.
+        EngineFixture.await("every task to succeed", Duration.ofSeconds(10), () -> ids.stream()
+            .allMatch(id -> engine.admin().find(id).map(view -> view.state().equals("succeeded")).orElse(false)));
         assertThat(seen.get("nested")).isEmpty();
         assertThat(seen.get("unnamed")).containsExactly(Map.entry("kept", "yes"));
-        ids.forEach(id -> assertThat(engine.admin().find(id).orElseThrow().state()).isEqualTo("succeeded"));
     }
 
     @Test

@@ -37,8 +37,10 @@ class RestartTest {
             engine.stop(Duration.ofSeconds(5));
             engine.start();
 
-            engine.tasks().independently().push(WORK, "a", "after the restart");
-            EngineFixture.await("the task to run", Duration.ofSeconds(5), () -> handled.contains("after the restart"));
+            long id = engine.tasks().independently().push(WORK, "a", "after the restart").id();
+            // Deleting the topic needs the task finished, not only handled: wait for its commit.
+            EngineFixture.await("the task to run", Duration.ofSeconds(5), () -> handled.contains("after the restart")
+                && engine.admin().find(id).map(view -> view.state().equals("succeeded")).orElse(false));
 
             try (TaskEngine other = TaskEngine.builder().store(store).globals(slowHeartbeat)
                 .configure("other", tasks -> tasks.topic(OTHER, batch -> batch.decide(task -> Decision.success())))

@@ -94,6 +94,7 @@ final class ReadyNotices {
     }
 
     private void sendNow(List<Integer> topics) {
+        Jitter.pause(Jitter.Point.NOTIFY);
         try {
             EngineCore.transact(store, transaction -> {
                 store.notifyReady(transaction, topics);
