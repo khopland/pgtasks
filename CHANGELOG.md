@@ -120,6 +120,13 @@ applies itself.
   `succeeded` and `failed`, plus `policy`. Barriers stored by 0.3.x are still read, so open
   barriers needn't drain before upgrading.
 
+### Fixed
+
+- A SINGULAR claim could take two tasks of one identifier when the earlier one's deadline passed
+  while the claim scanned the queue: it read the clock again for each row, so the earlier task was
+  picked while live and then no longer held the later one back. The claim now compares every
+  deadline with the statement's start.
+
 ## [0.3.0] - 2026-12-05
 
 > **Pre-1.0 schema & API reset:** `0.3.0` consolidates and redesigns the database schema into a

@@ -1317,6 +1317,10 @@ public final class PostgresTaskStore implements TaskStore {
             case SINGULAR_BY_IDENTIFIER_ON_FAILURE -> "'ready', 'retrying', 'dead_letter'";
             case SINGULAR_BY_IDENTIFIER_UNTIL_SUCCESS -> "'ready', 'retrying', 'dead_letter', 'suspended', 'scheduled'";
         };
+        // Deadlines are compared with the statement's start, one instant for every row: by
+        // clock_timestamp(), read again for each row, an earlier task of an identifier could be
+        // picked while still live and then, its deadline passed meanwhile, stop holding back a
+        // later one, and the claim would take both.
         String condition = blocking == null ? "" : """
                   AND NOT EXISTS (
                       SELECT 1 FROM pgtasks.queue b
@@ -1324,7 +1328,7 @@ public final class PostgresTaskStore implements TaskStore {
                         AND b.identifier = c.identifier
                         AND b.task_id <> c.task_id
                         AND CASE WHEN b.state = 'active' THEN true
-                                 WHEN b.task_id < c.task_id AND (b.expires_at IS NULL OR b.expires_at > clock_timestamp()) THEN b.state IN (%s)
+                                 WHEN b.task_id < c.task_id AND (b.expires_at IS NULL OR b.expires_at > statement_timestamp()) THEN b.state IN (%s)
                                  ELSE false END
                       OFFSET 0)
             """.formatted(blocking);
@@ -1338,7 +1342,7 @@ public final class PostgresTaskStore implements TaskStore {
                 FROM pgtasks.queue c
                 WHERE c.topic_id = :topic::integer
                   AND c.state = 'ready'
-                  AND (c.expires_at IS NULL OR c.expires_at > clock_timestamp())
+                  AND (c.expires_at IS NULL OR c.expires_at > statement_timestamp())
                   AND NOT EXISTS (SELECT 1 FROM pgtasks.topic p WHERE p.id = :topic::integer AND p.paused_at IS NOT NULL)
             """ + condition + """
                 ORDER BY c.priority DESC, c.task_id
