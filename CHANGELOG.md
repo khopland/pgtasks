@@ -223,6 +223,11 @@ applies itself.
 
 ### Fixed
 
+- `InMemoryTaskStore` let a node it had forgotten (silent for three days, as after a test moved a
+  `ManualClock` that far) claim tasks before registering again. The completion was then thrown away
+  as stale and the tasks stayed active under a node no one would requeue. Such a claim now fails, as
+  Postgres's foreign key already made it fail, and the node claims again once it has registered.
+  `InMemoryTaskStore.claim` now declares `SQLException`, as `TaskStore.claim` does.
 - A page of a topic's finished tasks with no indexed filter (no ids, identifier, reference or
   group) could read every finished task of the topic past the cursor and sort them, when the task
   table's statistics predated its history. It now always walks the history index and stops at the

@@ -68,7 +68,7 @@ class TesterHelpersTest {
         AtomicReference<TaskEngine> started = new AtomicReference<>();
         TaskConfigurer gated = tasks -> tasks
             .topic(ORDERS, batch -> batch.decide(task -> {
-                // Waits until drainOnly holds the other topics back, so the order can't run before it.
+                // Waits until drainOnly holds the other topics back, so the invoice can't run before it.
                 go.await(5, TimeUnit.SECONDS);
                 task.push(INVOICES, task.identifier(), "invoice for " + task.payload());
                 return Decision.success();
@@ -83,8 +83,11 @@ class TesterHelpersTest {
             started.set(engine);
             TaskTester tester = TaskTester.of(engine);
             engine.tasks().independently().push(ORDERS, "o-1", "o-1");
+            // Lets the order go once the hold is in place: drainOnly first holds every topic back and
+            // waits out the claims already under way, then frees ORDERS. Going at the first step would
+            // let an invoice claim that started before the hold take the invoice.
             Thread.ofVirtual().start(() -> {
-                while (!engine.testerControls().holds(INVOICES.name())) {
+                while (!engine.testerControls().holds(INVOICES.name()) || engine.testerControls().holds(ORDERS.name())) {
                     Thread.onSpinWait();
                 }
                 go.countDown();

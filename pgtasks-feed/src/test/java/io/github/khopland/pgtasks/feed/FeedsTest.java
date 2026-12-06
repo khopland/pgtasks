@@ -149,7 +149,9 @@ class FeedsTest {
         }
         await("every entry", () -> received.size() >= 400);
         settle();
-        TaskTester.of(engines).awaitIdle();
+        // Not awaitIdle: the feed's own topic comes due every 50 ms on each node, so with a real
+        // clock and a slow runner a whole round of three nodes may never come out empty.
+        await("every event task finished", () -> TaskTester.of(engines).counts(EVENTS).total() == 0);
 
         assertThat(source.overlapped).as("two reads of one partition at once").isFalse();
         assertThat(received).hasSize(400).doesNotHaveDuplicates();

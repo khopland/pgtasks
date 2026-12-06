@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import io.github.khopland.pgtasks.Creation;
+import io.github.khopland.pgtasks.Ordering;
 import io.github.khopland.pgtasks.TopicRef;
 import io.github.khopland.pgtasks.engine.EffectiveSettings;
 import io.github.khopland.pgtasks.engine.EngineFixture;
@@ -58,9 +59,11 @@ class FeedsEndpointTest {
             return MemoryFeed.<String>of().append(List.of("a", "b", "c"));
         }
 
+        /** Every entry has the identifier "orders", so they run one at a time, in the order they were read. */
         @Bean
         TaskConfigurer events() {
-            return tasks -> tasks.eachTask(EVENTS, task -> handled.add(task.payload()));
+            return tasks -> tasks.eachTask(EVENTS, task -> handled.add(task.payload()),
+                options -> options.ordering(Ordering.SINGULAR_BY_IDENTIFIER));
         }
 
         /** Every second unless the properties say otherwise. */
