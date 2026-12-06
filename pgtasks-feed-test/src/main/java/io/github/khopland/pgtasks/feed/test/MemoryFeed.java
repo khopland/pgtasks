@@ -11,6 +11,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import io.github.khopland.pgtasks.feed.source.CursorCodec;
 import io.github.khopland.pgtasks.feed.source.CursorSource;
 import io.github.khopland.pgtasks.feed.source.FeedSource;
+import io.github.khopland.pgtasks.feed.source.Lag;
 import io.github.khopland.pgtasks.feed.source.Page;
 import io.github.khopland.pgtasks.feed.source.SeeksToLatest;
 
@@ -28,7 +29,7 @@ import io.github.khopland.pgtasks.feed.source.SeeksToLatest;
  *
  * @param <E> an entry
  */
-public final class MemoryFeed<E> implements CursorSource<E, Long>, SeeksToLatest<Long> {
+public final class MemoryFeed<E> implements CursorSource<E, Long>, SeeksToLatest<Long>, Lag<Long> {
 
     private final Map<String, List<E>> partitions = new ConcurrentHashMap<>();
     private final List<String> order = new CopyOnWriteArrayList<>();
@@ -103,6 +104,11 @@ public final class MemoryFeed<E> implements CursorSource<E, Long>, SeeksToLatest
     @Override
     public Long latest(String partition) {
         return (long) entries(partition).size();
+    }
+
+    @Override
+    public long behind(String partition, Long cursor) {
+        return Math.max(0, entries(partition).size() - cursor);
     }
 
     @Override

@@ -1,5 +1,7 @@
 package com.example.orders;
 
+import java.time.Instant;
+
 import io.github.khopland.pgtasks.TopicRef;
 
 /**
@@ -10,6 +12,7 @@ import io.github.khopland.pgtasks.TopicRef;
  *              ├─► orders.stock
  *              └─► orders.ship (waits with later() until the order is paid and reserved)
  *                       └─► customer.notify (shipped; feedback request 30 s later)
+ * carrier's tracking feed (feed "carrier") ──► orders.delivered ──► customer.notify (delivered)
  * declined payment ──► orders.ship (REPLACE: cancel, releases the stock) ──► customer.notify (declined)
  * </pre>
  */
@@ -32,12 +35,17 @@ public final class Topics {
     public record Notice(String orderId, String customerId, String kind) {
     }
 
+    /** The carrier says an order's parcel arrived. */
+    public record Delivered(String orderId, String tracking, Instant at) {
+    }
+
     public record Reconcile(int olderThanMinutes) {
     }
 
     public static final TopicRef<OrderRef> PAYMENT = TopicRef.of("orders.payment", OrderRef.class);
     public static final TopicRef<OrderRef> STOCK = TopicRef.of("orders.stock", OrderRef.class);
     public static final TopicRef<ShipRequest> SHIP = TopicRef.of("orders.ship", ShipRequest.class);
+    public static final TopicRef<Delivered> DELIVERED = TopicRef.of("orders.delivered", Delivered.class);
     public static final TopicRef<Notice> NOTIFY = TopicRef.of("customer.notify", Notice.class);
     public static final TopicRef<Reconcile> RECONCILE = TopicRef.of("orders.reconcile", Reconcile.class);
 

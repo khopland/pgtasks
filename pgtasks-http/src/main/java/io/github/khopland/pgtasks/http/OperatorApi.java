@@ -1072,10 +1072,21 @@ public final class OperatorApi {
         return task;
     }
 
+    /**
+     * An extension action's parameters: a JSON object of strings, or that object as text, as the
+     * Actuator endpoint passes it, whose bodies hold only strings.
+     */
     private static Map<String, String> params(Map<String, Object> body) {
         Object raw = body.get("params");
         if (raw == null) {
             return Map.of();
+        }
+        if (raw instanceof String text) {
+            try {
+                return StoredError.strings(text);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("params must be a JSON object of string values", e);
+            }
         }
         if (!(raw instanceof Map<?, ?> map)) {
             throw new IllegalArgumentException("params must be a JSON object of string values");

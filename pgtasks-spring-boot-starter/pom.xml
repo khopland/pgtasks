@@ -52,6 +52,12 @@
       <groupId>io.github.khopland.pgtasks</groupId>
       <artifactId>pgtasks-http</artifactId>
     </dependency>
+    <!-- Feed health and gauges, when the app reads feeds and adds it. -->
+    <dependency>
+      <groupId>io.github.khopland.pgtasks</groupId>
+      <artifactId>pgtasks-feed</artifactId>
+      <optional>true</optional>
+    </dependency>
     <!-- pgtasks.store=memory, for local runs and tests; the app adds it. -->
     <dependency>
       <groupId>io.github.khopland.pgtasks</groupId>
@@ -125,6 +131,11 @@
     <dependency>
       <groupId>io.github.khopland.pgtasks</groupId>
       <artifactId>pgtasks-test</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.github.khopland.pgtasks</groupId>
+      <artifactId>pgtasks-feed-test</artifactId>
       <scope>test</scope>
     </dependency>
     <dependency>

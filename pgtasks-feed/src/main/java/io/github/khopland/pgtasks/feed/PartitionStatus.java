@@ -8,8 +8,8 @@ import io.github.khopland.pgtasks.admin.QueueState;
 import org.jspecify.annotations.Nullable;
 
 /**
- * A partition of a feed as an operator sees it: where it is read from next, whether it is paused,
- * and what its poll is doing.
+ * A partition of a feed as an operator sees it: where it is read from next, how far behind, whether
+ * it is paused, and what its poll is doing.
  */
 public final class PartitionStatus {
 
@@ -21,9 +21,13 @@ public final class PartitionStatus {
     private final boolean feedPaused;
     private final @Nullable QueueState poll;
     private final @Nullable Instant nextPollAt;
+    private final int failures;
+    private final @Nullable Instant failingSince;
+    private final @Nullable Long lag;
 
     PartitionStatus(String feed, String partition, @Nullable String cursor, @Nullable Instant cursorUpdatedAt, @Nullable Instant pausedAt,
-                    boolean feedPaused, @Nullable QueueState poll, @Nullable Instant nextPollAt) {
+                    boolean feedPaused, @Nullable QueueState poll, @Nullable Instant nextPollAt, int failures, @Nullable Instant failingSince,
+                    @Nullable Long lag) {
         this.feed = Objects.requireNonNull(feed, "feed");
         this.partition = Objects.requireNonNull(partition, "partition");
         this.cursor = cursor;
@@ -32,6 +36,9 @@ public final class PartitionStatus {
         this.feedPaused = feedPaused;
         this.poll = poll;
         this.nextPollAt = nextPollAt;
+        this.failures = failures;
+        this.failingSince = failingSince;
+        this.lag = lag;
     }
 
     /** The feed's name. */
@@ -79,21 +86,45 @@ public final class PartitionStatus {
         return nextPollAt;
     }
 
+    /**
+     * How many reads of the partition failed in a row, 0 if the last one didn't. A feed is retried
+     * forever, from a second up to five minutes apart; the error is on the poll task, in the
+     * feed's topic.
+     */
+    public int failures() {
+        return failures;
+    }
+
+    /** Since when its reads fail, or null if the last one didn't. */
+    public @Nullable Instant failingSince() {
+        return failingSince;
+    }
+
+    /**
+     * How many entries come after the cursor, if the source is {@link io.github.khopland.pgtasks.feed.source.Lag}
+     * and could say; null otherwise.
+     */
+    public @Nullable Long lag() {
+        return lag;
+    }
+
     @Override
     public boolean equals(@Nullable Object other) {
         return other instanceof PartitionStatus that && feed.equals(that.feed) && partition.equals(that.partition)
             && Objects.equals(cursor, that.cursor) && Objects.equals(cursorUpdatedAt, that.cursorUpdatedAt)
             && Objects.equals(pausedAt, that.pausedAt) && feedPaused == that.feedPaused && poll == that.poll
-            && Objects.equals(nextPollAt, that.nextPollAt);
+            && Objects.equals(nextPollAt, that.nextPollAt) && failures == that.failures && Objects.equals(failingSince, that.failingSince)
+            && Objects.equals(lag, that.lag);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(feed, partition, cursor, cursorUpdatedAt, pausedAt, feedPaused, poll, nextPollAt);
+        return Objects.hash(feed, partition, cursor, cursorUpdatedAt, pausedAt, feedPaused, poll, nextPollAt, failures, failingSince, lag);
     }
 
     @Override
     public String toString() {
-        return "PartitionStatus[" + feed + "/" + partition + " at " + cursor + (paused() ? ", paused" : "") + ", poll " + poll + "]";
+        return "PartitionStatus[" + feed + "/" + partition + " at " + cursor + (lag == null ? "" : ", " + lag + " behind")
+            + (paused() ? ", paused" : "") + ", poll " + poll + (failures > 0 ? ", " + failures + " failures in a row" : "") + "]";
     }
 }

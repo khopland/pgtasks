@@ -42,6 +42,7 @@ import io.github.khopland.pgtasks.feed.source.CursorCodec;
 import io.github.khopland.pgtasks.feed.source.CursorSource;
 import io.github.khopland.pgtasks.feed.source.Delivery;
 import io.github.khopland.pgtasks.feed.source.FeedSource;
+import io.github.khopland.pgtasks.feed.source.Lag;
 import io.github.khopland.pgtasks.feed.source.Page;
 import io.github.khopland.pgtasks.feed.source.SeeksToLatest;
 import io.github.khopland.pgtasks.feed.source.TimeSeekable;
@@ -701,10 +702,30 @@ public final class Feeds implements Extension {
                 @Nullable TaskView poll = polls.get(partition);
                 @Nullable QueueState queue = poll == null ? null : poll.queueState();
                 @Nullable Instant next = poll != null && (queue == QueueState.SCHEDULED || queue == QueueState.RETRYING) ? poll.runAt() : null;
+                int failures = poll == null ? 0 : poll.failures();
+                @Nullable Instant failingSince = poll != null && failures > 0 ? poll.firstFailedAt() : null;
                 status.add(new PartitionStatus(feed.name(), partition, state == null ? null : state.cursor(),
-                    state == null ? null : state.cursorUpdatedAt(), state == null ? null : state.pausedAt(), feedPaused, queue, next));
+                    state == null ? null : state.cursorUpdatedAt(), state == null ? null : state.pausedAt(), feedPaused, queue, next,
+                    failures, failingSince, lag(feed, partition, state == null ? null : state.cursor())));
             }
             return status;
+        }
+
+        /** How far the partition is behind, if its source says; null if it can't, or fails to. */
+        private <C> @Nullable Long lag(Feed<?, C> feed, String partition, @Nullable String stored) {
+            if (feed.acknowledged() || !(feed.source() instanceof Lag<?> lag)) {
+                return null;
+            }
+            try {
+                CursorSource<?, C> source = feed.cursorSource();
+                C cursor = stored == null ? source.beginning(partition) : source.cursors().decode(stored);
+                @SuppressWarnings("unchecked")
+                Lag<C> typed = (Lag<C>) lag;
+                return typed.behind(partition, cursor);
+            } catch (Exception e) {
+                LOGGER.debug("Could not tell how far partition {} of feed {} is behind", partition, feed.name(), e);
+                return null;
+            }
         }
 
         boolean pause(Feed<?, ?> feed) {

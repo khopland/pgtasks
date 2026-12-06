@@ -148,6 +148,10 @@ A cursor source can do more for operators by implementing these too:
   two.
 - **`SeeksToLatest<C>`**: `latest(partition)` is the cursor after the newest entry there is now,
   so operators can skip a backlog.
+- **`Lag<C>`**: `behind(partition, cursor)` is how many entries come after a cursor now, such as
+  Kafka's end offset less the cursor. The `feeds` view and the `pgtasks.feed.lag` gauge show it,
+  so a feed falling behind is seen; keep it cheap, since it is asked for each partition whenever
+  the status is read.
 
 ## An ack source
 

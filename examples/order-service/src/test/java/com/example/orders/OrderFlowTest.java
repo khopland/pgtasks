@@ -3,6 +3,7 @@ package com.example.orders;
 import java.net.URI;
 import java.sql.Connection;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -16,10 +17,16 @@ import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.Task;
 import io.github.khopland.pgtasks.Tasks;
 import io.github.khopland.pgtasks.engine.LocalTransactions;
+import io.github.khopland.pgtasks.engine.TaskEngine;
 import io.github.khopland.pgtasks.engine.TaskTester;
+import io.github.khopland.pgtasks.feed.Feeds;
+import io.github.khopland.pgtasks.feed.PartitionStatus;
+import io.github.khopland.pgtasks.feed.test.MemoryFeed;
+import io.github.khopland.pgtasks.feed.web.FeedItem;
 import io.github.khopland.pgtasks.jackson.JacksonPayloadCodecs;
 import io.github.khopland.pgtasks.junit.TaskEngineExtension;
 
+import com.example.orders.Topics.Delivered;
 import com.example.orders.Topics.Notice;
 import com.example.orders.Topics.OrderRef;
 import com.example.orders.Topics.ShipRequest;
@@ -29,6 +36,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import tools.jackson.databind.json.JsonMapper;
 
+import static com.example.orders.Topics.DELIVERED;
 import static com.example.orders.Topics.NOTIFY;
 import static com.example.orders.Topics.PAYMENT;
 import static com.example.orders.Topics.SHIP;
@@ -43,15 +51,22 @@ class OrderFlowTest {
 
     static final FakePartners PARTNERS = new FakePartners();
     static final RecordingWrites WRITES = new RecordingWrites();
+    /** The carrier's tracking feed: a fresh one for each test's engine. */
+    static volatile MemoryFeed<FeedItem> carrier;
 
     @RegisterExtension
-    static final TaskEngineExtension ENGINE = TaskEngineExtension.with(builder -> builder
-        .codecs(new JacksonPayloadCodecs(JsonMapper.builder().build()))
-        .heartbeat(Duration.ofSeconds(5), Duration.ofMinutes(2))   // as application.yml
-        .configure("payment", new PaymentTasks().payments(PARTNERS, WRITES))
-        .configure("stock", new StockTasks().stock(WRITES))
-        .configure("shipping", new ShippingTasks().shipping(PARTNERS, WRITES, WRITES))
-        .configure("notification", new NotificationTasks().notifications(PARTNERS, WRITES)));
+    static final TaskEngineExtension ENGINE = TaskEngineExtension.with(builder -> {
+        carrier = MemoryFeed.of();
+        builder
+            .codecs(new JacksonPayloadCodecs(JsonMapper.builder().build()))
+            .heartbeat(Duration.ofSeconds(5), Duration.ofMinutes(2))   // as application.yml
+            .configure("payment", new PaymentTasks().payments(PARTNERS, WRITES))
+            .configure("stock", new StockTasks().stock(WRITES))
+            .configure("shipping", new ShippingTasks().shipping(PARTNERS, WRITES, WRITES))
+            .configure("notification", new NotificationTasks().notifications(PARTNERS, WRITES))
+            .configure("delivery", new DeliveryTasks().deliveries(WRITES, WRITES))
+            .extension(Feeds.of(DeliveryTasks.carrier(carrier)));
+    });
 
     @BeforeEach
     void reset() {
@@ -132,6 +147,45 @@ class OrderFlowTest {
         assertThat(tester.counts(PAYMENT).deadLetters()).isZero();
     }
 
+    @Test
+    void a_delivery_in_the_carriers_feed_is_recorded_and_the_customer_told(Tasks tasks, TaskTester tester, TaskEngine engine,
+                                                                          LocalTransactions transactions) throws Exception {
+        place(tasks, transactions, "o-4");
+        tester.drain(PAYMENT);
+        tester.drain(STOCK);
+        tester.drain(SHIP);
+
+        carrier.append(List.of(
+            carrierItem(1, "{\"event\": \"delivered\", \"orderId\": \"o-4\", \"tracking\": \"TRK-o-4\"}"),
+            carrierItem(2, "{\"event\": \"delivered\", \"orderId\": \"o-elsewhere\", \"tracking\": \"TRK-9\"}"),   // not one of ours
+            carrierItem(3, "{\"event\": \"out_for_delivery\", \"orderId\": \"o-4\"}")));                             // not a delivery
+        Feeds feeds = engine.extension(Feeds.class).orElseThrow();
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (!feeds.status(DeliveryTasks.FEED).stream().map(PartitionStatus::lag).allMatch(lag -> lag != null && lag == 0)
+            || feeds.status(DeliveryTasks.FEED).isEmpty()) {
+            assertThat(System.nanoTime()).as("the feed to be read").isLessThan(deadline);
+            tester.advance(Duration.ofSeconds(1));   // the feed's poll interval, on the test's clock
+            Thread.sleep(20);
+        }
+        tester.drain(DELIVERED);
+        tester.drain(NOTIFY);
+
+        assertThat(tester.pushedPayloads(DELIVERED)).extracting(Delivered::orderId).containsExactly("o-4", "o-elsewhere");
+        assertThat(WRITES.statements("o-4")).anyMatch(sql -> sql.contains("delivered_at"));
+        assertThat(WRITES.statements("o-elsewhere")).isEmpty();
+        assertThat(tester.pushedPayloads(NOTIFY)).filteredOn(notice -> notice.kind().equals("delivered"))
+            .extracting(Notice::orderId).containsExactly("o-4");
+    }
+
+    /** An item of the carrier's JSON Feed, as {@code WebFeedSource} reads it: {@code _carrier} is the carrier's own extension. */
+    private static FeedItem carrierItem(int sequence, String carrierJson) {
+        String id = "%012d".formatted(sequence);
+        Instant at = Instant.parse("2026-12-01T10:00:00Z").plusSeconds(sequence);
+        return FeedItem.builder(id, at)
+            .raw("{\"id\": \"" + id + "\", \"date_published\": \"" + at + "\", \"_carrier\": " + carrierJson + "}")
+            .build();
+    }
+
     /** The partners, answering from memory. */
     static final class FakePartners extends Partners {
         final Set<String> decline = ConcurrentHashMap.newKeySet();
@@ -206,6 +260,12 @@ class OrderFlowTest {
         @Override
         public boolean declined(String orderId) {
             return statements(orderId).stream().anyMatch(sql -> sql.contains("'DECLINED'"));
+        }
+
+        /** Every order these tests place is c-1's; one they didn't place has no statements. */
+        @Override
+        public String customer(String orderId) {
+            return statements(orderId).isEmpty() ? null : "c-1";
         }
 
         @Override

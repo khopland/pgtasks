@@ -44,6 +44,23 @@ applies itself.
   `takeoverAfter`, `idleTimeout`; `dropped()`, `listening()`). A node leaves a partition another
   node handed over from lately, and takes over one whose cursor was still. `pgtasks-feed-test`
   adds `MemoryPubSub`.
+- Feed operations: sources can implement `Lag<C>` (`behind(partition, cursor)`, how many entries
+  come after a cursor; `MemoryFeed` does). `PartitionStatus` gains `lag()`, `failures()` (failed
+  reads in a row) and `failingSince()`. The `feeds` view shows them, offers `read-now` on every
+  partition, and offers seek, beginning, latest and replays only where the source can: not for a
+  broker-acknowledged feed or a `LiveBridge`.
+- `pgtasks-micrometer`: `FeedMetrics`, a `MeterBinder` for `Feeds`: `pgtasks.feed.partitions`, and
+  per feed and partition `pgtasks.feed.lag` (for a source with `Lag`), `pgtasks.feed.cursor.age`,
+  `pgtasks.feed.failures`, `pgtasks.feed.failing` (seconds since reads began failing) and
+  `pgtasks.feed.paused`, from a status read at most every 10 s. `pgtasks-feed` is an optional
+  dependency.
+- Spring: with a `Feeds` bean, `TaskFeedsAutoConfiguration` adds the `feeds` health indicator
+  (`FeedHealthIndicator`: partitions, paused ones, and failing ones with how many reads failed in a
+  row and since when; failing reads don't change the status) and the `FeedMetrics` gauges.
+  `docs/monitoring/pgtasks-alerts.yml` gains `PgtasksFeedFailing` and `PgtasksFeedFallingBehind`,
+  and [operations](docs/operations.md#feeds) a section on running feeds.
+- `examples/order-service` reads its carrier's deliveries from a JSON Feed with `WebFeedSource`
+  into `orders.delivered`, and its stub publishes them.
 - Docs: [Writing a feed source](docs/feed-sources.md), and `examples/feed-json-seq`, a source of
   rotated JSON text sequence segments with a composite cursor, written outside pgtasks and tested
   with `CursorSourceTck`.
@@ -112,6 +129,11 @@ applies itself.
   must add.
 - Spring: `TaskEndpoint.act(...)` takes `payload` and `payloadType` parameters (binary break for
   code that calls it directly).
+- Spring: the `tasks` endpoint takes an extension action's `params` as a JSON object written as a
+  string (`"params": "{\"cursor\": \"12\"}"`), since an Actuator request body holds only strings: a
+  nested object was refused with 400, so an action with parameters, such as a feed's seek, couldn't
+  be run through `/actuator/tasks`. `TaskEndpoint.act(...)` takes `params` as a `String` (binary
+  break for code that calls it directly). The `pgtasks-http` operator API takes either form.
 > **Upgrading from 0.3.x:** schema version 2 (`V002__task_ttl.sql`) records `compatible_from = 2`,
 > so 0.3.x nodes refuse to start against it, and ones already running would claim tasks past their
 > deadline and fail to read `OutcomeRollup`'s rollups. Stop every 0.3.x node before the first node

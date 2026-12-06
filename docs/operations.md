@@ -194,7 +194,7 @@ GET    /actuator/tasks/tasks/{id}/flow                   all queued, finished, a
 POST   /actuator/tasks/tasks/{id}/revive-with-payload    a dead letter with an edited payload: {"payload": "{...}"}, and "payloadType" to change it
 POST   /actuator/tasks/tasks/{id}/replay                 the task pushed again as its child: {}
 GET    /actuator/tasks/extensions/{view}                 an extension's view with its rows, and the actions it offers
-POST   /actuator/tasks/extensions/{view}/{action}        an extension's action: {"key": "..."} on a row, or {"topic": "orders"}
+POST   /actuator/tasks/extensions/{view}/{action}        an extension's action: {"key": "..."} on a row, or {"topic": "orders"}; "params" as below
 ```
 
 Extensions show what they know through views ([Operator views](extensions.md#operator-views)).
@@ -202,7 +202,9 @@ The overview lists the views without their rows, which `extensions/{view}` serve
 says what each view says about it, with the actions it offers there, such as
 `"extensions": {"breaker": {"status": "breaker open", "actions": [{"name": "close", "label": "Close", "confirm": null}]}}`.
 An action runs only on a row or topic that offers it (404 otherwise, 409 with the message when it
-fails). A view that fails shows its `"error"` in its place (on a topic, under `extensionErrors`;
+fails). An action that takes parameters, such as a feed's seek, gets them as `"params"`: a JSON
+object of strings, written as a string, since an Actuator body holds only strings:
+`{"key": "orders/0", "params": "{\"cursor\": \"42\"}"}`. The dashboard asks for them in a form. A view that fails shows its `"error"` in its place (on a topic, under `extensionErrors`;
 its rows answer 500) and the rest of the response as usual, and is logged once until it works
 again. The overview also lists the extensions' engine-wide settings and where each came from,
 and this node's topics that an extension's claim gate holds back, with the reason the gate gave.
@@ -452,6 +454,9 @@ With [`pgtasks-circuit-breaker`](extensions.md#the-circuit-breaker), an open bre
 `held` details (held by `CircuitBreaker`, reason "breaker open"), in the endpoint's `breaker` view and on the dashboard,
 which can close it, and as the warning each node logs when one opens.
 
+With [`pgtasks-feed`](extensions.md#feeds), each feed has gauges, a health indicator and views of
+its own; see [Feeds](#feeds).
+
 With [`pgtasks-rate-limit`](extensions.md#shipped-extensions), `ClusterRateLimit` exposes the
 `rate-limit` view in the endpoint (`GET /actuator/tasks/extensions/rate-limit`) and dashboard,
 listing every limited or overridden topic with its mode (`sliding` or `strict`), effective limit,
@@ -678,6 +683,63 @@ admin.finished("assessment", FinishedQuery.ALL.oldestFirst(), 50); // chronologi
 - Under `show-values` masking, payloads, outputs, errors, and header values stay redacted while
   filtering by header value still works.
 
+## Feeds
+
+A feed ([`pgtasks-feed`](extensions.md#feeds)) is read through a topic of its own, `feed.<name>`,
+with one poll task per partition, so it shows on the dashboard and in the endpoint like any topic:
+a poll that fails is a failing task there, with its error, and `run-now` reads it at once. The
+extension adds three views, in the endpoint and the dashboard:
+
+- `feeds`: every partition of the feeds the node declares, with its cursor, its lag (for a source
+  that is `Lag`, such as Kafka), when the cursor moved, its poll, since when its reads fail and how
+  many times in a row, and whether it is paused. Each row offers pause and resume (the partition or
+  the whole feed) and read now, and what its source can do: seek and reset to the beginning for a
+  cursor feed, skip to the latest for a `SeeksToLatest` one, seek to a time for a `TimeSeekable`
+  one, replay for a `Bounded` one. A queue (an `AckSource`) and a live feed (a `LiveBridge`) have
+  no position to move.
+- `feed-replays`: the replays still running, with cancel.
+- `feed-history`: every pause, resume, seek and replay of the last 30 days.
+
+```bash
+# Read partition 0 of the feed "orders" again from cursor 1200
+curl -u ops:ops -H 'Content-Type: application/json' localhost:8080/actuator/tasks/extensions/feeds/seek \
+  -d '{"key": "orders/0", "params": "{\"cursor\": \"1200\"}"}'
+```
+
+With Spring Boot Actuator, the `feeds` health indicator (`management.health.feeds.enabled`) shows
+how many partitions there are, how many are paused, and which fail: feed, partition, failures in
+a row and since when. Failing partitions don't change its status, which stays UP while the engine
+runs: a feed is retried forever, and restarting the node won't make its source readable. Alert on
+the gauges instead.
+
+With a meter registry, `FeedMetrics` (from `pgtasks-micrometer`; the starter binds it) adds gauges
+tagged `feed` and `partition`, read from the store at most every 10 seconds. Every node that
+declares a feed reports the same values, so aggregate with `max by (feed, partition)`.
+
+| Metric | In Prometheus | What |
+|---|---|---|
+| `pgtasks.feed.partitions` | `pgtasks_feed_partitions` | Partitions of the feeds this node declares |
+| `pgtasks.feed.lag{feed,partition}` | `pgtasks_feed_lag_entries` | Entries after the cursor, for a source that is `Lag` |
+| `pgtasks.feed.cursor.age{feed,partition}` | `pgtasks_feed_cursor_age_seconds` | Seconds since the cursor moved; it grows while nothing new comes, too |
+| `pgtasks.feed.failures{feed,partition}` | `pgtasks_feed_failures` | Reads that failed in a row |
+| `pgtasks.feed.failing{feed,partition}` | `pgtasks_feed_failing_seconds` | Seconds since reads began to fail, 0 while they work |
+| `pgtasks.feed.paused{feed,partition}` | `pgtasks_feed_paused` | 1 while the partition or its feed is paused |
+
+[`pgtasks-alerts.yml`](monitoring/pgtasks-alerts.yml) has two rules for them: a partition whose
+reads have failed for 10 minutes, and one whose lag is over a thousand and has grown for 15
+minutes. A failing feed also shows in `pgtasks.queue.oldest.failing` for its topic.
+
+A feed's page size and poll interval are settings of its topic, and the keeper's interval an
+engine-wide one, so each environment can set them:
+
+```yaml
+pgtasks:
+  topics:
+    feed.orders: { feed.page-size: 500, feed.poll-interval: 200ms, concurrency: 8 }
+  extensions:
+    feeds.keeper-interval: 30s
+```
+
 ## Retention, ephemeral topics, and partitioned history
 
 Unfinished tasks live in `pgtasks.queue` (self-contained, with no foreign key to history). Finished
@@ -869,13 +931,13 @@ them from the starter's metadata.
 | `pgtasks.notifications` | `true` | Wake workers through `LISTEN`/`NOTIFY`; `false` relies on polling alone. |
 | `pgtasks.shutdown-timeout` | `20s` | How long running batches may finish when the application stops. |
 | `pgtasks.max-payload-length` | none (unlimited) | Maximum encoded payload length in characters allowed on any push, coalesce, or merge; rejects oversized payloads before writing to the store. |
-| `pgtasks.topics.<topic>.<setting>` | | A topic's settings per environment: `concurrency`, `batch-size`, `ordering`, `max-active-per-group`, `poll-interval`, `batch-deadline`, `keep-last-output`, `last-output-retention`, `ephemeral`, `retry.*`, `retain.<outcome>` ([where settings come from](concepts.md#where-settings-come-from)), and extensions' per-topic settings (including `breaker.scope=local\|cluster`). |
+| `pgtasks.topics.<topic>.<setting>` | | A topic's settings per environment: `concurrency`, `batch-size`, `ordering`, `max-active-per-group`, `poll-interval`, `batch-deadline`, `keep-last-output`, `last-output-retention`, `ephemeral`, `retry.*`, `retain.<outcome>` ([where settings come from](concepts.md#where-settings-come-from)), and extensions' per-topic settings (including `breaker.scope=local\|cluster`, and a feed's `feed.page-size` and `feed.poll-interval` on its topic `feed.<name>`). |
 | `pgtasks.history.mode` | `unpartitioned` | `unpartitioned` or `partitioned` (`PARTITION BY RANGE (completed_at)` on a fresh schema). |
 | `pgtasks.history.partition-duration` | `1d` | Span of each range partition when `pgtasks.history.mode=partitioned`. |
 | `pgtasks.history.partitions-ahead` | `7` | Number of upcoming partitions kept pre-created ahead of now. |
 | `pgtasks.history.evacuate-to-archive` | `true` | Evacuate `Retention.forever()` outcomes and `archive-topics` into `pgtasks.task_archive` before dropping an expired partition. |
 | `pgtasks.history.archive-topics` | none | Topic names whose finished rows are always evacuated to `pgtasks.task_archive` before their partition is dropped. |
-| `pgtasks.extensions.<name>` | | An extension's engine-wide setting, such as `recurring.interval`. |
+| `pgtasks.extensions.<name>` | | An extension's engine-wide setting, such as `recurring.interval` or `feeds.keeper-interval`. |
 | `pgtasks.mdc-headers` | none | MDC keys that follow the work; see [tracing and correlation](#tracing-and-correlation). |
 | `pgtasks.testing` | `false` | Adds a `TaskTester` bean, for tests. |
 | `pgtasks.dashboard.enabled` | `false` | Serves the [dashboard](#dashboard). |

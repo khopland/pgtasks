@@ -34,7 +34,7 @@ class ShippingTasks {
         FROM order_line l JOIN moved ON moved.order_id = l.order_id
         WHERE s.sku = l.sku""";
 
-    /** Where an order is: what the shipping step waits for. */
+    /** Where an order is: what the shipping step waits for, and whose it is for the delivery step. */
     interface OrderStates {
         /** The stock step has reserved its stock. */
         boolean reserved(String orderId);
@@ -44,6 +44,9 @@ class ShippingTasks {
 
         /** Its payment was declined: it will never ship. */
         boolean declined(String orderId);
+
+        /** The customer who placed it, or null if it isn't one of ours. */
+        String customer(String orderId);
     }
 
     @Bean
@@ -64,6 +67,11 @@ class ShippingTasks {
             public boolean declined(String orderId) {
                 return Boolean.TRUE.equals(jdbc.queryForObject("SELECT status IN ('DECLINED', 'CANCELLED') FROM orders WHERE id = ?",
                     Boolean.class, orderId));
+            }
+
+            @Override
+            public String customer(String orderId) {
+                return jdbc.query("SELECT customer_id FROM orders WHERE id = ?", (row, n) -> row.getString(1), orderId).stream().findFirst().orElse(null);
             }
         };
     }

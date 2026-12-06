@@ -12,10 +12,15 @@ import java.util.Set;
 
 import io.github.khopland.pgtasks.engine.extension.OperatorView;
 import io.github.khopland.pgtasks.feed.source.Bounded;
+import io.github.khopland.pgtasks.feed.source.LiveBridge;
 import io.github.khopland.pgtasks.feed.source.SeeksToLatest;
 import io.github.khopland.pgtasks.feed.source.TimeSeekable;
 
-/** The {@code feeds} view: every partition of this node's feeds, with pause, resume, seek, reset and read now. */
+/**
+ * The {@code feeds} view: every partition of this node's feeds, with how far behind it is and
+ * whether its reads fail, and pause, resume, read now, and what of seek, reset and replay its source
+ * can do.
+ */
 final class FeedsView implements OperatorView {
 
     private final Feeds feeds;
@@ -46,8 +51,9 @@ final class FeedsView implements OperatorView {
     public List<Column> columns() {
         return List.of(Column.of("feed", "Feed", Column.Kind.CODE), Column.of("partition", "Partition", Column.Kind.CODE),
             Column.of("topic", "Topic", Column.Kind.TOPIC), Column.of("cursor", "Cursor", Column.Kind.CODE),
-            Column.of("moved", "Cursor moved", Column.Kind.TIME), Column.text("poll", "Poll"),
-            Column.of("next", "Next read", Column.Kind.TIME), Column.of("paused", "Paused", Column.Kind.FLAG));
+            Column.text("lag", "Lag"), Column.of("moved", "Cursor moved", Column.Kind.TIME), Column.text("poll", "Poll"),
+            Column.of("next", "Next read", Column.Kind.TIME), Column.of("failing", "Failing since", Column.Kind.TIME),
+            Column.text("failures", "Failures"), Column.of("paused", "Paused", Column.Kind.FLAG));
     }
 
     @Override
@@ -60,6 +66,9 @@ final class FeedsView implements OperatorView {
             if (status.cursor() != null) {
                 values.put("cursor", status.cursor());
             }
+            if (status.lag() != null) {
+                values.put("lag", status.lag());
+            }
             if (status.cursorUpdatedAt() != null) {
                 values.put("moved", status.cursorUpdatedAt());
             }
@@ -67,12 +76,20 @@ final class FeedsView implements OperatorView {
             if (status.nextPollAt() != null) {
                 values.put("next", status.nextPollAt());
             }
+            if (status.failingSince() != null) {
+                values.put("failing", status.failingSince());
+            }
+            if (status.failures() > 0) {
+                values.put("failures", status.failures());
+            }
             values.put("paused", status.paused());
             Set<String> actions = new LinkedHashSet<>();
             actions.add(status.pausedAt() != null ? "resume" : "pause");
             actions.add(status.feedPaused() ? "resume-feed" : "pause-feed");
+            actions.add("read-now");
             Feed<?, ?> feed = declared.get(status.feed());
-            if (feed != null && !feed.acknowledged()) {
+            // A live feed has no position: moving its cursor only hands it to another node.
+            if (feed != null && !feed.acknowledged() && !(feed.source() instanceof LiveBridge<?>)) {
                 actions.add("seek");
                 actions.add("beginning");
             }
@@ -100,6 +117,7 @@ final class FeedsView implements OperatorView {
             Action.of("resume", "Resume", null, key -> feeds.resume(feed(key), partition(key))),
             Action.of("pause-feed", "Pause feed", "Stop reading every partition of this feed.", key -> feeds.pause(feed(key))),
             Action.of("resume-feed", "Resume feed", null, key -> feeds.resume(feed(key))),
+            Action.of("read-now", "Read now", null, key -> feeds.pollNow(feed(key))),
             Action.withParameters("seek", "Seek", "Move the cursor: entries after it are read (again) from there.",
                 List.of(Parameter.required("cursor", "Cursor")), (key, parameters) -> feeds.seek(feed(key), partition(key), parameters.getOrDefault("cursor", ""))),
             Action.of("beginning", "Reset to beginning", "Read the whole partition again from its beginning.",
