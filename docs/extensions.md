@@ -737,6 +737,41 @@ position you can hold fits: JSON Feed, Atom, Kafka offsets, a change log, a JSON
 Redis Streams read by id. A source that also implements `SeeksToLatest` lets operators skip to
 the end.
 
+`pgtasks-feed-web` has sources for the web, using only the JDK's HTTP client and XML parser, and
+Jackson for JSON Feed:
+
+- `WebFeedSource` reads an Atom, RSS (1.0 or 2.0) or JSON Feed document as `FeedItem`s (id, time,
+  title, link, summary, content, and the entry as written in `raw()`), in order of their time
+  (updated, else published) and then id. The cursor is the last item's time and id
+  (`ItemCursor`), so the source is `Bounded`, `TimeSeekable` and `SeeksToLatest`. Each read
+  fetches the newest document, with `If-None-Match`/`If-Modified-Since`, and walks back through
+  the documents it links to (RFC 5005 `next` or `prev-archive`, JSON Feed `next_url`) until it
+  reaches the cursor or `maxPages` (ten). If it can't reach it, the feed dropped items that were
+  never read: a `FeedGap` goes to `onGap` (a warning unless set; `failOnGap()` stops the
+  partition), and reading goes on from the oldest item there is. An updated item is read again;
+  items with no date are left out.
+- `SseSource` reads Server-Sent Events, resuming with `Last-Event-ID` after the last event id;
+  each read stays connected for at most `waitTime` (a second). The server must resend the events
+  after an id; event ids are opaque, so it can't be replayed or sought by time.
+- `LogSource<E>` reads records appended to bytes, by byte offset: a `ByteLog` (a file with
+  `ByteLog.file`, or HTTP range requests with `HttpByteLog`), a `Framing` (`jsonSeq()` for
+  RFC 7464 JSON Text Sequences, `lines()` for NDJSON, `lengthPrefixed()`) and an `EntryDecoder`.
+  Entries are `Framed<E>` (offset, end, value). It is `Bounded` and `SeeksToLatest`; a record is
+  read once it is whole, and a log shorter than the cursor, as after it was replaced, stops the
+  partition until an operator seeks.
+
+```java
+Feeds.of(
+    Feed.builder("releases", WebFeedSource.builder(URI.create("https://example.com/releases.atom")).build())
+        .into(RELEASES, item -> Creation.of(item.id(), item.title()).withDedupKey(item.cursor().toString()))
+        .pollInterval(Duration.ofMinutes(1))
+        .build(),
+    Feed.builder("audit", LogSource.builder(ByteLog.file(Path.of("/var/log/audit.json-seq")),
+            Framing.jsonSeq(), EntryDecoder.text()).build())
+        .into(AUDIT, record -> Creation.of("audit", record.value()))
+        .build());
+```
+
 A feed whose broker keeps the position, such as an SQS queue, implements `AckSource<E, R>`
 instead: `receive(lane, max)` returns `Delivery`s (a message and its receipt), `ack(lane, receipts)`
 deletes what was handed over, and `nack(lane, receipts)` gives back what wasn't. Declare it with

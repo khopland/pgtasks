@@ -25,6 +25,13 @@ applies itself.
   with `Bounded` (where an entry ends, cursor order) and `TimeSeekable`. Operator views
   `feed-replays` and `feed-history`, and seek-to-time and replay actions in `feeds`. Partition
   names can't start with `~`. `CursorSourceTck` checks `Bounded` and `TimeSeekable` sources.
+- New module `pgtasks-feed-web`: `WebFeedSource` reads Atom, RSS 1.0/2.0 and JSON Feed documents as
+  `FeedItem`s in order of time and id (cursor `ItemCursor`), walking back through RFC 5005 or
+  `next_url` pages to the cursor, reporting a `FeedGap` when the feed no longer reaches it, and
+  fetching the newest page conditionally; `Bounded`, `TimeSeekable`, `SeeksToLatest`. `SseSource`
+  reads Server-Sent Events, resumed with `Last-Event-ID`. `LogSource` reads framed records by byte
+  offset from a `ByteLog` (`ByteLog.file`, `HttpByteLog` by range) with a `Framing` (`jsonSeq`,
+  `lines`, `lengthPrefixed`) and an `EntryDecoder`; `Bounded`, `SeeksToLatest`.
 - Feeds whose broker keeps the position: `AckSource<E, R>` (`receive`, `ack`, `nack`) and
   `Delivery`, declared with `Feed.builder(name, AckSource)`. Messages are acknowledged after the
   completion that pushed their tasks commits, and given back otherwise; such feeds pause but can't

@@ -30,6 +30,7 @@
     <module>pgtasks-fanin</module>
     <module>pgtasks-feed</module>
     <module>pgtasks-feed-test</module>
+    <module>pgtasks-feed-web</module>
     <module>pgtasks-feed-sqs</module>
     <module>pgtasks-http</module>
     <module>pgtasks-micrometer</module>
