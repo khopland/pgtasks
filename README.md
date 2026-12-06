@@ -71,7 +71,7 @@ Import the BOM, then add modules without versions:
 | `pgtasks-circuit-breaker` | A per-node or cluster-wide circuit breaker built on the extension hooks: a topic whose recent tasks mostly fail stops claiming and probes with one task at a time. |
 | `pgtasks-rollup` | Daily outcome rollups and year-over-year comparisons built on the extension hooks and data: exact counts surviving retention purges with zero cross-node write contention. |
 | `pgtasks-fanin` | Event-driven fan-in barriers built on the extension hooks and data: triggers a join task atomically inside the final child's completion transaction with zero polling. |
-| `pgtasks-feed` | Feeds read across the cluster, built on the extension hooks: one node at a time reads each partition of a JSON Feed, Atom feed, Kafka topic or any source with a cursor, which moves in the commit that pushes what was read. Pause, seek, reset and read again. `pgtasks-feed-test` has the TCK for a source of your own. |
+| `pgtasks-feed` | Feeds read across the cluster, built on the extension hooks: one node at a time reads each partition of a JSON Feed, Atom feed, Kafka topic or any source with a cursor, which moves in the commit that pushes what was read. Pause, seek, reset and read again. Queues whose broker keeps the position, and, at most once, publish and subscribe with none. `pgtasks-feed-test` has the TCKs for a source of your own. |
 | `pgtasks-feed-sqs` | An Amazon SQS queue as a feed: received on lanes across the cluster, each message deleted once the tasks made from it have committed. |
 | `pgtasks-feed-web` | Feeds from the web: Atom, RSS and JSON Feed documents (walking back through older pages, reporting gaps), Server-Sent Events resumed by `Last-Event-ID`, and JSON Text Sequence, NDJSON or length-prefixed logs read from a file or by HTTP range. |
 | `pgtasks-http` | Standalone operator REST API and web dashboard over `jdk.httpserver`, for non-Spring applications (and sharing the dashboard assets with `pgtasks-spring-boot-starter`). |
@@ -151,12 +151,14 @@ engine.close();                                // drains running batches, then s
 
 - [Quickstart](examples/quickstart/README.md): a runnable Spring Boot application and a five-minute tour.
 - [Tenant quota](examples/tenant-quota/README.md): an extension of your own, written outside pgtasks and tested on every store.
+- [A segmented JSON log](examples/feed-json-seq/README.md): a feed source of your own, written outside pgtasks and tested with the source TCK.
 - [When to use pgtasks, and when not](docs/choosing.md): what it is good at, where another tool fits better, and how it compares with db-scheduler, JobRunr, Quartz and brokers.
 - [Concepts](docs/concepts.md): topics, pushing, handlers and decisions, ordering, insertion and retries.
 - [Patterns](docs/patterns.md): effects that must happen exactly once, fan-out and fan-in, producers and consumers in separate services, one application deployed as several worker pools.
 - [Integrations and SPI cookbook](docs/integrations.md): batch HTTP prefetchers, atomic feed ingestion, MDC and header propagation, and thin organization starters.
 - [Testing](docs/testing.md): the JUnit extension, `TaskTester` (draining one step alone, delivering tasks twice), and Spring tests.
 - [Writing an extension](docs/extensions.md): adding a feature through the engine's hooks: claim gates, push and completion hooks, batch listeners, jobs, channels, settings, its own data in the store, and operator views.
+- [Writing a feed source](docs/feed-sources.md): reading a feed pgtasks has no module for: cursor, ack and live sources, composite cursors, and testing one with the TCKs.
 - [Operations](docs/operations.md): schema, endpoint, dashboard, health, metrics and alerts, dead letters, retention, pool sizing and deploys.
 - [Migrating from 1.x](docs/migrating-from-1.x.md): mapping the concepts and running beside 1.x.
 - [Changelog](CHANGELOG.md) and [how releases are made](RELEASING.md).

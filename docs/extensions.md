@@ -735,7 +735,7 @@ more can be read at once; `beginning(partition)` says where to start, `cursors()
 stored as text, and `partitions()` what to read (one, `"0"`, unless overridden). Anything whose
 position you can hold fits: JSON Feed, Atom, Kafka offsets, a change log, a JSON Text Sequence,
 Redis Streams read by id. A source that also implements `SeeksToLatest` lets operators skip to
-the end.
+the end. [Writing a feed source](feed-sources.md) says what a source must do, and how to test one.
 
 `pgtasks-feed-web` has sources for the web, using only the JDK's HTTP client and XML parser, and
 Jackson for JSON Feed:
@@ -793,6 +793,21 @@ Feeds.of(Feed.builder("orders", orders)
     .build());
 ```
 
+A feed with no position at all, such as Redis Pub/Sub or core NATS, implements `LiveSource<E>`:
+`subscribe(partition, sink)` hands each message to the sink until the returned handle is closed.
+It is read through a `LiveBridge`, at most once: the node that reads a partition listens to it
+and buffers what arrives between reads, and what arrives while no node listens, or is buffered on
+a node that gives the partition up, is lost. Use one only where that is acceptable, or have the
+publisher also write somewhere a `CursorSource` can read, as a Redis Stream.
+
+```java
+LiveBridge<Price> prices = LiveBridge.builder((partition, sink) -> pubSub.subscribe("prices", sink)).build();
+Feeds.of(Feed.builder("prices", prices)
+    .into(PRICES, price -> Creation.of(price.symbol(), price))
+    .pollInterval(Duration.ofMillis(200))
+    .build());
+```
+
 - **One reader per partition.** Each feed has a topic of its own, `feed.<name>`, with one poll task
   per partition (`SINGULAR_BY_IDENTIFIER`, batches of one). Claiming spreads the partitions over
   the nodes, at most four of a feed's partitions at once per node unless
@@ -841,4 +856,7 @@ entries end for a `Bounded` source, the past and the future for a `TimeSeekable`
 and once through `Feeds` when a commit is lost), and `MemoryFeed`, a feed in memory for an
 application's tests. `AckSourceTck` does the same for an `AckSource` (received, hidden until
 acknowledged, given back, back after the timeout with the same id, handed over once through
-`Feeds` when a commit is lost), and `MemoryQueue` is a queue in memory.
+`Feeds` when a commit is lost), and `MemoryQueue` is a queue in memory. `MemoryPubSub` is publish
+and subscribe in memory, for a feed read through a `LiveBridge`.
+[examples/feed-json-seq](../examples/feed-json-seq/README.md) is a source written outside
+pgtasks and tested with `CursorSourceTck`.
