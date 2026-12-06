@@ -6,6 +6,7 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import io.github.khopland.pgtasks.BatchHandler;
 import io.github.khopland.pgtasks.Decision;
@@ -74,6 +75,44 @@ class ExtensionTest {
         engine.stop(Duration.ofSeconds(5));
 
         assertThat(extension.events).containsExactly("installed", "started", "stopped", "started", "stopped");
+    }
+
+    @Test
+    void an_extension_brings_topics_whose_handlers_get_their_own_engines_context() throws Exception {
+        TopicRef<String> own = TopicRef.of("own", String.class);
+        List<String> handled = new CopyOnWriteArrayList<>();
+        Extension extension = new Extension() {
+            @Override
+            public String name() {
+                return "owner";
+            }
+
+            @Override
+            public void install(ExtensionContext context) {
+            }
+
+            @Override
+            public void topics(TaskRegistry tasks, Supplier<ExtensionContext> context) {
+                assertThatThrownBy(context::get).isInstanceOf(IllegalStateException.class).hasMessageContaining("isn't installed");
+                tasks.topic(own, batch -> {
+                    ExtensionContext installed = context.get();
+                    return batch.decide(task -> {
+                        handled.add(task.payload() + "@" + installed.topics().stream().map(TopicRef::name).sorted().toList());
+                        return Decision.success();
+                    });
+                }, options -> options.concurrency(1));
+            }
+        };
+        InMemoryTaskStore store = new InMemoryTaskStore();
+        try (TaskEngine engine = builder(store).extension(extension).build().start()) {
+            assertThat(engine.admin().topic("own")).hasValueSatisfying(topic -> assertThat(topic.module()).isEqualTo("owner"));
+            engine.tasks().independently().push(own, "a", "first");
+            TaskTester.of(engine).drain(own);
+        }
+        assertThat(handled).containsExactly("first@[own, work]");
+        assertThatThrownBy(() -> builder(new InMemoryTaskStore()).configure("other", tasks -> tasks.eachTask(own, task -> { }))
+                .extension(extension).build())
+            .isInstanceOf(IllegalStateException.class).hasMessageContaining("Topic own is registered by both other and owner");
     }
 
     @Test

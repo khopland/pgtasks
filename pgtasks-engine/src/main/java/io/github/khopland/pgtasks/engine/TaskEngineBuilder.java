@@ -19,7 +19,9 @@ import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import javax.sql.DataSource;
@@ -35,6 +37,7 @@ import io.github.khopland.pgtasks.TopicRef;
 import io.github.khopland.pgtasks.engine.EffectiveSettings.Setting;
 import io.github.khopland.pgtasks.engine.EffectiveSettings.Source;
 import io.github.khopland.pgtasks.engine.extension.Extension;
+import io.github.khopland.pgtasks.engine.extension.ExtensionContext;
 import io.github.khopland.pgtasks.engine.extension.SettingKey;
 import io.github.khopland.pgtasks.spi.Notifier;
 import io.github.khopland.pgtasks.spi.StoreProvider;
@@ -600,7 +603,23 @@ public final class TaskEngineBuilder {
         Map<String, TopicSpec<?>> topics = new LinkedHashMap<>();
         Map<Class<?>, PayloadCodec<?>> allCodecs = new HashMap<>(codecs);
         List<Declared> declared = new ArrayList<>();
-        for (Named<TaskConfigurer> configurer : configurers) {
+        // Extensions' own topics, as modules named after them; their handlers get the engine's
+        // context once the extension is installed in it, at the end of the build.
+        List<AtomicReference<@Nullable ExtensionContext>> contexts = new ArrayList<>();
+        List<Named<TaskConfigurer>> modules = new ArrayList<>(configurers);
+        for (Extension extension : extensions) {
+            AtomicReference<@Nullable ExtensionContext> slot = new AtomicReference<>();
+            contexts.add(slot);
+            Supplier<ExtensionContext> context = () -> {
+                ExtensionContext installed = slot.get();
+                if (installed == null) {
+                    throw new IllegalStateException("Extension " + extension.name() + " isn't installed in the engine yet");
+                }
+                return installed;
+            };
+            modules.add(new Named<>(extension.name(), tasks -> extension.topics(tasks, context)));
+        }
+        for (Named<TaskConfigurer> configurer : modules) {
             Spec moduleDefaults = new Spec(Source.MODULE_DEFAULTS);
             List<TopicSpec<?>> registered = new ArrayList<>();
             configurer.value().configure(new TaskRegistry() {
@@ -793,9 +812,10 @@ public final class TaskEngineBuilder {
         if (topicsCreatedOnPush) {
             engine.withTopicsCreatedOnPush();
         }
-        for (Extension extension : extensions) {
+        for (int i = 0; i < extensions.size(); i++) {
+            Extension extension = extensions.get(i);
             try {
-                engine.install(extension);
+                contexts.get(i).set(engine.install(extension));
             } catch (RuntimeException e) {
                 throw new IllegalStateException("Extension " + extension.name() + " could not be installed: " + e.getMessage(), e);
             }

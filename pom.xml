@@ -28,6 +28,8 @@
     <module>pgtasks-circuit-breaker</module>
     <module>pgtasks-rollup</module>
     <module>pgtasks-fanin</module>
+    <module>pgtasks-feed</module>
+    <module>pgtasks-feed-test</module>
     <module>pgtasks-http</module>
     <module>pgtasks-micrometer</module>
     <module>pgtasks-jackson</module>

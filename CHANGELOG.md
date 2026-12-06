@@ -9,6 +9,19 @@ applies itself.
 
 ### Added
 
+- Feeds: new modules `pgtasks-feed` and `pgtasks-feed-test`. `Feeds.of(Feed...)` reads each
+  partition of a feed on one node at a time, through a topic of its own (`feed.<name>`) with one
+  poll task per partition, and moves its cursor (stored in extension data) in the completion that
+  pushes the tasks made from the page, only from the version the poll read. Sources implement
+  `CursorSource<E, C>` (`read(partition, cursor, max)` returning a `Page`, `beginning`, `cursors`,
+  `partitions`), optionally `SeeksToLatest`. Operators pause and resume a feed or a partition, seek,
+  reset to the beginning or the latest entry, and read now, in Java and in the `feeds` operator view.
+  Settings `feed.page-size` and `feed.poll-interval` per feed topic, `feeds.keeper-interval` per
+  engine. `pgtasks-feed-test` has `CursorSourceTck` and `MemoryFeed`.
+- Extension API: `Extension.topics(TaskRegistry, Supplier<ExtensionContext>)` registers topics an
+  extension handles itself, as a module named after it; the handlers get the engine's context once
+  the extension is installed.
+
 - Edit & revive a dead letter: `TaskAdmin.reviveWithPayload(topic, id, payload[, payloadType])`
   revives one dead letter of the topic with a new payload in one update. The payload must decode
   with the topic's `PayloadCodec` (as the stored or new payload type) and fit `maxPayloadLength`,

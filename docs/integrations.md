@@ -70,6 +70,10 @@ whether it committed or rolled back.
 
 ## Atomic feed-to-task ingestion
 
+To read a feed from every node, with one reader per partition, operators that can pause, seek
+and reset it, and a cursor that moves with the pushes, use `pgtasks-feed`
+([Feeds](extensions.md#feeds)): it does what this section shows, across the cluster.
+
 A feed consumer that polls an Atom feed, Kafka topic, or change log can advance its cursor and
 enqueue tasks in one JDBC transaction with `tasks.on(connection)`. If the commit fails, neither the
 cursor nor the tasks move:

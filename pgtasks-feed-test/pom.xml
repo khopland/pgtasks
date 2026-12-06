@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>io.github.khopland.pgtasks</groupId>
+    <artifactId>pgtasks-parent</artifactId>
+    <version>0.4.0-SNAPSHOT</version>
+    <relativePath>../pgtasks-parent/pom.xml</relativePath>
+  </parent>
+
+  <artifactId>pgtasks-feed-test</artifactId>
+  <name>pgtasks feed test support</name>
+  <description>Test support for pgtasks feeds: the feed source TCK, for a source of your own, and a feed in memory for tests.</description>
+
+  <properties>
+    <module.name>io.github.khopland.pgtasks.feed.test</module.name>
+  </properties>
+
+  <dependencies>
+    <dependency>
+      <groupId>io.github.khopland.pgtasks</groupId>
+      <artifactId>pgtasks-feed</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>io.github.khopland.pgtasks</groupId>
+      <artifactId>pgtasks-memory</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter-api</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.assertj</groupId>
+      <artifactId>assertj-core</artifactId>
+    </dependency>
+
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-simple</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+</project>

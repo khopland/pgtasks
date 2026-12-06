@@ -778,8 +778,10 @@ public final class TaskEngine implements AutoCloseable {
     /**
      * Installs an extension: it registers its hooks with this engine, through a context of its own
      * that takes hooks only while it installs. Only while the engine is built.
+     *
+     * @return the context it installed into, which its topics' handlers use
      */
-    void install(Extension extension) {
+    ExtensionContext install(Extension extension) {
         if (prepared || started) {
             throw new IllegalStateException("Extensions are installed while the engine is built");
         }
@@ -796,6 +798,7 @@ public final class TaskEngine implements AutoCloseable {
         }
         extensions.add(extension);
         lifecycles.add(context.lifecycle);
+        return context;
     }
 
     /** Extension settings by topic name, then setting name; see {@link SettingKey}. */

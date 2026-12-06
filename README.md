@@ -71,6 +71,7 @@ Import the BOM, then add modules without versions:
 | `pgtasks-circuit-breaker` | A per-node or cluster-wide circuit breaker built on the extension hooks: a topic whose recent tasks mostly fail stops claiming and probes with one task at a time. |
 | `pgtasks-rollup` | Daily outcome rollups and year-over-year comparisons built on the extension hooks and data: exact counts surviving retention purges with zero cross-node write contention. |
 | `pgtasks-fanin` | Event-driven fan-in barriers built on the extension hooks and data: triggers a join task atomically inside the final child's completion transaction with zero polling. |
+| `pgtasks-feed` | Feeds read across the cluster, built on the extension hooks: one node at a time reads each partition of a JSON Feed, Atom feed, Kafka topic or any source with a cursor, which moves in the commit that pushes what was read. Pause, seek, reset and read again. `pgtasks-feed-test` has the TCK for a source of your own. |
 | `pgtasks-http` | Standalone operator REST API and web dashboard over `jdk.httpserver`, for non-Spring applications (and sharing the dashboard assets with `pgtasks-spring-boot-starter`). |
 | `pgtasks-micrometer` | Metrics and tracing through Micrometer Observation. |
 | `pgtasks-jackson` | JSON payloads with Jackson 3, for payload types without a codec of their own. |
