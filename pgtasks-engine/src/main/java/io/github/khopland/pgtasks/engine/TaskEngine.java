@@ -1227,6 +1227,11 @@ public final class TaskEngine implements AutoCloseable {
         }
 
         @Override
+        public <T> PayloadCodec<T> codec(Class<T> type) {
+            return tasks.codec(Objects.requireNonNull(type, "type"));
+        }
+
+        @Override
         public ExtensionData data() {
             ExtensionData made = data;
             if (made == null) {

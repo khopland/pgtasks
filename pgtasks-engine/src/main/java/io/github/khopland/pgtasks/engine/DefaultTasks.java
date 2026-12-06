@@ -740,18 +740,34 @@ final class DefaultTasks implements Tasks {
     <T> PayloadCodec<T> codec(TopicRef<T> topic) {
         PayloadCodec<?> codec = topicCodecs.get(topic.name());
         if (codec == null) {
-            codec = typeCodecs.get(topic.payloadType());
-        }
-        if (codec == null && topic.payloadType() == String.class) {
-            codec = PayloadCodec.string();
-        }
-        PayloadCodecs fallback = fallbackCodecs;
-        if (codec == null && fallback != null) {
-            codec = fallbackByType.computeIfAbsent(topic.payloadType(), fallback::codecFor);
+            codec = typeCodec(topic.payloadType());
         }
         if (codec == null) {
             throw new IllegalArgumentException("No payload codec for " + topic.payloadType().getName() + " (topic " + topic + ")");
         }
         return (PayloadCodec<T>) codec;
+    }
+
+    /** The codec for a type outside any topic: one given for the type, the string codec, or the fallback's. */
+    @SuppressWarnings("unchecked")
+    <T> PayloadCodec<T> codec(Class<T> type) {
+        PayloadCodec<?> codec = typeCodec(type);
+        if (codec == null) {
+            throw new IllegalArgumentException("No payload codec for " + type.getName()
+                + ": give one with TaskEngineBuilder.codec, or codecs for every type with TaskEngineBuilder.codecs (pgtasks-jackson)");
+        }
+        return (PayloadCodec<T>) codec;
+    }
+
+    private @Nullable PayloadCodec<?> typeCodec(Class<?> type) {
+        PayloadCodec<?> codec = typeCodecs.get(type);
+        if (codec == null && type == String.class) {
+            codec = PayloadCodec.string();
+        }
+        PayloadCodecs fallback = fallbackCodecs;
+        if (codec == null && fallback != null) {
+            codec = fallbackByType.computeIfAbsent(type, fallback::codecFor);
+        }
+        return codec;
     }
 }
