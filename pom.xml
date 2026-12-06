@@ -32,6 +32,7 @@
     <module>pgtasks-feed-test</module>
     <module>pgtasks-feed-web</module>
     <module>pgtasks-feed-sqs</module>
+    <module>pgtasks-feed-kafka</module>
     <module>pgtasks-http</module>
     <module>pgtasks-micrometer</module>
     <module>pgtasks-jackson</module>

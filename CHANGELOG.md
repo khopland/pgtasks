@@ -38,6 +38,11 @@ applies itself.
   be moved. `Feed.source()` now returns `FeedSource`, and `Feed.acknowledged()` says which kind.
   New module `pgtasks-feed-sqs` with `SqsSource` (lanes, long polling, visibility timeout, decoding).
   `pgtasks-feed-test` adds `AckSourceTck` and `MemoryQueue`.
+- New module `pgtasks-feed-kafka` with `KafkaSource`: a Kafka topic's partitions read as a feed's,
+  from offsets pgtasks keeps (assign and seek, no consumer group), through a pool of consumers per
+  node; partitions added to the topic are picked up. `Bounded`, `TimeSeekable` (offsets for a
+  time) and `SeeksToLatest`, so partitions can be moved, sought by time and replayed, and `Lag`
+  (the end offset less the cursor), for the `feeds` view and the `pgtasks.feed.lag` gauge.
 - Feeds with no position: `LiveSource<E>` (`subscribe(partition, sink)`) for Redis Pub/Sub, core
   NATS and the like, read at most once through `LiveBridge`, a `CursorSource` that listens on the
   node reading a partition and buffers what arrives between reads (`buffer`, `waitTime`,
