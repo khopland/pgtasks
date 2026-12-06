@@ -21,7 +21,7 @@ applies itself.
 - Feed replays and time: `Feeds.replay(feed, partition, from, to)` (cursors or instants) reads a
   part of a partition again beside the live reading, through a poll task of its own with its own
   cursor, pushing with the `pgtasks-feed-replay` header; `replays`, `cancelReplay`,
-  `seekToTime`, and `history` (pauses, seeks and replays of the last 30 days). Sources opt in
+  `seekToTime` (one partition, or every partition of a feed together), and `history` (pauses, seeks and replays of the last 30 days). Sources opt in
   with `Bounded` (where an entry ends, cursor order) and `TimeSeekable`. Operator views
   `feed-replays` and `feed-history`, and seek-to-time and replay actions in `feeds`. Partition
   names can't start with `~`. `CursorSourceTck` checks `Bounded` and `TimeSeekable` sources.

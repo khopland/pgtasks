@@ -540,6 +540,19 @@ public final class Feeds implements Extension {
     }
 
     /**
+     * Moves the cursor of every partition of a feed to a point in time, together: entries from then
+     * on are read (again) in each partition, and no partition goes on reading past its old cursor
+     * while others are moved. The cursors are found first and written in one transaction, so either
+     * every partition moves or none does; see {@link #seek(String, String, String)}.
+     *
+     * @throws UnsupportedOperationException if the source isn't {@link TimeSeekable}
+     * @throws IllegalStateException         if the source can't list its partitions or find the time in one
+     */
+    public void seekToTime(String feed, Instant time) {
+        installed().seekToTime(declared(feed), Objects.requireNonNull(time, "time"));
+    }
+
+    /**
      * Reads a part of a partition again, from cursor {@code from} up to {@code to}, while the
      * partition goes on being read as before: the replayed entries' tasks are pushed again, with
      * the {@value #REPLAY_HEADER} header naming the replay, and the partition's own cursor stays
@@ -798,6 +811,35 @@ public final class Feeds implements Extension {
                 throw new IllegalStateException("Feed " + feed.name() + " can't find " + time + " in partition " + partition, e);
             }
             seek(feed, partition, feed.cursorSource().cursors().encode(cursor));
+        }
+
+        <C> void seekToTime(Feed<?, C> feed, Instant time) {
+            TimeSeekable<C> timed = timed(feed);
+            CursorCodec<C> codec = feed.cursorSource().cursors();
+            List<String> partitions;
+            try {
+                partitions = List.copyOf(new LinkedHashSet<>(feed.source().partitions()));
+            } catch (Exception e) {
+                throw new IllegalStateException("Feed " + feed.name() + " can't list its partitions", e);
+            }
+            Map<String, String> cursors = new LinkedHashMap<>();
+            for (String partition : partitions) {
+                Feed.checkPartition(partition);
+                try {
+                    cursors.put(partition, codec.encode(timed.at(partition, time)));
+                } catch (Exception e) {
+                    throw new IllegalStateException("Feed " + feed.name() + " can't find " + time + " in partition " + partition, e);
+                }
+            }
+            context.transact("Moving every cursor of feed " + feed.name() + " to " + time, transaction -> {
+                for (Map.Entry<String, String> cursor : cursors.entrySet()) {
+                    FeedState.seek(context.data(), transaction, feed.name(), cursor.getKey(), cursor.getValue());
+                }
+                audit(transaction, feed, "seek feed", "", time + ": " + cursors.size() + " partitions");
+                return null;
+            });
+            context.admin().runNow(feed.topic().name(), TaskQuery.ALL);
+            LOGGER.info("Moved every cursor of feed {} to {}", feed.name(), time);
         }
 
         <E, C> String replay(Feed<E, C> feed, String partition, String from, String to) {

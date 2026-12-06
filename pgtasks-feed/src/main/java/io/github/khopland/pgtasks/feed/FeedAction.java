@@ -25,7 +25,7 @@ public final class FeedAction {
         return at;
     }
 
-    /** What was done: {@code pause}, {@code resume}, {@code pause feed}, {@code resume feed}, {@code seek}, {@code replay}, {@code replay cancelled} or {@code replay finished}. */
+    /** What was done: {@code pause}, {@code resume}, {@code pause feed}, {@code resume feed}, {@code seek}, {@code seek feed}, {@code replay}, {@code replay cancelled} or {@code replay finished}. */
     public String action() {
         return action;
     }
