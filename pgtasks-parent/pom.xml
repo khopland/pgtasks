@@ -57,6 +57,8 @@
     <jackson.version>3.3.0</jackson.version>
     <awssdk.version>2.59.0</awssdk.version>
     <elasticmq.version>1.7.1</elasticmq.version>
+    <kafka.version>4.4.0</kafka.version>
+    <bouncycastle.version>1.87</bouncycastle.version>
     <micrometer-tracing.version>1.8.0</micrometer-tracing.version>
     <!-- Compile-time checks on main code; javac needs the exports in .mvn/jvm.config. -->
     <errorprone.version>2.53.0</errorprone.version>
@@ -94,6 +96,27 @@
         <version>${awssdk.version}</version>
         <type>pom</type>
         <scope>import</scope>
+      </dependency>
+      <dependency>
+        <groupId>org.apache.kafka</groupId>
+        <artifactId>kafka-clients</artifactId>
+        <version>${kafka.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.apache.kafka</groupId>
+        <artifactId>kafka-clients</artifactId>
+        <version>${kafka.version}</version>
+        <classifier>test-fixtures</classifier>
+      </dependency>
+      <dependency>
+        <groupId>org.apache.kafka</groupId>
+        <artifactId>kafka-test-common-runtime</artifactId>
+        <version>${kafka.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.bouncycastle</groupId>
+        <artifactId>bcpkix-jdk18on</artifactId>
+        <version>${bouncycastle.version}</version>
       </dependency>
       <dependency>
         <groupId>org.elasticmq</groupId>
@@ -182,6 +205,11 @@
       <dependency>
         <groupId>io.github.khopland.pgtasks</groupId>
         <artifactId>pgtasks-feed-sqs</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.pgtasks</groupId>
+        <artifactId>pgtasks-feed-kafka</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
