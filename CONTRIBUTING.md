@@ -29,6 +29,7 @@ Other runs, each also a CI job:
 | What | Command |
 |---|---|
 | Thread interleavings of the engine's coordination code, on Fray's instrumented JDK | `mvn verify -pl pgtasks-engine -am -Pfray -Dtest='*FrayTest' -Dsurefire.failIfNoSpecifiedTests=false` |
+| The TLA+ model of claims, fencing and completion, with TLC ([model/](model/README.md)) | `model/check.sh` |
 | Coverage, one report for all modules in `pgtasks-coverage/target/site/jacoco-aggregate/` | `mvn verify -Pcoverage` |
 | The release build without signing or uploading | see [RELEASING.md](RELEASING.md#checking-the-release-build-locally) |
 
@@ -39,8 +40,8 @@ the settings its Javadoc describes; [docs/benchmarks](docs/benchmarks) has earli
 mvn -Pbenchmark -pl pgtasks-benchmark -am test -Dtest=NotifyBenchmark -Dsurefire.failIfNoSpecifiedTests=false
 ```
 
-CI runs the build, Postgres 18 and 19, Fray, coverage, the examples (built against the snapshot)
-and the release check on every pull request.
+CI runs the build, Postgres 18 and 19, Fray, the model, coverage, the examples (built against the
+snapshot) and the release check on every pull request.
 
 ### Finding flaky tests
 
@@ -83,6 +84,8 @@ To fix such a test, wait for what the assertion reads. Wait for the stored state
 - **A line in [CHANGELOG.md](CHANGELOG.md)** under `[Unreleased]` for anything a user would notice.
 - **Docs.** If behaviour or configuration changes, update the README or the page in `docs/` that
   describes it.
+- **The model**, if the change touches how tasks are claimed, completed, released, expired or
+  revived: update [model/PgTasks.tla](model/PgTasks.tla) to match, and run `model/check.sh`.
 
 Schema and API changes have rules of their own:
 
