@@ -1,6 +1,7 @@
 package io.github.khopland.pgtasks.feed.test;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -13,10 +14,12 @@ import io.github.khopland.pgtasks.engine.TaskEngine;
 import io.github.khopland.pgtasks.engine.TaskTester;
 import io.github.khopland.pgtasks.feed.Feed;
 import io.github.khopland.pgtasks.feed.Feeds;
+import io.github.khopland.pgtasks.feed.source.Bounded;
 import io.github.khopland.pgtasks.feed.source.CursorCodec;
 import io.github.khopland.pgtasks.feed.source.CursorSource;
 import io.github.khopland.pgtasks.feed.source.Page;
 import io.github.khopland.pgtasks.feed.source.SeeksToLatest;
+import io.github.khopland.pgtasks.feed.source.TimeSeekable;
 import io.github.khopland.pgtasks.memory.InMemoryTaskStore;
 
 import org.jspecify.annotations.Nullable;
@@ -172,6 +175,42 @@ public abstract class CursorSourceTck<E, C> {
         assertThat(source().read(partition, end, 100).entries()).isEmpty();
         List<String> later = append(source(), partition, 2);
         assertThat(readAll(partition, end, later.size()).ids()).containsExactlyElementsOf(later);
+    }
+
+    @Test
+    void a_bounded_source_says_where_each_entry_ends() throws Exception {
+        assumeTrue(source() instanceof Bounded<?, ?>, "the source isn't Bounded, so it can't be replayed");
+        @SuppressWarnings("unchecked")
+        Bounded<E, C> bounded = (Bounded<E, C>) source();
+        String partition = partition();
+        List<String> appended = append(source(), partition, 6);
+        C beginning = source().beginning(partition);
+        Read<C> all = readAll(partition, beginning, appended.size());
+        Page<E, C> page = source().read(partition, beginning, 100);
+        C previous = beginning;
+        for (int i = 0; i < page.entries().size(); i++) {
+            C after = bounded.after(partition, page.entries().get(i));
+            assertThat(bounded.compare(partition, previous, after)).as("cursors in order").isNegative();
+            assertThat(bounded.compare(partition, after, after)).isZero();
+            List<String> rest = ids(source().read(partition, after, 100));
+            assertThat(rest).as("a read from after entry %d", i).isEqualTo(all.ids().subList(i + 1, all.ids().size()));
+            previous = after;
+        }
+        assertThat(encode(previous)).as("after the last entry is where the feed ends").isEqualTo(encode(all.cursor()));
+    }
+
+    @Test
+    void a_time_seekable_source_finds_the_past_and_the_future() throws Exception {
+        assumeTrue(source() instanceof TimeSeekable<?>, "the source isn't TimeSeekable");
+        @SuppressWarnings("unchecked")
+        TimeSeekable<C> timed = (TimeSeekable<C>) source();
+        String partition = partition();
+        List<String> appended = append(source(), partition, 4);
+        readAll(partition, source().beginning(partition), appended.size());
+        assertThat(readAll(partition, timed.at(partition, Instant.EPOCH), appended.size()).ids())
+            .as("everything is after 1970").containsExactlyElementsOf(appended);
+        assertThat(source().read(partition, timed.at(partition, Instant.now().plus(Duration.ofDays(3650))), 100).entries())
+            .as("nothing is ten years ahead").isEmpty();
     }
 
     @Test

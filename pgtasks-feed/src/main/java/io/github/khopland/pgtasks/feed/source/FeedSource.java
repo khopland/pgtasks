@@ -18,7 +18,7 @@ public interface FeedSource {
      * The partitions to read, asked when a node starts and again on each keeper run, so a source can
      * add partitions while it runs (it can't take any away: a partition once read keeps its cursor).
      * Each is a non-blank name of at most {@value io.github.khopland.pgtasks.feed.Feed#MAX_PARTITION_LENGTH}
-     * characters. One, {@value #SINGLE}, unless overridden.
+     * characters, not starting with {@code ~}. One, {@value #SINGLE}, unless overridden.
      */
     default List<String> partitions() throws Exception {
         return List.of(SINGLE);

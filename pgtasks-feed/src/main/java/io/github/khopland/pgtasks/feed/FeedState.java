@@ -1,13 +1,16 @@
 package io.github.khopland.pgtasks.feed;
 
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeSet;
+import java.util.concurrent.ThreadLocalRandom;
 
 import io.github.khopland.pgtasks.engine.extension.ExtensionData;
 import io.github.khopland.pgtasks.spi.ExtensionEntry;
@@ -18,7 +21,9 @@ import org.jspecify.annotations.Nullable;
 /**
  * The feeds' state in the extension's data: {@code cursor/<feed>/<partition>} holds where a
  * partition is read from next, and {@code pause/<feed>/<partition>} is there while it is paused.
- * {@code feed-pause/<feed>} while the whole feed is.
+ * {@code feed-pause/<feed>} while the whole feed is. {@code replay/<feed>/<id>} holds a replay's
+ * partition, range and cursor while it runs, and {@code audit/<feed>/<time>} what operators did,
+ * for 30 days.
  * The cursor's version is what a poll's completion checks, so a cursor never moves from a value
  * other than the one its page was read at.
  */
@@ -27,6 +32,11 @@ final class FeedState {
     private static final String CURSOR = "cursor/";
     private static final String PAUSE = "pause/";
     private static final String FEED_PAUSE = "feed-pause/";
+    private static final String REPLAY = "replay/";
+    private static final String AUDIT = "audit/";
+    /** How long the history of operators' actions on a feed is kept. */
+    static final Duration AUDIT_TTL = Duration.ofDays(30);
+    private static final int AUDIT_LIMIT = 200;
 
     private FeedState() {
     }
@@ -138,5 +148,124 @@ final class FeedState {
         TreeSet<String> all = new TreeSet<>(first);
         all.addAll(second);
         return List.copyOf(all);
+    }
+
+    /** A replay as stored: what it reads again, and where it has got to. */
+    record Replay(String id, String partition, String from, String to, String cursor, Instant startedAt, long version) {
+    }
+
+    static void startReplay(ExtensionData data, StoreTransaction transaction, String feed, String id, String partition, String from, String to,
+                            Instant at) throws SQLException {
+        data.put(transaction, REPLAY + feed + "/" + id, join(partition, from, to, from, at.toString()));
+    }
+
+    static Optional<Replay> replay(ExtensionData data, StoreTransaction transaction, String feed, String id) throws SQLException {
+        return data.get(transaction, REPLAY + feed + "/" + id).map(entry -> replayOf(id, entry));
+    }
+
+    static List<Replay> replays(ExtensionData data, StoreTransaction transaction, String feed) throws SQLException {
+        String prefix = REPLAY + feed + "/";
+        return data.list(transaction, prefix).stream().map(entry -> replayOf(entry.key().substring(prefix.length()), entry)).toList();
+    }
+
+    static boolean cancelReplay(ExtensionData data, StoreTransaction transaction, String feed, String id) throws SQLException {
+        return data.delete(transaction, REPLAY + feed + "/" + id);
+    }
+
+    /** What a replay's poll succeeds with: the version it read, whether it reached its end, and the cursor after its page. */
+    static String replayOutput(long version, boolean done, String next) {
+        return version + "\n" + (done ? "done" : "more") + "\n" + next;
+    }
+
+    /**
+     * Moves a replay on as its poll's output says, in the poll's completion, only from the version
+     * the poll read; a replay that reached its end is deleted.
+     *
+     * @return the replay if it ended here, for the history
+     * @throws FeedChanged if it was cancelled, or moved, since the poll read it
+     */
+    static Optional<Replay> advanceReplay(ExtensionData data, StoreTransaction transaction, String feed, String id, String output)
+        throws SQLException {
+        String[] parts = output.split("\n", 3);
+        if (parts.length != 3) {
+            throw new IllegalStateException("Not a replay's output: " + output);
+        }
+        long version = Long.parseLong(parts[0]);
+        String key = REPLAY + feed + "/" + id;
+        Optional<ExtensionEntry> current = data.getForUpdate(transaction, key);
+        if (current.isEmpty() || current.get().version() != version) {
+            throw new FeedChanged("Replay " + id + " of feed " + feed + " was cancelled or moved while it was read");
+        }
+        Replay replay = replayOf(id, current.get());
+        if (parts[1].equals("done")) {
+            data.deleteIf(transaction, key, version);
+            return Optional.of(replay);
+        }
+        if (data.putIf(transaction, key, version, join(replay.partition(), replay.from(), replay.to(), parts[2], replay.startedAt().toString())).isEmpty()) {
+            throw new FeedChanged("Replay " + id + " of feed " + feed + " moved while it was read");
+        }
+        return Optional.empty();
+    }
+
+    private static Replay replayOf(String id, ExtensionEntry entry) {
+        List<String> fields = split(entry.value());
+        if (fields.size() != 5) {
+            throw new IllegalStateException("Not a stored replay: " + entry);
+        }
+        return new Replay(id, fields.get(0), fields.get(1), fields.get(2), fields.get(3), Instant.parse(fields.get(4)), entry.version());
+    }
+
+    /** One thing an operator did to a feed. */
+    record Action(Instant at, String action, String partition, String detail) {
+    }
+
+    static void audit(ExtensionData data, StoreTransaction transaction, String feed, Instant at, String action, String partition, String detail)
+        throws SQLException {
+        String key = AUDIT + feed + "/" + String.format("%015d", at.toEpochMilli()) + "-" + Integer.toHexString(ThreadLocalRandom.current().nextInt(0x10000, 0x100000));
+        data.put(transaction, key, join(at.toString(), action, partition, detail), AUDIT_TTL);
+    }
+
+    /** What operators did to the feed, the latest first. */
+    static List<Action> history(ExtensionData data, StoreTransaction transaction, String feed) throws SQLException {
+        List<ExtensionEntry> entries = data.list(transaction, AUDIT + feed + "/");
+        List<Action> actions = new ArrayList<>();
+        for (int i = entries.size() - 1; i >= 0 && actions.size() < AUDIT_LIMIT; i--) {
+            List<String> fields = split(entries.get(i).value());
+            if (fields.size() == 4) {
+                actions.add(new Action(Instant.parse(fields.get(0)), fields.get(1), fields.get(2), fields.get(3)));
+            }
+        }
+        return actions;
+    }
+
+    /** Fields on lines of their own, with backslashes and line breaks in them escaped. */
+    static String join(String... fields) {
+        StringBuilder joined = new StringBuilder();
+        for (String field : fields) {
+            if (!joined.isEmpty()) {
+                joined.append('\n');
+            }
+            joined.append(field.replace("\\", "\\\\").replace("\n", "\\n"));
+        }
+        return joined.toString();
+    }
+
+    static List<String> split(String joined) {
+        List<String> fields = new ArrayList<>();
+        StringBuilder field = new StringBuilder();
+        for (int i = 0; i < joined.length(); i++) {
+            char c = joined.charAt(i);
+            if (c == '\\' && i + 1 < joined.length()) {
+                char next = joined.charAt(++i);
+                field.append(next == 'n' ? '\n' : next);
+            } else if (c == '\n') {
+                fields.add(field.toString());
+                field.setLength(0);
+            } else {
+                field.append(c);
+            }
+        }
+        fields.add(field.toString());
+        return fields;
     }
 }
