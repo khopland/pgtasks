@@ -25,6 +25,12 @@ applies itself.
   with `Bounded` (where an entry ends, cursor order) and `TimeSeekable`. Operator views
   `feed-replays` and `feed-history`, and seek-to-time and replay actions in `feeds`. Partition
   names can't start with `~`. `CursorSourceTck` checks `Bounded` and `TimeSeekable` sources.
+- Feeds whose broker keeps the position: `AckSource<E, R>` (`receive`, `ack`, `nack`) and
+  `Delivery`, declared with `Feed.builder(name, AckSource)`. Messages are acknowledged after the
+  completion that pushed their tasks commits, and given back otherwise; such feeds pause but can't
+  be moved. `Feed.source()` now returns `FeedSource`, and `Feed.acknowledged()` says which kind.
+  New module `pgtasks-feed-sqs` with `SqsSource` (lanes, long polling, visibility timeout, decoding).
+  `pgtasks-feed-test` adds `AckSourceTck` and `MemoryQueue`.
 - Extension API: `Extension.topics(TaskRegistry, Supplier<ExtensionContext>)` registers topics an
   extension handles itself, as a module named after it; the handlers get the engine's context once
   the extension is installed.

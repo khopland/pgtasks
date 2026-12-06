@@ -55,6 +55,8 @@
     <micrometer.version>1.18.0</micrometer.version>
     <jspecify.version>1.0.1</jspecify.version>
     <jackson.version>3.3.0</jackson.version>
+    <awssdk.version>2.59.0</awssdk.version>
+    <elasticmq.version>1.7.1</elasticmq.version>
     <micrometer-tracing.version>1.8.0</micrometer-tracing.version>
     <!-- Compile-time checks on main code; javac needs the exports in .mvn/jvm.config. -->
     <errorprone.version>2.53.0</errorprone.version>
@@ -85,6 +87,18 @@
         <version>${jackson.version}</version>
         <type>pom</type>
         <scope>import</scope>
+      </dependency>
+      <dependency>
+        <groupId>software.amazon.awssdk</groupId>
+        <artifactId>bom</artifactId>
+        <version>${awssdk.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+      <dependency>
+        <groupId>org.elasticmq</groupId>
+        <artifactId>elasticmq-rest-sqs_2.13</artifactId>
+        <version>${elasticmq.version}</version>
       </dependency>
       <dependency>
         <groupId>org.junit</groupId>
@@ -163,6 +177,11 @@
       <dependency>
         <groupId>io.github.khopland.pgtasks</groupId>
         <artifactId>pgtasks-feed-test</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.khopland.pgtasks</groupId>
+        <artifactId>pgtasks-feed-sqs</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>

@@ -40,6 +40,7 @@ import io.github.khopland.pgtasks.engine.extension.SettingKey;
 import io.github.khopland.pgtasks.feed.source.Bounded;
 import io.github.khopland.pgtasks.feed.source.CursorCodec;
 import io.github.khopland.pgtasks.feed.source.CursorSource;
+import io.github.khopland.pgtasks.feed.source.Delivery;
 import io.github.khopland.pgtasks.feed.source.FeedSource;
 import io.github.khopland.pgtasks.feed.source.Page;
 import io.github.khopland.pgtasks.feed.source.SeeksToLatest;
@@ -186,17 +187,29 @@ public final class Feeds implements Extension {
     }
 
     private static <E, C> void register(TaskRegistry tasks, Feed<E, C> feed, Supplier<ExtensionContext> context) {
-        BatchHandler<String> handler = batch -> {
-            ExtensionContext installed = context.get();
-            return batch.decide(work -> work.identifier().startsWith(LANE) ? replayPoll(installed, feed, work) : poll(installed, feed, work));
-        };
-        tasks.topic(feed.topic(), handler, options -> options
+        AckResource<E, C> acks = new AckResource<>(feed);
+        BatchHandler<String> handler = feed.acknowledged()
+            ? batch -> {
+                ExtensionContext installed = context.get();
+                AckResource.Acks<E, C> received = batch.resource(acks);
+                return batch.decide(work -> receive(installed, feed, work, received));
+            }
+            : batch -> {
+                ExtensionContext installed = context.get();
+                return batch.decide(work -> work.identifier().startsWith(LANE) ? replayPoll(installed, feed, work) : poll(installed, feed, work));
+            };
+        tasks.topic(feed.topic(), handler, options -> {
+            if (feed.acknowledged()) {
+                options.resources(acks);
+            }
+            options
             .batchSize(1)
             .concurrency(CONCURRENCY)
             .ordering(Ordering.SINGULAR_BY_IDENTIFIER)
             .retry(RETRY)
             .set(PAGE_SIZE, feed.pageSize())
-            .set(POLL_INTERVAL, feed.pollInterval()));
+            .set(POLL_INTERVAL, feed.pollInterval());
+        });
         if (!feed.targets().isEmpty()) {
             tasks.pushesTo(feed.targets().toArray(TopicRef<?>[]::new));
         }
@@ -218,7 +231,7 @@ public final class Feeds implements Extension {
             // Its topic is paused too, so this waits until the feed is resumed, which runs it at once.
             return Decision.later(context.topicSetting(feed.topic(), POLL_INTERVAL).orElse(feed.pollInterval()));
         }
-        CursorSource<E, C> source = feed.source();
+        CursorSource<E, C> source = feed.cursorSource();
         CursorCodec<C> codec = source.cursors();
         C cursor = state.cursor() == null ? source.beginning(partition) : codec.decode(state.cursor());
         String from = codec.encode(cursor);
@@ -242,6 +255,45 @@ public final class Feeds implements Extension {
         Creation<String> successor = pollTask(partition);
         work.push(feed.topic(), Insertion.APPEND, page.hasMore() ? successor : successor.withDelay(interval));
         return Decision.success(FeedState.output(state.version(), next));
+    }
+
+    /** What an acknowledged feed's poll succeeds with; the completion hook checks the lane isn't paused. */
+    static final String RECEIVED = "received";
+
+    /**
+     * Receives one batch of messages on a lane of an acknowledged feed: pushes their tasks and the
+     * lane's next poll, and holds their receipts, which are acknowledged once that commits and
+     * given back if it doesn't. With nothing received, it waits for the poll interval.
+     */
+    private static <E, R> Decision receive(ExtensionContext context, Feed<E, R> feed, Work<String> work, AckResource.Acks<E, R> acks)
+        throws Exception {
+        String lane = work.identifier();
+        FeedState.Read state = context.transact("Reading lane " + lane + " of feed " + feed.name(),
+            transaction -> FeedState.read(context.data(), transaction, feed.name(), lane));
+        if (state.paused()) {
+            return Decision.suspended();
+        }
+        Duration interval = context.topicSetting(feed.topic(), POLL_INTERVAL).orElse(feed.pollInterval());
+        if (state.feedPaused()) {
+            return Decision.later(interval);
+        }
+        int max = context.topicSetting(feed.topic(), PAGE_SIZE).orElse(feed.pageSize());
+        List<Delivery<E, R>> received = Objects.requireNonNull(feed.ackSource().receive(lane, max), "received");
+        if (received.isEmpty()) {
+            return Decision.later(interval);
+        }
+        acks.hold(work.id(), lane, received.stream().map(Delivery::receipt).toList());
+        Routing.Out out = new Routing.Out() {
+            @Override
+            public <P> void push(TopicRef<P> topic, Insertion insertion, Creation<P> creation) {
+                work.push(topic, insertion, creation);
+            }
+        };
+        for (Delivery<E, R> delivery : received) {
+            feed.routing().route(delivery.entry(), out);
+        }
+        work.push(feed.topic(), Insertion.APPEND, pollTask(lane));
+        return Decision.success(RECEIVED);
     }
 
     /** A partition's poll task: at most one unfinished per partition, by its dedup key. */
@@ -274,7 +326,7 @@ public final class Feeds implements Extension {
             return Decision.later(interval);
         }
         Bounded<E, C> bounded = bounded(feed);
-        CursorCodec<C> codec = feed.source().cursors();
+        CursorCodec<C> codec = feed.cursorSource().cursors();
         String partition = replay.partition();
         C to = codec.decode(replay.to());
         C next = codec.decode(replay.cursor());
@@ -283,7 +335,7 @@ public final class Feeds implements Extension {
         boolean more = false;
         if (!done) {
             int max = context.topicSetting(feed.topic(), PAGE_SIZE).orElse(feed.pageSize());
-            Page<E, C> page = Objects.requireNonNull(feed.source().read(partition, next, max), "page");
+            Page<E, C> page = Objects.requireNonNull(feed.cursorSource().read(partition, next, max), "page");
             boolean cut = false;
             for (E entry : page.entries()) {
                 C after = bounded.after(partition, entry);
@@ -324,6 +376,7 @@ public final class Feeds implements Extension {
 
     @SuppressWarnings("unchecked")
     private static <E, C> Bounded<E, C> bounded(Feed<E, C> feed) {
+        feed.cursorSource();
         if (!(feed.source() instanceof Bounded<?, ?> bounded)) {
             throw new UnsupportedOperationException("The source of feed " + feed.name() + " can't be replayed: it isn't Bounded");
         }
@@ -332,6 +385,7 @@ public final class Feeds implements Extension {
 
     @SuppressWarnings("unchecked")
     private static <C> TimeSeekable<C> timed(Feed<?, C> feed) {
+        feed.cursorSource();
         if (!(feed.source() instanceof TimeSeekable<?> timed)) {
             throw new UnsupportedOperationException("The source of feed " + feed.name() + " can't find a time: it isn't TimeSeekable");
         }
@@ -356,6 +410,12 @@ public final class Feeds implements Extension {
                             FeedState.audit(context.data(), completing.transaction(), feed.name(), context.clock().instant(), "replay finished",
                                 ended.get().partition(), id);
                         }
+                    }
+                } else if (feed.acknowledged()) {
+                    if (task.result() == TaskObserver.Result.SUCCEEDED) {
+                        FeedState.checkRunning(context.data(), completing.transaction(), feed.name(), task.identifier());
+                    } else if (task.result() == TaskObserver.Result.SUSPENDED) {
+                        FeedState.holdPause(context.data(), completing.transaction(), feed.name(), task.identifier());
                     }
                 } else if (task.result() == TaskObserver.Result.SUCCEEDED && output != null) {
                     FeedState.advance(context.data(), completing.transaction(), feed.name(), task.identifier(), output);
@@ -438,7 +498,7 @@ public final class Feeds implements Extension {
      */
     public void seek(String feed, String partition, String cursor) {
         Feed<?, ?> declared = declared(feed);
-        installed().seek(declared, checked(partition), recoded(declared.source().cursors(), cursor));
+        installed().seek(declared, checked(partition), recoded(declared.cursorSource().cursors(), cursor));
     }
 
     /** Moves a partition's cursor to this one; see {@link #seek(String, String, String)}. */
@@ -447,7 +507,7 @@ public final class Feeds implements Extension {
         if (declared != feed) {
             throw new IllegalArgumentException("This node declares another feed named " + feed.name());
         }
-        installed().seek(feed, checked(partition), feed.source().cursors().encode(cursor));
+        installed().seek(feed, checked(partition), feed.cursorSource().cursors().encode(cursor));
     }
 
     /** Moves a partition's cursor to its source's {@linkplain CursorSource#beginning beginning}, to read it all again. */
@@ -499,7 +559,7 @@ public final class Feeds implements Extension {
         if (declared(feed.name()) != feed) {
             throw new IllegalArgumentException("This node declares another feed named " + feed.name());
         }
-        CursorCodec<C> codec = feed.source().cursors();
+        CursorCodec<C> codec = feed.cursorSource().cursors();
         return installed().replay(feed, checked(partition), codec.encode(from), codec.encode(to));
     }
 
@@ -691,6 +751,7 @@ public final class Feeds implements Extension {
         }
 
         void seek(Feed<?, ?> feed, String partition, String cursor) {
+            feed.cursorSource();
             context.transact("Moving the cursor of partition " + partition + " of feed " + feed.name(), transaction -> {
                 String before = FeedState.read(context.data(), transaction, feed.name(), partition).cursor();
                 FeedState.seek(context.data(), transaction, feed.name(), partition, cursor);
@@ -702,17 +763,19 @@ public final class Feeds implements Extension {
         }
 
         <C> void resetToBeginning(Feed<?, C> feed, String partition) {
+            CursorSource<?, C> source = feed.cursorSource();
             C beginning;
             try {
-                beginning = feed.source().beginning(partition);
+                beginning = source.beginning(partition);
             } catch (Exception e) {
                 throw new IllegalStateException("Feed " + feed.name() + " can't say where partition " + partition + " begins", e);
             }
-            seek(feed, partition, feed.source().cursors().encode(beginning));
+            seek(feed, partition, feed.cursorSource().cursors().encode(beginning));
         }
 
         @SuppressWarnings("unchecked")
         <C> void resetToLatest(Feed<?, C> feed, String partition) {
+            feed.cursorSource();
             if (!(feed.source() instanceof SeeksToLatest<?> latest)) {
                 throw new UnsupportedOperationException("The source of feed " + feed.name() + " can't tell where it ends now");
             }
@@ -722,7 +785,7 @@ public final class Feeds implements Extension {
             } catch (Exception e) {
                 throw new IllegalStateException("Feed " + feed.name() + " can't say where partition " + partition + " ends", e);
             }
-            seek(feed, partition, feed.source().cursors().encode(end));
+            seek(feed, partition, feed.cursorSource().cursors().encode(end));
         }
 
         <C> void seekToTime(Feed<?, C> feed, String partition, Instant time) {
@@ -734,12 +797,12 @@ public final class Feeds implements Extension {
             } catch (Exception e) {
                 throw new IllegalStateException("Feed " + feed.name() + " can't find " + time + " in partition " + partition, e);
             }
-            seek(feed, partition, feed.source().cursors().encode(cursor));
+            seek(feed, partition, feed.cursorSource().cursors().encode(cursor));
         }
 
         <E, C> String replay(Feed<E, C> feed, String partition, String from, String to) {
             Bounded<E, C> bounded = bounded(feed);
-            CursorCodec<C> codec = feed.source().cursors();
+            CursorCodec<C> codec = feed.cursorSource().cursors();
             C start = codec.decode(Objects.requireNonNull(from, "from"));
             C end = codec.decode(Objects.requireNonNull(to, "to"));
             if (bounded.compare(partition, start, end) > 0) {
@@ -773,7 +836,7 @@ public final class Feeds implements Extension {
             } catch (Exception e) {
                 throw new IllegalStateException("Feed " + feed.name() + " can't find " + from + " or " + to + " in partition " + partition, e);
             }
-            CursorCodec<C> codec = feed.source().cursors();
+            CursorCodec<C> codec = feed.cursorSource().cursors();
             return replay(feed, partition, codec.encode(start), codec.encode(end));
         }
 
