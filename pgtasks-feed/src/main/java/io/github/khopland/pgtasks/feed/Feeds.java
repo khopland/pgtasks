@@ -244,12 +244,7 @@ public final class Feeds implements Extension {
         if (page.entries().isEmpty() && next.equals(from)) {
             return Decision.later(interval);
         }
-        Routing.Out out = new Routing.Out() {
-            @Override
-            public <P> void push(TopicRef<P> topic, Insertion insertion, Creation<P> creation) {
-                work.push(topic, insertion, creation);
-            }
-        };
+        Routing.Out out = stagedOn(work, null);
         for (E entry : page.entries()) {
             feed.routing().route(entry, out);
         }
@@ -284,17 +279,25 @@ public final class Feeds implements Extension {
             return Decision.later(interval);
         }
         acks.hold(work.id(), lane, received.stream().map(Delivery::receipt).toList());
-        Routing.Out out = new Routing.Out() {
-            @Override
-            public <P> void push(TopicRef<P> topic, Insertion insertion, Creation<P> creation) {
-                work.push(topic, insertion, creation);
-            }
-        };
+        Routing.Out out = stagedOn(work, null);
         for (Delivery<E, R> delivery : received) {
             feed.routing().route(delivery.entry(), out);
         }
         work.push(feed.topic(), Insertion.APPEND, pollTask(lane));
         return Decision.success(RECEIVED);
+    }
+
+    /**
+     * Where a poll's entries go: staged on its task, so they commit with its completion and the
+     * cursor it moves. A replay's carry the {@value #REPLAY_HEADER} header with its id.
+     */
+    private static Routing.Out stagedOn(Work<String> work, @Nullable String replay) {
+        return new Routing.Out() {
+            @Override
+            public <P> void push(TopicRef<P> topic, Insertion insertion, Creation<P> creation) {
+                work.push(topic, insertion, replay == null ? creation : creation.withHeader(REPLAY_HEADER, replay));
+            }
+        };
     }
 
     /** A partition's poll task: at most one unfinished per partition, by its dedup key. */
@@ -360,12 +363,7 @@ public final class Feeds implements Extension {
         if (entries.isEmpty() && !done && nextText.equals(replay.cursor())) {
             return Decision.later(interval);
         }
-        Routing.Out out = new Routing.Out() {
-            @Override
-            public <P> void push(TopicRef<P> topic, Insertion insertion, Creation<P> creation) {
-                work.push(topic, insertion, creation.withHeader(REPLAY_HEADER, id));
-            }
-        };
+        Routing.Out out = stagedOn(work, id);
         for (E entry : entries) {
             feed.routing().route(entry, out);
         }
@@ -648,10 +646,19 @@ public final class Feeds implements Extension {
             this.context = context;
         }
 
+        /**
+         * Opens every feed's source. If one can't be opened, those opened before it are closed: the
+         * start fails, and the engine runs no stop action for an extension whose start failed.
+         */
         void open() throws Exception {
-            for (Feed<?, ?> feed : feeds.values()) {
-                feed.source().open();
-                opened.add(feed.source());
+            try {
+                for (Feed<?, ?> feed : feeds.values()) {
+                    feed.source().open();
+                    opened.add(feed.source());
+                }
+            } catch (Exception | Error e) {
+                close();
+                throw e;
             }
         }
 

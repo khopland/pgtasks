@@ -262,6 +262,30 @@ applies itself.
   as stale and the tasks stayed active under a node no one would requeue. Such a claim now fails, as
   Postgres's foreign key already made it fail, and the node claims again once it has registered.
   `InMemoryTaskStore.claim` now declares `SQLException`, as `TaskStore.claim` does.
+- **Breaking (SPI):** `ClaimedTask.builder(...)` takes the claim number after the attempt, and
+  `ClaimedTask.claim()` returns it. `Completion` carries it: `Completion.of(ClaimedTask, Resolution)`,
+  `Completion.of(ActiveClaim, Resolution)` or `Completion.of(taskId, attempt, claim, Resolution)`
+  replace `Completion.of(taskId, attempt, Resolution)`. `ActiveClaim` gains a `claim` component
+  after `attempt`. A store fences completions and `noteError` by it.
+- `pgtasks-http`: an error the handler didn't expect, such as the database being down while the
+  dashboard read the overview, dropped the connection instead of answering 500: the answer was
+  sent after the exchange had been closed. It is now answered with 500 and the error, unless part
+  of the response had gone out already.
+- `PostgresNotifier`: a listener that threw was taken for a lost connection, so the notifier
+  reconnected, and the notifications after it, and those sent while it reconnected, were lost. It
+  now logs the failure and goes on listening. An `Error` no longer ends the listening thread while
+  `connected()` still says true; it reconnects as on any other failure.
+- Feeds: a source that failed to open left the sources of the feeds before it open, since the
+  engine runs no stop action for an extension whose start failed. They are now closed again.
+- `HttpByteLog` left a response body open, holding its connection, when a `206` answer's
+  `Content-Range` couldn't be read. Every answer's body is now closed however the read ends.
+> **Upgrading:** schema version 3 records `compatible_from = 3`: nodes of a schema 2 build would
+> claim without raising the claim number and restart extension data versions at 1, so stop them
+> before the first node of this release applies the migration.
+>
+> Schema version 4 records `compatible_from = 4`: a schema 3 node's claim doesn't see grouped
+> ready tasks (they left `queue_ready_idx`'s rows), and its pushes and completions would drop the
+> group. Stop every node of an earlier build before the first node of this release applies it.
 
 ## [0.3.0] - 2026-12-05
 
