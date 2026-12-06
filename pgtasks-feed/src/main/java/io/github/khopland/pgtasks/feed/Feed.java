@@ -10,7 +10,9 @@ import java.util.regex.Pattern;
 import io.github.khopland.pgtasks.Creation;
 import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.TopicRef;
+import io.github.khopland.pgtasks.feed.source.AckSource;
 import io.github.khopland.pgtasks.feed.source.CursorSource;
+import io.github.khopland.pgtasks.feed.source.FeedSource;
 
 import org.jspecify.annotations.Nullable;
 
@@ -32,7 +34,7 @@ import org.jspecify.annotations.Nullable;
  * {@code topics.feed.orders.concurrency}.
  *
  * @param <E> an entry of the feed
- * @param <C> the source's cursor
+ * @param <C> the source's cursor, or an {@link AckSource}'s receipt
  */
 public final class Feed<E, C> {
 
@@ -48,7 +50,7 @@ public final class Feed<E, C> {
     private static final Pattern NAME = Pattern.compile("[a-z0-9][a-z0-9_-]{0," + (MAX_NAME_LENGTH - 1) + "}");
 
     private final String name;
-    private final CursorSource<E, C> source;
+    private final FeedSource source;
     private final Routing<E> routing;
     private final List<TopicRef<?>> targets;
     private final int pageSize;
@@ -66,7 +68,7 @@ public final class Feed<E, C> {
     }
 
     /**
-     * Starts declaring a feed.
+     * Starts declaring a feed whose position pgtasks keeps.
      *
      * @param name   what the feed is known by, for good: its cursors are stored under it. Lowercase
      *               letters, digits, {@code -} and {@code _}, at most {@value #MAX_NAME_LENGTH}
@@ -76,14 +78,44 @@ public final class Feed<E, C> {
         return new Builder<>(name, source);
     }
 
+    /**
+     * Starts declaring a feed whose position its broker keeps, such as an SQS queue: what is
+     * received is acknowledged once its tasks have committed. It can be paused, but not moved.
+     *
+     * @param name   what the feed is known by, for good; as for {@link #builder(String, CursorSource)}
+     * @param source what it is received from
+     */
+    public static <E, R> Builder<E, R> builder(String name, AckSource<E, R> source) {
+        return new Builder<>(name, source);
+    }
+
     /** The feed's name. */
     public String name() {
         return name;
     }
 
-    /** What it is read from. */
-    public CursorSource<E, C> source() {
+    /** What it is read from: a {@link CursorSource} or an {@link AckSource}. */
+    public FeedSource source() {
         return source;
+    }
+
+    /** Whether its broker keeps its position: an {@link AckSource}. */
+    public boolean acknowledged() {
+        return source instanceof AckSource<?, ?>;
+    }
+
+    @SuppressWarnings("unchecked")
+    CursorSource<E, C> cursorSource() {
+        if (source instanceof CursorSource<?, ?> cursors) {
+            return (CursorSource<E, C>) cursors;
+        }
+        throw new UnsupportedOperationException("Feed " + name + " is received from an AckSource: its broker keeps its position, "
+            + "so it can't be moved or replayed");
+    }
+
+    @SuppressWarnings("unchecked")
+    AckSource<E, C> ackSource() {
+        return (AckSource<E, C>) source;
     }
 
     /** The topic its partitions are read through, {@code feed.<name>}, with one task per partition. */
@@ -134,13 +166,13 @@ public final class Feed<E, C> {
     public static final class Builder<E, C> {
 
         private final String name;
-        private final CursorSource<E, C> source;
+        private final FeedSource source;
         private final List<TopicRef<?>> targets = new ArrayList<>();
         private @Nullable Routing<E> routing;
         private int pageSize = DEFAULT_PAGE_SIZE;
         private Duration pollInterval = DEFAULT_POLL_INTERVAL;
 
-        private Builder(String name, CursorSource<E, C> source) {
+        private Builder(String name, FeedSource source) {
             this.name = Objects.requireNonNull(name, "name");
             this.source = Objects.requireNonNull(source, "source");
             if (!NAME.matcher(name).matches()) {

@@ -87,6 +87,18 @@ final class FeedState {
     }
 
     /**
+     * Checks, in a poll's completion, that the lane of an acknowledged feed wasn't paused while it
+     * received: the same promise a pause makes for a cursor's feed, that nothing commits after it.
+     *
+     * @throws FeedChanged if it was, so the completion rolls back and what was received is given back
+     */
+    static void checkRunning(ExtensionData data, StoreTransaction transaction, String feed, String lane) throws SQLException {
+        if (data.get(transaction, PAUSE + feed + "/" + lane).isPresent() || feedPaused(data, transaction, feed)) {
+            throw new FeedChanged("Lane " + lane + " of feed " + feed + " was paused while it received; what it received is given back");
+        }
+    }
+
+    /**
      * Holds a partition's pause while a poll that found it paused suspends, in the poll's
      * completion: a resume deletes the pause only after that commits, so its release finds the poll
      * suspended rather than still running.

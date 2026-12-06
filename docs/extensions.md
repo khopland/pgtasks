@@ -737,6 +737,27 @@ position you can hold fits: JSON Feed, Atom, Kafka offsets, a change log, a JSON
 Redis Streams read by id. A source that also implements `SeeksToLatest` lets operators skip to
 the end.
 
+A feed whose broker keeps the position, such as an SQS queue, implements `AckSource<E, R>`
+instead: `receive(lane, max)` returns `Delivery`s (a message and its receipt), `ack(lane, receipts)`
+deletes what was handed over, and `nack(lane, receipts)` gives back what wasn't. Declare it with
+`Feed.builder(name, ackSource)` like any feed. Its partitions are lanes: each is received from by
+one node at a time, so the number of lanes is how many receivers read the queue at once. Messages
+are acknowledged only once the tasks made from them have committed, and given back if that
+commit rolls back, the routing throws, or the node stops; a node that dies in between leaves them
+to come back after the broker's visibility timeout, which must be longer than a receive, push and
+commit take. Such a feed can be paused, but not moved or replayed. `pgtasks-feed-sqs` has
+`SqsSource` for Amazon SQS:
+
+```java
+SqsSource<Order> orders = SqsSource.builder(sqs, queueUrl)
+    .decode(message -> json.readValue(message.body(), Order.class))
+    .lanes(4)
+    .build();
+Feeds.of(Feed.builder("orders", orders)
+    .into(ORDERS, order -> Creation.of(order.id(), order).withDedupKey(order.id()))
+    .build());
+```
+
 - **One reader per partition.** Each feed has a topic of its own, `feed.<name>`, with one poll task
   per partition (`SINGULAR_BY_IDENTIFIER`, batches of one). Claiming spreads the partitions over
   the nodes, at most four of a feed's partitions at once per node unless
@@ -783,4 +804,6 @@ twice, and make handlers idempotent where an entry can come again after it was h
 pgtasks needs (oldest first, repeatable from a cursor, cursors that survive their codec, where
 entries end for a `Bounded` source, the past and the future for a `TimeSeekable` one, read whole
 and once through `Feeds` when a commit is lost), and `MemoryFeed`, a feed in memory for an
-application's tests.
+application's tests. `AckSourceTck` does the same for an `AckSource` (received, hidden until
+acknowledged, given back, back after the timeout with the same id, handed over once through
+`Feeds` when a commit is lost), and `MemoryQueue` is a queue in memory.

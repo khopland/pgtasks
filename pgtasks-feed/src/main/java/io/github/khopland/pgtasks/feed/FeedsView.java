@@ -71,9 +71,11 @@ final class FeedsView implements OperatorView {
             Set<String> actions = new LinkedHashSet<>();
             actions.add(status.pausedAt() != null ? "resume" : "pause");
             actions.add(status.feedPaused() ? "resume-feed" : "pause-feed");
-            actions.add("seek");
-            actions.add("beginning");
             Feed<?, ?> feed = declared.get(status.feed());
+            if (feed != null && !feed.acknowledged()) {
+                actions.add("seek");
+                actions.add("beginning");
+            }
             if (feed != null && feed.source() instanceof SeeksToLatest<?>) {
                 actions.add("latest");
             }
