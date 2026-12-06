@@ -16,13 +16,17 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.IntFunction;
 
+import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.Outcome;
+import io.github.khopland.pgtasks.PayloadCodec;
+import io.github.khopland.pgtasks.Pushed;
 import io.github.khopland.pgtasks.TaskStorageException;
 import io.github.khopland.pgtasks.TopicRef;
 import io.github.khopland.pgtasks.admin.FinishedQuery;
 import io.github.khopland.pgtasks.admin.NodeView;
 import io.github.khopland.pgtasks.admin.QueueState;
 import io.github.khopland.pgtasks.admin.TaskQuery;
+import io.github.khopland.pgtasks.admin.TaskSearch;
 import io.github.khopland.pgtasks.admin.TaskView;
 import io.github.khopland.pgtasks.admin.TopicSnapshot;
 import io.github.khopland.pgtasks.admin.TopicStatus;
@@ -36,7 +40,8 @@ import org.slf4j.LoggerFactory;
 
 /**
  * The operator's side of an engine, from {@link TaskEngine#admin()}: topics, tasks (searched,
- * released when suspended, run now, cancelled), dead letters and retention. Everything here reads or changes the store directly, so it works on a node that
+ * across every topic too, released when suspended, run now, cancelled, replayed), dead letters
+ * (revived, with an edited payload too, or discarded) and retention. Everything here reads or changes the store directly, so it works on a node that
  * only pushes, and acts on the whole cluster.
  * Failures are unchecked: {@link TaskStorageException} when the store fails,
  * {@link IllegalArgumentException} for a topic that doesn't exist.
@@ -203,6 +208,121 @@ public final class TaskAdmin {
     }
 
     /**
+     * Gives one dead letter a new payload and another round of attempts, in one transaction: for
+     * a task that failed on a bad field, fixed by hand. It keeps its payload type. See
+     * {@link #reviveWithPayload(String, long, String, String)}.
+     *
+     * @return whether it was revived: false if it isn't a dead letter of the topic
+     */
+    public boolean reviveWithPayload(String topic, long taskId, String payload) {
+        return reviveWithPayload(topic, taskId, payload, true, null);
+    }
+
+    /**
+     * Gives one dead letter a new payload and payload type, and another round of attempts, in one
+     * transaction: it becomes ready with its attempts and failures back at zero, as
+     * {@link #revive(String, Collection)} does, and runs with the new payload.
+     *
+     * <p>The payload is the text the store keeps, as the codec encoded it (as {@link TaskView#payload()}
+     * shows it). Before anything is written it is checked as a push's payload is, against
+     * {@link GlobalOptions#maxPayloadLength}, and decoded with the codec this node's handler of the
+     * topic uses, {@link io.github.khopland.pgtasks.PayloadCodec#decode(String, String)} with the
+     * payload type: a payload that doesn't decode is refused and nothing changes. So this node has
+     * to process the topic. A new payload type is for a payload rewritten to another version of
+     * the codec's format; null stores none.
+     *
+     * <p>Only a dead letter is taken: a suspended task hasn't failed, and is released as it is.
+     *
+     * @return whether it was revived: false if it isn't a dead letter of the topic
+     * @throws IllegalArgumentException if the payload can't be stored or doesn't decode, or the topic doesn't exist
+     * @throws IllegalStateException if this node doesn't process the topic, so it has no codec to check the payload with
+     */
+    public boolean reviveWithPayload(String topic, long taskId, String payload, @Nullable String payloadType) {
+        return reviveWithPayload(topic, taskId, payload, false, payloadType);
+    }
+
+    private boolean reviveWithPayload(String topic, long taskId, String payload, boolean keepType, @Nullable String payloadType) {
+        Objects.requireNonNull(topic, "topic");
+        Objects.requireNonNull(payload, "payload");
+        PayloadCodec<?> codec = engine.payloadCodec(topic).orElseThrow(() -> new IllegalStateException("This node doesn't process topic "
+            + topic + ", so it has no codec to check the new payload with: edit it on a node that does"));
+        engine.defaultTasks().checkStorable(topic, payload);
+        return Unchecked.call("Reviving task " + taskId + " of " + topic + " with a new payload", () -> {
+            int id = topicId(topic);
+            boolean revived = EngineCore.transact(store, transaction -> {
+                Optional<TaskView> found = store.find(transaction, taskId);
+                if (found.isEmpty() || !isDeadLetterOf(found.get(), topic)) {
+                    return false;
+                }
+                String type = keepType ? found.get().payloadType() : payloadType;
+                try {
+                    codec.decode(payload, type);
+                } catch (RuntimeException e) {
+                    throw new IllegalArgumentException("The new payload doesn't decode with the codec of " + topic
+                        + (type == null ? "" : " as payload type " + type) + ": "
+                        + Objects.requireNonNullElse(e.getMessage(), e.getClass().getSimpleName()), e);
+                }
+                return store.reviveWithPayload(transaction, id, taskId, payload, type);
+            });
+            if (revived) {
+                LOGGER.info("Revived task {} of {} with an edited payload", taskId, topic);
+                engine.wake(topic);
+            }
+            return revived;
+        });
+    }
+
+    private static boolean isDeadLetterOf(TaskView view, String topic) {
+        return !view.finished() && view.topic().equals(topic) && QueueState.DEAD_LETTER.label().equals(view.state());
+    }
+
+    /**
+     * Pushes a task again: a new task in the same topic with the original's identifier, payload,
+     * payload type, headers, reference and priority, as it is stored (the payload isn't decoded),
+     * for work that finished but has to run again, or a dead letter to run beside the original.
+     * It is the original's child in its workflow: its parent is the original, its root the
+     * original's root, so {@link #flow} shows the two together.
+     *
+     * <p>It is appended ({@link io.github.khopland.pgtasks.Insertion#APPEND}), ready at once, so it
+     * never supersedes or replaces a task already queued with the identifier, and waits behind
+     * them as the topic's ordering says. It has no dedup key, whatever the original had: the store
+     * doesn't keep a finished task's key, and the replay of a dead letter would otherwise be
+     * refused as a duplicate of it. Headers are copied as they are, extensions' too; push hooks
+     * and push observers aren't run, since nothing is pushed by application code.
+     *
+     * @return the new task's id
+     * @throws IllegalArgumentException if there is no such task
+     * @throws IllegalStateException if the task is unfinished and not a dead letter: it still runs
+     */
+    public long replay(long taskId) {
+        return Unchecked.call("Replaying task " + taskId, () -> {
+            TaskView original = find(taskId).orElseThrow(() -> new IllegalArgumentException("No task " + taskId));
+            if (!original.finished() && !QueueState.DEAD_LETTER.label().equals(original.state())) {
+                throw new IllegalStateException("Task " + taskId + " is " + original.state()
+                    + ": replay a finished or dead-lettered task, not one that will still run");
+            }
+            int id = topicId(original.topic());
+            Long root = original.rootId();
+            TaskStore.NewTask task = TaskStore.NewTask.builder(original.identifier())
+                .payload(original.payload(), original.payloadType())
+                .reference(original.reference())
+                .priority(original.priority())
+                .headers(original.headers())
+                .flow(original.id(), root != null ? root : original.id())
+                .build();
+            List<Pushed> pushed = EngineCore.transact(store,
+                transaction -> store.push(transaction, TaskStore.PushRequest.of(id, Insertion.APPEND, List.of(task))));
+            Long replayed = pushed.getFirst().id();
+            if (replayed == null) {
+                throw new IllegalStateException("Replaying task " + taskId + " stored no task: " + pushed.getFirst().status());
+            }
+            LOGGER.info("Replayed task {} of {} as task {}", taskId, original.topic(), replayed);
+            engine.wake(original.topic());
+            return replayed;
+        });
+    }
+
+    /**
      * Gives up on these dead letters: they finish as failed, kept as long as the topic's retention
      * for failed tasks says, and tasks they held back under an ordering run next.
      *
@@ -245,6 +365,18 @@ public final class TaskAdmin {
             int id = topicId(topic);
             return EngineCore.transact(store, transaction -> store.finished(transaction, id, query, limit));
         });
+    }
+
+    /**
+     * The tasks of every topic with a reference, an identifier or both, unfinished and finished
+     * alike (queued, in history, archived), highest id first, up to {@code limit}: to find what
+     * happened to one request or entity without knowing its topic. Page with
+     * {@link TaskSearch#before(long)} and the last id shown.
+     */
+    public List<TaskView> search(TaskSearch search, int limit) {
+        Objects.requireNonNull(search, "search");
+        checkLimit(limit);
+        return Unchecked.call("Searching every topic for " + search, () -> EngineCore.transact(store, transaction -> store.search(transaction, search, limit)));
     }
 
     /**

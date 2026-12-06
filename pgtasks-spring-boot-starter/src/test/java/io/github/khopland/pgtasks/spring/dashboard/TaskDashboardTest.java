@@ -10,6 +10,7 @@ import java.util.regex.Pattern;
 import io.github.khopland.pgtasks.Decision;
 import io.github.khopland.pgtasks.Tasks;
 import io.github.khopland.pgtasks.TopicRef;
+import io.github.khopland.pgtasks.engine.EngineFixture;
 import io.github.khopland.pgtasks.engine.TaskConfigurer;
 import io.github.khopland.pgtasks.engine.TaskEngine;
 import io.github.khopland.pgtasks.engine.TaskGlobals;
@@ -155,6 +156,7 @@ class TaskDashboardTest {
     @Test
     void every_route_the_page_calls_exists() throws Exception {
         long taskId = tasks.independently().push(WORK, "a", "payload").id();
+        EngineFixture.await("finished", Duration.ofSeconds(5), () -> engine.admin().find(taskId).orElseThrow().finished());
         String endpoint = json.readTree(get("/app/ops/tasks/config.json").body()).path("endpoint").asString();
 
         DashboardRoutes.callEvery((method, path, body) -> {

@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -43,6 +44,7 @@ import io.github.khopland.pgtasks.admin.NodeView;
 import io.github.khopland.pgtasks.admin.QueueCounts;
 import io.github.khopland.pgtasks.admin.QueueState;
 import io.github.khopland.pgtasks.admin.TaskQuery;
+import io.github.khopland.pgtasks.admin.TaskSearch;
 import io.github.khopland.pgtasks.admin.TaskView;
 import io.github.khopland.pgtasks.admin.TopicSnapshot;
 import io.github.khopland.pgtasks.spi.ExtensionEntry;
@@ -109,7 +111,7 @@ public final class PostgresTaskStore implements TaskStore {
     private final NamedSql flowQueued, flowHistory, flowArchive;
     private final NamedSql countQueue, activeClaims, settledClaims, purge, purgeAll, purgeAllArchive, snapshot, snapshots, claimPlanning;
     private final NamedSql lockWaiting, updateWaiting, updateWaitingByCaller;
-    private final NamedSql deadLetters, revive, discard, notifyReady, notifyChannel, lockTopic, topicHasTasks, deleteTopic;
+    private final NamedSql deadLetters, revive, reviveWithPayload, discard, notifyReady, notifyChannel, lockTopic, topicHasTasks, deleteTopic;
     private final NamedSql searchTasks, makeReady, cancel;
     private final NamedSql deleteDeadNodes, deregisterNode, listNodes;
     private final NamedSql lead, resign, setRetention, retention, setLastOutputRetention, lastOutputRetention, purgeIdentifierState;
@@ -568,6 +570,14 @@ public final class PostgresTaskStore implements TaskStore {
             SET state = 'ready', attempt = 0, run_at = NULL, failures = 0, first_failed_at = NULL, expiries = 0
             WHERE q.ctid = ANY (ARRAY(SELECT row FROM picked))
             RETURNING q.task_id
+            """);
+        // One dead letter by id: waits for its row lock, then re-checks the state, so a task that
+        // left the dead letters meanwhile is left alone. The update trigger wakes the topic's workers.
+        reviveWithPayload = sql("""
+            UPDATE pgtasks.queue q
+            SET state = 'ready', attempt = 0, run_at = NULL, failures = 0, first_failed_at = NULL, expiries = 0,
+                payload = :payload::text, payload_type = :payload_type::text
+            WHERE q.task_id = :id::bigint AND q.topic_id = :topic::integer AND q.state = 'dead_letter'
             """);
         discard = sql(pickDeadLetters + """
             , gone AS (
@@ -2244,6 +2254,20 @@ public final class PostgresTaskStore implements TaskStore {
     }
 
     @Override
+    public boolean reviveWithPayload(StoreTransaction transaction, int topicId, long taskId, String payload, @Nullable String payloadType)
+        throws SQLException {
+        Objects.requireNonNull(payload, "payload");
+        NamedSql.Parameters params = NamedSql.parameters()
+            .set("id", taskId)
+            .set("topic", topicId)
+            .set("payload", payload)
+            .set("payload_type", payloadType);
+        try (PreparedStatement statement = reviveWithPayload.prepare(transaction.connection(), params)) {
+            return statement.executeUpdate() > 0;
+        }
+    }
+
+    @Override
     public List<TaskView> discardTasks(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException {
         List<TaskView> discarded = readViewsList(transaction.connection(), discard, query(query, topicId, limit));
         if (!discarded.isEmpty()) {
@@ -2283,6 +2307,67 @@ public final class PostgresTaskStore implements TaskStore {
             .sorted(query.comparator())
             .limit(effectiveLimit)
             .toList();
+    }
+
+    @Override
+    public List<TaskView> search(StoreTransaction transaction, TaskSearch search, int limit) throws SQLException {
+        if (limit < 1) {
+            return List.of();
+        }
+        NamedSql.Parameters params = NamedSql.parameters().set("before", search.beforeId()).set("limit", limit);
+        if (search.identifier() != null) {
+            params.set("identifier", search.identifier());
+        }
+        if (search.reference() != null) {
+            params.set("reference", search.reference());
+        }
+        Connection connection = transaction.connection();
+        Map<Long, TaskView> byId = new TreeMap<>(Comparator.reverseOrder());
+        readViews(connection, searchSql("queue", search), params, byId);
+        readViews(connection, searchSql("task", search), params, byId);
+        readViews(connection, searchSql("task_archive", search), params, byId);
+        return byId.values().stream().limit(limit).toList();
+    }
+
+    /**
+     * One table's part of a {@link #search}. Every topic's id is named, so the per-topic indexes on
+     * identifier and reference find the rows, one descent per topic, without an index of their own:
+     * a search reads the matching rows and the topics, whatever else the tables hold.
+     * Only the conditions the search sets are written, so a generic plan uses those indexes too.
+     */
+    private NamedSql searchSql(String table, TaskSearch search) {
+        boolean queue = table.equals("queue");
+        String alias = queue ? "q" : "t";
+        // "+ 0" keeps the order and the cursor off the primary key: walked backward under a
+        // LIMIT, it reads every task of every topic when the statistics say the table is empty.
+        String id = queue ? "q.task_id + 0" : "t.id + 0";
+        StringBuilder builder = new StringBuilder(queue ? """
+            SELECT tp.name AS topic, q.task_id AS id, q.identifier, q.state::text AS state, false AS finished,
+                   q.attempt, q.run_at, q.priority, q.node_id, q.failures, q.first_failed_at,
+                   q.reference, q.parent_id, q.root_id, q.payload, q.payload_type, NULL::text AS output,
+                   q.error::text AS error, NULL::text AS previous_outcome, q.created_at, NULL::timestamptz AS completed_at,
+                   q.headers::text AS headers, q.expires_at
+            FROM pgtasks.queue q
+            """ : """
+            SELECT tp.name AS topic, t.id, t.identifier, t.outcome::text AS state, true AS finished,
+                   t.attempts AS attempt, NULL::timestamptz AS run_at, 0 AS priority, NULL::integer AS node_id,
+                   0 AS failures, NULL::timestamptz AS first_failed_at,
+                   t.reference, t.parent_id, t.root_id, t.payload, t.payload_type, t.output,
+                   t.error::text AS error, t.previous_outcome::text AS previous_outcome, t.created_at, t.completed_at,
+                   t.headers::text AS headers, NULL::timestamptz AS expires_at
+            FROM pgtasks.""" + table + " t\n");
+        builder.append("JOIN pgtasks.topic tp ON tp.id = ").append(alias).append(".topic_id\n");
+        builder.append("WHERE ").append(alias).append(".topic_id = ANY (ARRAY(SELECT id FROM pgtasks.topic))\n");
+        if (search.identifier() != null) {
+            builder.append("  AND ").append(alias).append(".identifier = :identifier::text\n");
+        }
+        if (search.reference() != null) {
+            builder.append("  AND ").append(alias).append(".reference = :reference::text\n");
+        }
+        builder.append("  AND ").append(id).append(" < :before::bigint\n");
+        builder.append("ORDER BY ").append(id).append(" DESC\n");
+        builder.append("LIMIT :limit::integer\n");
+        return sql(builder.toString());
     }
 
     private NamedSql finishedSql(String table, FinishedQuery query) {

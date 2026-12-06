@@ -18,6 +18,7 @@ import io.github.khopland.pgtasks.Decision;
 import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.Tasks;
 import io.github.khopland.pgtasks.TopicRef;
+import io.github.khopland.pgtasks.engine.EngineFixture;
 import io.github.khopland.pgtasks.engine.Retry;
 import io.github.khopland.pgtasks.engine.TaskConfigurer;
 import io.github.khopland.pgtasks.engine.TaskEngine;
@@ -160,6 +161,28 @@ class TaskDashboardApiAuthAndAuditTest {
         }
         HttpResponse<String> response = http.send(request.build(), HttpResponse.BodyHandlers.ofString());
         return new Response(response.statusCode(), response.body().isEmpty() ? null : json.readTree(response.body()));
+    }
+
+    @Test
+    @DisplayName("Dashboard API replays and searches tasks, and refuses payload edits while values are hidden")
+    void dashboard_api_replays_searches_and_refuses_blind_payload_edits() throws Exception {
+        long done = tasks.independently().push(WORK, Insertion.APPEND, Creation.of("r-1", "ok").withReference("req-dash")).id();
+        EngineFixture.await("succeeded", Duration.ofSeconds(5), () -> engine.admin().find(done).orElseThrow().finished());
+
+        assertThat(send("POST", "/admin/pgtasks/api/tasks/" + done + "/replay", "{}", "alice", "OPS_READ").status()).isEqualTo(403);
+        Response replayed = send("POST", "/admin/pgtasks/api/tasks/" + done + "/replay", "{}", "bob", "OPS_WRITE");
+        assertThat(replayed.status()).isEqualTo(200);
+        long copy = replayed.body().path("replayed").asLong();
+        assertThat(send("POST", "/admin/pgtasks/api/tasks/" + done + "/revive-with-payload", "{\"payload\": \"x\"}", "bob", "OPS_WRITE")
+            .status()).as("values are hidden from everyone here").isEqualTo(403);
+
+        Response found = send("GET", "/admin/pgtasks/api/tasks?reference=req-dash", null, "alice", "OPS_READ");
+        assertThat(found.status()).isEqualTo(200);
+        assertThat(found.body().path("tasks").findValuesAsString("id")).containsExactly(String.valueOf(copy), String.valueOf(done));
+
+        assertThat(app.events).extracting(TaskAuditEvent::action).containsExactly("replay", "replay", "revive-with-payload");
+        assertThat(app.events).extracting(TaskAuditEvent::allowed).containsExactly(false, true, false);
+        assertThat(app.events).extracting(TaskAuditEvent::operation).containsOnly(TaskOperation.MUTATE_TASKS);
     }
 
     @Test

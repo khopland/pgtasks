@@ -26,6 +26,7 @@ import io.github.khopland.pgtasks.admin.FinishedQuery;
 import io.github.khopland.pgtasks.admin.NodeView;
 import io.github.khopland.pgtasks.admin.QueueCounts;
 import io.github.khopland.pgtasks.admin.TaskQuery;
+import io.github.khopland.pgtasks.admin.TaskSearch;
 import io.github.khopland.pgtasks.admin.TaskView;
 import io.github.khopland.pgtasks.admin.TopicSnapshot;
 
@@ -515,6 +516,19 @@ public interface TaskStore {
     List<Long> revive(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException;
 
     /**
+     * Replaces one dead letter's payload and payload type and revives it, as {@link #revive} does,
+     * in the same write: it becomes ready with its attempts and failures back at zero, and runs
+     * with the new payload. The caller has checked the payload; the store writes it as given. Only
+     * a dead letter of the topic is taken: a task in any other state, of another topic, or gone,
+     * is left as it is. Unlike the bulk actions it waits for a row another transaction holds
+     * locked, and wakes the topic's workers once it commits.
+     *
+     * @return whether the task was a dead letter of the topic, and now is ready with the new payload
+     */
+    boolean reviveWithPayload(StoreTransaction transaction, int topicId, long taskId, String payload, @Nullable String payloadType)
+        throws SQLException;
+
+    /**
      * Gives up on the matching dead letters: they leave the queue and finish as failed (written
      * to history unless the topic configures {@code Retention.none()} for {@link Outcome#FAILED}).
      * Tasks they held back under an ordering run next. Only dead letters are taken, whatever states
@@ -538,6 +552,14 @@ public interface TaskStore {
      * outcome, and is not in the queue.
      */
     List<TaskView> finished(StoreTransaction transaction, int topicId, FinishedQuery query, int limit) throws SQLException;
+
+    /**
+     * The tasks of every topic that match the search, unfinished and finished alike (queued, in
+     * history and archived, as {@link #flow} reads them), highest id first, up to {@code limit}. A
+     * task is shown once, as {@link #find} would show it. The search names a reference or an
+     * identifier, so the store can find them by its per-topic indexes.
+     */
+    List<TaskView> search(StoreTransaction transaction, TaskSearch search, int limit) throws SQLException;
 
     /**
      * Makes the matching suspended tasks ready, the lowest ids first, keeping their attempts and

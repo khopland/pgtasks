@@ -11,6 +11,7 @@ import io.github.khopland.pgtasks.Retention;
 import io.github.khopland.pgtasks.SchemaMode;
 import io.github.khopland.pgtasks.admin.FinishedQuery;
 import io.github.khopland.pgtasks.admin.TaskQuery;
+import io.github.khopland.pgtasks.admin.TaskSearch;
 import io.github.khopland.pgtasks.admin.TaskView;
 import io.github.khopland.pgtasks.spi.TaskStore;
 import io.github.khopland.pgtasks.test.PostgresDatabase;
@@ -169,6 +170,10 @@ class PartitionedHistoryTest {
             assertThat(reader.find(tx, regFail)).isPresent().get().extracting(TaskView::identifier).isEqualTo("reg-fail");
             assertThat(reader.find(tx, auditOk)).isPresent().get().extracting(TaskView::identifier).isEqualTo("audit-ok");
             assertThat(reader.flow(tx, regFail, 10)).extracting(TaskView::id).containsExactly(regFail);
+            assertThat(reader.search(tx, TaskSearch.byIdentifier("reg-fail"), 10)).as("a search reads the archive too")
+                .extracting(TaskView::id).containsExactly(regFail);
+            assertThat(reader.search(tx, TaskSearch.byIdentifier("reg-fail-recent"), 10)).as("and the partitioned history")
+                .extracting(TaskView::id).containsExactly(recentRegFail);
             assertThat(reader.finished(tx, regular, FinishedQuery.ALL, 10)).extracting(TaskView::id)
                 .containsExactly(recentRegFail, regFail);
             assertThat(reader.deleteTopic(tx, audit)).as("default-config node refuses to delete topic with archived rows").isFalse();

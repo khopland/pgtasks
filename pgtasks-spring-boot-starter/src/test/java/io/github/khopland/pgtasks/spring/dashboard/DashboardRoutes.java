@@ -5,6 +5,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -47,8 +48,12 @@ final class DashboardRoutes {
 
     /**
      * Calls every route against an endpoint and expects success. The app has topic {@code work},
-     * an empty topic {@code scratch} to delete, and the {@link ParkedTopics} extension. A route
-     * added to the script without an example here fails.
+     * an empty topic {@code scratch} to delete, and the {@link ParkedTopics} extension; the task
+     * has finished. A route added to the script without an example here fails.
+     *
+     * <p>Editing a payload is the one route answered otherwise: the finished task isn't a dead
+     * letter (409), or the endpoint hides values, so no one may edit one (403). Either answer
+     * comes from the route's own checks, so the route exists.
      */
     static void callEvery(Sender http, String endpoint, long taskId) throws Exception {
         Map<String, String[]> examples = new LinkedHashMap<>();
@@ -67,8 +72,12 @@ final class DashboardRoutes {
         examples.put("deleteTopic", new String[] {"topic=scratch", null, null});
         examples.put("pause", new String[] {"topic=work", null, "{}"});
         examples.put("resume", new String[] {"topic=work", null, "{}"});
+        examples.put("search", new String[] {"", "reference=nobody&limit=10", null});
         examples.put("task", new String[] {"id=" + taskId, null, null});
         examples.put("flow", new String[] {"id=" + taskId, "limit=50", null});
+        examples.put("reviveWithPayload", new String[] {"id=" + taskId, null, "{\"payload\": \"edited\"}"});
+        examples.put("replay", new String[] {"id=" + taskId, null, "{}"});
+        Map<String, Set<Integer>> otherwise = Map.of("reviveWithPayload", Set.of(403, 409));
         examples.put("extension", new String[] {"view=parking", null, null});
         examples.put("extensionAction", new String[] {"view=parking&action=park", null, "{\"topic\": \"work\"}"});
 
@@ -86,7 +95,11 @@ final class DashboardRoutes {
             assertThat(path).as(route.getKey()).doesNotContain("{");
             String answer = http.send(route.getValue()[0], endpoint + path + (example[1] == null ? "" : "?" + example[1]), example[2]);
             int status = Integer.parseInt(answer.substring(0, 3));
-            assertThat(status).as(route.getKey() + " " + route.getValue()[0] + " " + path + ": " + answer).isBetween(200, 299);
+            if (otherwise.containsKey(route.getKey())) {
+                assertThat(status).as(route.getKey() + " " + route.getValue()[0] + " " + path + ": " + answer).isIn(otherwise.get(route.getKey()));
+            } else {
+                assertThat(status).as(route.getKey() + " " + route.getValue()[0] + " " + path + ": " + answer).isBetween(200, 299);
+            }
         }
     }
 }

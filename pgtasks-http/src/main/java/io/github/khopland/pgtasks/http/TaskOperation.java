@@ -14,13 +14,16 @@ public enum TaskOperation {
     /** Reading a topic's status, settings, dead letters, unfinished tasks, or finished history. */
     READ_TOPIC,
 
-    /** Reading a single task by id or its workflow flow. */
+    /** Reading a single task by id, its workflow flow, or a search of every topic's tasks ({@code GET /tasks}). */
     READ_TASK,
 
     /** Reading sensitive task values: payloads, outputs, header values and error messages or stack traces. */
     READ_VALUES,
 
-    /** Mutating tasks on a topic ({@code revive}, {@code discard}, {@code release}, {@code run-now}, {@code cancel}). */
+    /**
+     * Mutating tasks on a topic ({@code revive}, {@code discard}, {@code release}, {@code run-now}, {@code cancel}),
+     * or one task of it ({@code revive-with-payload}, which also takes {@link #READ_VALUES}, and {@code replay}).
+     */
     MUTATE_TASKS,
 
     /** Mutating topic state or history ({@code pause}, {@code resume}, {@code purge}, {@code delete}). */

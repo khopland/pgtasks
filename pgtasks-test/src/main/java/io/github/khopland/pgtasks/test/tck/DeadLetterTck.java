@@ -101,6 +101,52 @@ public abstract class DeadLetterTck extends StoreTck {
     }
 
     @Test
+    void a_dead_letter_revived_with_a_new_payload_runs_with_it_and_starts_its_attempts_again() throws SQLException {
+        StoreFixture fixture = setUp();
+        long id = StoreFixture.id(fixture.push(topic, Insertion.APPEND, TaskStore.NewTask.builder("a")
+            .payload("{\"amount\":\"x\"}", "v1").reference("order-7").build()).getFirst());
+        ClaimedTask claimed = fixture.claim(topic, node).getFirst();
+        fixture.complete(topic, node, claimed, StoreFixture.deadLetter());
+
+        boolean taken = fixture.inTransaction(transaction -> fixture.store().reviveWithPayload(transaction, topic, id, "{\"amount\":7}", "v2"));
+        assertThat(taken).isTrue();
+
+        TaskView revived = fixture.view(id).orElseThrow();
+        assertThat(revived.state()).isEqualTo("ready");
+        assertThat(revived.payload()).isEqualTo("{\"amount\":7}");
+        assertThat(revived.payloadType()).isEqualTo("v2");
+        assertThat(revived.reference()).as("only the payload changes").isEqualTo("order-7");
+        assertThat(revived.failures()).isZero();
+        assertThat(revived.firstFailedAt()).isNull();
+        ClaimedTask again = fixture.claim(topic, node).getFirst();
+        assertThat(again.id()).isEqualTo(id);
+        assertThat(again.attempt()).isEqualTo(1);
+        assertThat(again.payload()).isEqualTo("{\"amount\":7}");
+        assertThat(again.payloadType()).isEqualTo("v2");
+    }
+
+    @Test
+    void reviving_with_a_new_payload_takes_only_a_dead_letter_of_the_topic() throws SQLException {
+        StoreFixture fixture = setUp();
+        int other = fixture.topic("other");
+        long queued = fixture.push(topic, "queued");
+        long elsewhere = deadLetter(fixture, other, "elsewhere");
+        long done = fixture.push(topic, "done");
+        fixture.complete(topic, node, fixture.claim(topic, node).stream().filter(task -> task.id() == done).findFirst().orElseThrow(),
+            StoreFixture.succeeded());
+
+        for (long id : List.of(queued, elsewhere, done, 999_999L)) {
+            boolean revived = fixture.inTransaction(transaction -> fixture.store().reviveWithPayload(transaction, topic, id, "new", null));
+            assertThat(revived).as("task %d", id).isFalse();
+        }
+
+        assertThat(fixture.view(queued).orElseThrow().payload()).isNotEqualTo("new");
+        assertThat(fixture.state(elsewhere)).isEqualTo("dead_letter");
+        assertThat(fixture.view(elsewhere).orElseThrow().payload()).isNotEqualTo("new");
+        assertThat(fixture.view(done).orElseThrow().payload()).isNotEqualTo("new");
+    }
+
+    @Test
     void dead_letters_are_found_by_error_by_when_they_first_failed_and_after_an_id() throws SQLException {
         StoreFixture fixture = setUp();
         long gaveUp = deadLetter(fixture, topic, "a");

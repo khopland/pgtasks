@@ -1,9 +1,13 @@
 package io.github.khopland.pgtasks.http;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -22,6 +26,7 @@ import io.github.khopland.pgtasks.admin.NodeView;
 import io.github.khopland.pgtasks.admin.QueueCounts;
 import io.github.khopland.pgtasks.admin.QueueState;
 import io.github.khopland.pgtasks.admin.TaskQuery;
+import io.github.khopland.pgtasks.admin.TaskSearch;
 import io.github.khopland.pgtasks.admin.TaskView;
 import io.github.khopland.pgtasks.admin.TopicStatus;
 import io.github.khopland.pgtasks.engine.EffectiveSettings;
@@ -123,6 +128,7 @@ public final class OperatorApi {
         Objects.requireNonNull(body, "body");
         return switch (method + " " + segments.size()) {
             case "GET 0" -> overview(caller);
+            case "GET 1" -> search(segments.get(0), query, caller);
             case "GET 2" -> read(segments.get(0), segments.get(1), caller);
             case "GET 3" -> readPart(segments.get(0), segments.get(1), segments.get(2), query, caller);
             case "POST 3" -> act(segments.get(0), segments.get(1), segments.get(2), body, caller);
@@ -167,6 +173,63 @@ public final class OperatorApi {
             body.put("settings", settings);
         }
         body.put("canMutate", canMutate(effective));
+        return OperatorResponse.ok(body);
+    }
+
+    /**
+     * {@code GET /tasks?reference=&identifier=&before=&limit=}: the tasks of every topic with a
+     * reference, an identifier or both, unfinished and finished alike, highest id first. Tasks of
+     * topics the caller may not read are left out; {@code next} is the {@code before} of the next page.
+     */
+    public OperatorResponse search(String kind, Map<String, String> query, @Nullable OperatorCaller caller) {
+        if (!kind.equals("tasks")) {
+            return notFound();
+        }
+        OperatorCaller effective = effectiveCaller(caller);
+        String reference = blankToNull(query.get("reference"));
+        String identifier = blankToNull(query.get("identifier"));
+        Map<String, Object> auditParams = new LinkedHashMap<>();
+        putIfPresent(auditParams, "reference", reference);
+        putIfPresent(auditParams, "identifier", identifier);
+        if (!authorizeRead(TaskOperationRequest.readTask(null), effective, "search", auditParams)) {
+            return forbidden();
+        }
+        if (reference == null && identifier == null) {
+            return badRequest("Search by \"reference\", \"identifier\", or both");
+        }
+        Integer rawLimit;
+        Long before;
+        try {
+            rawLimit = intValue(query.get("limit"), "limit");
+            before = longValue(query.get("before"), "before");
+        } catch (IllegalArgumentException e) {
+            return badRequest(e.getMessage());
+        }
+        TaskSearch search = (reference != null ? TaskSearch.byReference(reference) : TaskSearch.byIdentifier(Objects.requireNonNull(identifier)))
+            .withIdentifier(identifier).withReference(reference);
+        if (before != null) {
+            if (before < 1) {
+                return badRequest("before is a task id, at least 1");
+            }
+            search = search.before(before);
+        }
+        int size = rawLimit == null ? DEFAULT_PAGE : Math.clamp(rawLimit, 1, 500);
+        List<TaskView> fetched = engine.admin().search(search, size + 1);
+        boolean hasMore = fetched.size() > size;
+        List<TaskView> page = hasMore ? fetched.subList(0, size) : fetched;
+        Map<String, Boolean> readableTopics = new LinkedHashMap<>();
+        Map<String, Boolean> valueTopics = new LinkedHashMap<>();
+        List<Map<String, Object>> tasks = new ArrayList<>();
+        for (TaskView each : page) {
+            if (!readableTopics.computeIfAbsent(each.topic(), t -> authorizer.isAllowed(TaskOperationRequest.readTask(t), effective))) {
+                continue;
+            }
+            boolean shown = valueTopics.computeIfAbsent(each.topic(), t -> authorizer.isAllowed(TaskOperationRequest.readValues(t), effective));
+            tasks.add(task(each, shown));
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("tasks", tasks);
+        body.put("next", hasMore ? page.getLast().id() : null);
         return OperatorResponse.ok(body);
     }
 
@@ -324,10 +387,13 @@ public final class OperatorApi {
         return OperatorResponse.ok(body);
     }
 
-    /** {@code POST /topics/{topic}/{action}} or {@code /extensions/{view}/{action}}. */
+    /** {@code POST /topics/{topic}/{action}}, {@code /tasks/{id}/{action}} or {@code /extensions/{view}/{action}}. */
     public OperatorResponse act(String kind, String name, String action, Map<String, Object> body,
                                 @Nullable OperatorCaller caller) {
         OperatorCaller effective = effectiveCaller(caller);
+        if (kind.equals("tasks")) {
+            return taskAction(name, action, body, effective);
+        }
         if (kind.equals("extensions")) {
             Map<String, String> params;
             try {
@@ -422,6 +488,104 @@ public final class OperatorApi {
         }
         emitAudit(new TaskAuditEvent(Instant.now(), effective.actor(), request.operation(), name, action, auditParams, true, Map.copyOf(out)));
         return OperatorResponse.ok(out);
+    }
+
+    /**
+     * {@code POST /tasks/{id}/revive-with-payload} ({@code {"payload": "...", "payloadType": "..."}},
+     * the type kept when left out) or {@code /tasks/{id}/replay} ({@code {}}): one task's
+     * mutations, authorized as {@link TaskOperation#MUTATE_TASKS} on its topic. Editing a payload
+     * also takes {@link TaskOperation#READ_VALUES}: a caller who can't see payloads can't rewrite
+     * one. The audit record never holds a payload: it says one was edited, with the SHA-256 and
+     * length of the old and the new.
+     */
+    private OperatorResponse taskAction(String idText, String action, Map<String, Object> body, OperatorCaller caller) {
+        if (!action.equals("revive-with-payload") && !action.equals("replay")) {
+            return notFound();
+        }
+        Optional<TaskView> found = number(idText).flatMap(engine.admin()::find);
+        @Nullable String topic = found.map(TaskView::topic).orElse(null);
+        TaskOperationRequest request = topic == null
+            ? TaskOperationRequest.of(TaskOperation.MUTATE_TASKS).withAction(action)
+            : TaskOperationRequest.mutateTasks(topic, action);
+        Map<String, Object> auditParams = new LinkedHashMap<>();
+        auditParams.put("id", idText);
+        boolean edit = action.equals("revive-with-payload");
+        Object payload = body.get("payload");
+        boolean newType = body.containsKey("payloadType");
+        Object payloadType = body.get("payloadType");
+        if (edit) {
+            auditParams.put("payloadEdited", true);
+            found.map(TaskView::payload).ifPresent(old -> {
+                auditParams.put("previousPayloadSha256", sha256(old));
+                auditParams.put("previousPayloadLength", old.length());
+            });
+            if (payload instanceof String text) {
+                auditParams.put("payloadSha256", sha256(text));
+                auditParams.put("payloadLength", text.length());
+            }
+            if (newType) {
+                auditParams.put("payloadTypeChanged", true);
+                if (payloadType != null) {
+                    auditParams.put("payloadType", String.valueOf(payloadType));
+                }
+            }
+        }
+        boolean allowed = authorizer.isAllowed(request, caller)
+            && (!edit || authorizer.isAllowed(TaskOperationRequest.readValues(topic), caller));
+        if (!allowed) {
+            emitAudit(new TaskAuditEvent(Instant.now(), caller.actor(), TaskOperation.MUTATE_TASKS, topic, action, auditParams, false, "forbidden"));
+            return forbidden();
+        }
+        if (found.isEmpty()) {
+            return notFound();
+        }
+        TaskView task = found.get();
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("topic", task.topic());
+        out.put("action", action);
+        out.put("id", task.id());
+        try {
+            if (edit) {
+                if (!(payload instanceof String text)) {
+                    return badRequest("payload is the new payload's text, as the store keeps it: a JSON string");
+                }
+                if (payloadType != null && !(payloadType instanceof String)) {
+                    return badRequest("payloadType is a string, or null for none");
+                }
+                boolean revived = newType
+                    ? engine.admin().reviveWithPayload(task.topic(), task.id(), text, (String) payloadType)
+                    : engine.admin().reviveWithPayload(task.topic(), task.id(), text);
+                if (!revived) {
+                    Map<String, Object> failure = error("Task " + task.id() + " is not a dead letter of " + task.topic());
+                    emitAudit(new TaskAuditEvent(Instant.now(), caller.actor(), TaskOperation.MUTATE_TASKS, task.topic(), action, auditParams,
+                        true, failure));
+                    return OperatorResponse.of(CONFLICT, failure);
+                }
+                out.put("revived", true);
+            } else {
+                out.put("replayed", engine.admin().replay(task.id()));
+            }
+        } catch (IllegalArgumentException e) {
+            // The message may quote the new payload: the caller sent it, the audit record doesn't keep it.
+            emitAudit(new TaskAuditEvent(Instant.now(), caller.actor(), TaskOperation.MUTATE_TASKS, task.topic(), action, auditParams,
+                true, error(edit ? "the payload was refused" : "refused")));
+            return badRequest(e.getMessage());
+        } catch (IllegalStateException e) {
+            Map<String, Object> failure = error(e.getMessage());
+            emitAudit(new TaskAuditEvent(Instant.now(), caller.actor(), TaskOperation.MUTATE_TASKS, task.topic(), action, auditParams, true, failure));
+            return OperatorResponse.of(CONFLICT, failure);
+        }
+        emitAudit(new TaskAuditEvent(Instant.now(), caller.actor(), TaskOperation.MUTATE_TASKS, task.topic(), action, auditParams, true,
+            Map.copyOf(out)));
+        return OperatorResponse.ok(out);
+    }
+
+    private static String sha256(String text) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("Every Java platform has SHA-256", e);
+        }
     }
 
     /** {@code DELETE /topics/{topic}}: deletes a topic no longer used, with its history (409 while it has unfinished tasks). */

@@ -205,8 +205,10 @@ class TaskAutoConfigurationTest {
             .run(context -> {
                 assertThat(context).hasNotFailed();
                 context.getBean(Tasks.class).independently().push(NOTIFY, "anna", "hello");
+                // The handler records the payload before the batch commits; wait for the completed row itself.
                 EngineFixture.await("woken through shop_tasks_ready, not by polling", Duration.ofSeconds(5),
-                    () -> context.getBean(Modules.class).handled.contains("hello"));
+                    () -> database.count("SELECT count(*) FROM shop_tasks.task") > 0);
+                assertThat(context.getBean(Modules.class).handled).containsExactly("hello");
                 assertThat(database.rows("SELECT payload FROM shop_tasks.task")).containsExactly(List.of("hello"));
                 assertThat(database.count("SELECT count(*) FROM pg_namespace WHERE nspname = 'pgtasks'")).isZero();
             });

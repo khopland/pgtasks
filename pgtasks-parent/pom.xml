@@ -428,6 +428,9 @@
               (<exclude>io.github.khopland.pgtasks.Foo#bar(java.lang.String)</exclude>).
             -->
             <excludes>
+              <exclude>io.github.khopland.pgtasks.spi.TaskStore#reviveWithPayload(io.github.khopland.pgtasks.spi.StoreTransaction,int,long,java.lang.String,java.lang.String)</exclude>
+              <exclude>io.github.khopland.pgtasks.spi.TaskStore#search(io.github.khopland.pgtasks.spi.StoreTransaction,io.github.khopland.pgtasks.admin.TaskSearch,int)</exclude>
+              <exclude>io.github.khopland.pgtasks.spring.TaskEndpoint#act(java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.util.Map,org.springframework.boot.actuate.endpoint.SecurityContext)</exclude>
               <exclude>io.github.khopland.pgtasks.Decision$Failed#Decision$Failed(java.lang.String,java.lang.Throwable)</exclude>
               <exclude>io.github.khopland.pgtasks.engine.Retry#deadLetterAt()</exclude>
               <exclude>io.github.khopland.pgtasks.engine.Retry#notCounting()</exclude>

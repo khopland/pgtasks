@@ -117,6 +117,7 @@ class TaskDashboardApiTest {
     @Test
     void every_route_the_page_calls_exists() throws Exception {
         long taskId = tasks.independently().push(WORK, "a", "payload").id();
+        EngineFixture.await("finished", Duration.ofSeconds(5), () -> engine.admin().find(taskId).orElseThrow().finished());
         DashboardRoutes.callEvery((method, path, body) -> {
             Response response = send(method, path, body);
             return response.status() + " " + response.body();
