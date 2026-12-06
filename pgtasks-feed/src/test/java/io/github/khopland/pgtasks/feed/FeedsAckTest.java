@@ -114,9 +114,12 @@ class FeedsAckTest {
     void a_lost_commit_gives_the_messages_back_and_they_are_handed_over_once(TaskStore store) throws Exception {
         ListQueue queue = new ListQueue(1, 60_000);
         Feeds feeds = Feeds.of(feed(queue));
+        // Sent first, so the first poll's completion, the one thrown away, holds messages to give
+        // back: one that received nothing has nothing to give back, and its task can go on to
+        // read everything with no completion thrown away.
+        List<String> sent = queue.send("m", 25);
         start(store, "node-a", feeds, true);
 
-        List<String> sent = queue.send("m", 25);
         await("every message acknowledged", () -> queue.size() == 0);
         await("every message", () -> received.size() >= 25);
         settle();
