@@ -56,8 +56,6 @@ class FairnessGroupsTest {
     @EnumSource(value = Ordering.class, names = {"FIFO", "SINGULAR_BY_IDENTIFIER"})
     @DisplayName("No group ever runs more tasks at once than its cap, across nodes, and every task runs")
     void the_cap_holds_across_workers(Ordering ordering) throws Exception {
-        Map<String, AtomicInteger> running = new ConcurrentHashMap<>();
-        Map<String, AtomicInteger> highest = new ConcurrentHashMap<>();
         List<String> violations = new CopyOnWriteArrayList<>();
         Set<String> done = ConcurrentHashMap.newKeySet();
         Set<String> nodes = ConcurrentHashMap.newKeySet();
@@ -66,18 +64,19 @@ class FairnessGroupsTest {
             fixture.create(node, List.of(Topic.of(TENANTS, batch -> batch.decide(task -> {
                 String group = task.findGroup().orElseThrow();
                 nodes.add(node);
-                int now = running.computeIfAbsent(group, ignored -> new AtomicInteger()).incrementAndGet();
-                highest.computeIfAbsent(group, ignored -> new AtomicInteger()).accumulateAndGet(now, Math::max);
-                if (now > 2) {
-                    violations.add(now + " tasks of " + group + " ran at once");
+                // What the cap limits: the group's tasks claimed and not finished, on every node,
+                // including this one and those still waiting their turn in a batch.
+                long active = fixture.count("SELECT count(*) FROM pgtasks.queue WHERE group_key = ? AND state = 'active'", group);
+                if (active > 2) {
+                    violations.add(active + " tasks of " + group + " were active at once");
                 }
                 try {
                     Thread.sleep(3);
-                    done.add(task.payload());
-                    return Decision.success();
-                } finally {
-                    running.get(group).decrementAndGet();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
                 }
+                done.add(task.payload());
+                return Decision.success();
             })).with(TopicSettings.defaults().withOrdering(ordering).withConcurrency(3).withBatchSize(4).withMaxActivePerGroup(2))), settings -> settings);
         }
         // The whole backlog is queued before the first claim, so every node meets every group at once.
@@ -93,7 +92,7 @@ class FairnessGroupsTest {
         assertThat(violations).isEmpty();
         assertThat(done).hasSize(200);
         assertThat(nodes).as("work was spread over several workers").hasSizeGreaterThan(1);
-        assertThat(highest.values()).as("the cap is a cap, not a lock: some group ran two at once").anySatisfy(max -> assertThat(max.get()).isEqualTo(2));
+        // That a cap of n admits n, not fewer, is the store's to show without timing: FairnessTck.
     }
 
     @Test
