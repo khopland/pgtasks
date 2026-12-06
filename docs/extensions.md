@@ -756,6 +756,19 @@ the end.
   `pollNow(feed)` reads at once. A page being read as the cursor moves is thrown away, and read
   again from the new cursor, without using up an attempt. The `feeds` operator view shows each
   partition's cursor, when it moved, its poll and whether it is paused, with the same actions.
+- **Replays.** `replay(feed, partition, from, to)` reads a part of a partition again, between two
+  cursors (or two times with `replay(feed, partition, Instant, Instant)`), beside the live reading:
+  its tasks are pushed again with the `pgtasks-feed-replay` header naming the replay, and the
+  partition's own cursor stays where it is. A replay is a poll task of its own (`~replay/<id>`)
+  with its own cursor, read by one node at a time and moved with its pushes like a partition's;
+  it ends when it reaches its end, or with `cancelReplay(feed, id)`. It needs a source that is
+  `Bounded`: one that says where each entry ends (`after(partition, entry)`) and orders cursors
+  (`compare`), so a replay reads no entry past its end. `replays(feed)` and the `feed-replays`
+  view show the replays still running.
+- **Time.** A source that is `TimeSeekable` finds the cursor for a time (`at(partition, instant)`),
+  for `seekToTime(feed, partition, time)` and replays between two times.
+- **History.** Every pause, resume, seek and replay, and every replay that finished, is kept for
+  30 days: `history(feed)`, latest first, and the `feed-history` view.
 - **Settings.** `feed.page-size` and `feed.poll-interval` are settings of each feed's topic:
   `pgtasks.topics.feed.orders.feed.page-size: 500`. `feeds.keeper-interval` (one minute) is how
   often each node makes sure every partition has a poll task, which also picks up partitions a
@@ -767,6 +780,7 @@ creations a dedup key, such as the entry's id, where a duplicate still waiting m
 twice, and make handlers idempotent where an entry can come again after it was handled.
 
 `pgtasks-feed-test` has `CursorSourceTck`, which a source of your own extends to show it reads as
-pgtasks needs (oldest first, repeatable from a cursor, cursors that survive their codec, read whole
+pgtasks needs (oldest first, repeatable from a cursor, cursors that survive their codec, where
+entries end for a `Bounded` source, the past and the future for a `TimeSeekable` one, read whole
 and once through `Feeds` when a commit is lost), and `MemoryFeed`, a feed in memory for an
 application's tests.

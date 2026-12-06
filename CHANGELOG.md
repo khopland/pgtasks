@@ -18,6 +18,13 @@ applies itself.
   reset to the beginning or the latest entry, and read now, in Java and in the `feeds` operator view.
   Settings `feed.page-size` and `feed.poll-interval` per feed topic, `feeds.keeper-interval` per
   engine. `pgtasks-feed-test` has `CursorSourceTck` and `MemoryFeed`.
+- Feed replays and time: `Feeds.replay(feed, partition, from, to)` (cursors or instants) reads a
+  part of a partition again beside the live reading, through a poll task of its own with its own
+  cursor, pushing with the `pgtasks-feed-replay` header; `replays`, `cancelReplay`,
+  `seekToTime`, and `history` (pauses, seeks and replays of the last 30 days). Sources opt in
+  with `Bounded` (where an entry ends, cursor order) and `TimeSeekable`. Operator views
+  `feed-replays` and `feed-history`, and seek-to-time and replay actions in `feeds`. Partition
+  names can't start with `~`. `CursorSourceTck` checks `Bounded` and `TimeSeekable` sources.
 - Extension API: `Extension.topics(TaskRegistry, Supplier<ExtensionContext>)` registers topics an
   extension handles itself, as a module named after it; the handlers get the engine's context once
   the extension is installed.

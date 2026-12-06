@@ -120,6 +120,9 @@ public final class Feed<E, C> {
         if (partition.isBlank() || partition.length() > MAX_PARTITION_LENGTH) {
             throw new IllegalArgumentException("A partition is named by 1 to " + MAX_PARTITION_LENGTH + " characters, not '" + partition + "'");
         }
+        if (partition.startsWith(Feeds.LANE)) {
+            throw new IllegalArgumentException("A partition's name can't start with '" + Feeds.LANE + "', which replays use: '" + partition + "'");
+        }
     }
 
     /**

@@ -1,5 +1,7 @@
 package io.github.khopland.pgtasks.feed;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -10,10 +12,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import io.github.khopland.pgtasks.feed.source.Bounded;
 import io.github.khopland.pgtasks.feed.source.CursorCodec;
 import io.github.khopland.pgtasks.feed.source.CursorSource;
 import io.github.khopland.pgtasks.feed.source.Page;
 import io.github.khopland.pgtasks.feed.source.SeeksToLatest;
+import io.github.khopland.pgtasks.feed.source.TimeSeekable;
 
 import org.jspecify.annotations.Nullable;
 
@@ -21,7 +25,11 @@ import org.jspecify.annotations.Nullable;
  * A feed in memory: each partition a list of entries, the cursor an index into it. Counts reads,
  * notices two reads of one partition at once, and can hold a read until it is let go.
  */
-final class ListSource implements CursorSource<String, Long>, SeeksToLatest<Long> {
+final class ListSource implements CursorSource<String, Long>, SeeksToLatest<Long>, Bounded<String, Long>, TimeSeekable<Long> {
+
+    /** When entry {@code i} of every partition was written: one a second from here. */
+    static final Instant EPOCH = Instant.parse("2026-01-01T00:00:00Z");
+
 
     private final Map<String, List<String>> partitions = new ConcurrentHashMap<>();
     private final List<String> order = new CopyOnWriteArrayList<>();
@@ -87,6 +95,23 @@ final class ListSource implements CursorSource<String, Long>, SeeksToLatest<Long
     @Override
     public Long latest(String partition) {
         return (long) partitions.get(partition).size();
+    }
+
+    @Override
+    public Long after(String partition, String entry) {
+        return Long.parseLong(entry.substring(entry.indexOf(':') + 1)) + 1;
+    }
+
+    @Override
+    public int compare(String partition, Long left, Long right) {
+        return Long.compare(left, right);
+    }
+
+    @Override
+    public Long at(String partition, Instant time) {
+        long seconds = Duration.between(EPOCH, time).toMillis();
+        long index = Math.max(0, (seconds + 999) / 1000);
+        return Math.min(index, partitions.get(partition).size());
     }
 
     @Override
