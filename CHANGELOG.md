@@ -7,71 +7,34 @@ applies itself.
 
 ## [Unreleased]
 
+## [0.4.0]
+
+> **Upgrading from 0.3.x:** the schema moves from version 1 to 4 (`V002__task_ttl.sql`,
+> `V003__fencing.sql` and `V004__fairness_groups.sql`), and each records `compatible_from` at its
+> own version, so 0.3.x nodes refuse to start against it. 0.3.x nodes already running would claim
+> tasks past their deadline, fail to read `OutcomeRollup`'s rollups, claim without raising the
+> claim number, start extension data versions over at 1, miss grouped ready tasks (they left
+> `queue_ready_idx`'s rows), and drop the group in their pushes and completions. Stop every 0.3.x
+> node before the first node of this release applies the migrations; this upgrade can't be rolled.
+> A role that runs a `validate` schema needs USAGE on the new `extension_data_version_seq`.
+> Open fan-in barriers needn't drain first. See **Changed** for the API and SPI breaks.
+
 ### Added
 
-- Feeds: new modules `pgtasks-feed` and `pgtasks-feed-test`. `Feeds.of(Feed...)` reads each
-  partition of a feed on one node at a time, through a topic of its own (`feed.<name>`) with one
-  poll task per partition, and moves its cursor (stored in extension data) in the completion that
-  pushes the tasks made from the page, only from the version the poll read. Sources implement
-  `CursorSource<E, C>` (`read(partition, cursor, max)` returning a `Page`, `beginning`, `cursors`,
-  `partitions`), optionally `SeeksToLatest`. Operators pause and resume a feed or a partition, seek,
-  reset to the beginning or the latest entry, and read now, in Java and in the `feeds` operator view.
-  Settings `feed.page-size` and `feed.poll-interval` per feed topic, `feeds.keeper-interval` per
-  engine. `pgtasks-feed-test` has `CursorSourceTck` and `MemoryFeed`.
-- Feed replays and time: `Feeds.replay(feed, partition, from, to)` (cursors or instants) reads a
-  part of a partition again beside the live reading, through a poll task of its own with its own
-  cursor, pushing with the `pgtasks-feed-replay` header; `replays`, `cancelReplay`,
-  `seekToTime` (one partition, or every partition of a feed together), and `history` (pauses, seeks and replays of the last 30 days). Sources opt in
-  with `Bounded` (where an entry ends, cursor order) and `TimeSeekable`. Operator views
-  `feed-replays` and `feed-history`, and seek-to-time and replay actions in `feeds`. Partition
-  names can't start with `~`. `CursorSourceTck` checks `Bounded` and `TimeSeekable` sources.
-- New module `pgtasks-feed-web`: `WebFeedSource` reads Atom, RSS 1.0/2.0 and JSON Feed documents as
-  `FeedItem`s in order of time and id (cursor `ItemCursor`), walking back through RFC 5005 or
-  `next_url` pages to the cursor, reporting a `FeedGap` when the feed no longer reaches it, and
-  fetching the newest page conditionally; `Bounded`, `TimeSeekable`, `SeeksToLatest`. `SseSource`
-  reads Server-Sent Events, resumed with `Last-Event-ID`. `LogSource` reads framed records by byte
-  offset from a `ByteLog` (`ByteLog.file`, `HttpByteLog` by range) with a `Framing` (`jsonSeq`,
-  `lines`, `lengthPrefixed`) and an `EntryDecoder`; `Bounded`, `SeeksToLatest`.
-- Feeds whose broker keeps the position: `AckSource<E, R>` (`receive`, `ack`, `nack`) and
-  `Delivery`, declared with `Feed.builder(name, AckSource)`. Messages are acknowledged after the
-  completion that pushed their tasks commits, and given back otherwise; such feeds pause but can't
-  be moved. `Feed.source()` now returns `FeedSource`, and `Feed.acknowledged()` says which kind.
-  New module `pgtasks-feed-sqs` with `SqsSource` (lanes, long polling, visibility timeout, decoding).
-  `pgtasks-feed-test` adds `AckSourceTck` and `MemoryQueue`.
-- New module `pgtasks-feed-kafka` with `KafkaSource`: a Kafka topic's partitions read as a feed's,
-  from offsets pgtasks keeps (assign and seek, no consumer group), through a pool of consumers per
-  node; partitions added to the topic are picked up. `Bounded`, `TimeSeekable` (offsets for a
-  time) and `SeeksToLatest`, so partitions can be moved, sought by time and replayed, and `Lag`
-  (the end offset less the cursor), for the `feeds` view and the `pgtasks.feed.lag` gauge.
-- Feeds with no position: `LiveSource<E>` (`subscribe(partition, sink)`) for Redis Pub/Sub, core
-  NATS and the like, read at most once through `LiveBridge`, a `CursorSource` that listens on the
-  node reading a partition and buffers what arrives between reads (`buffer`, `waitTime`,
-  `takeoverAfter`, `idleTimeout`; `dropped()`, `listening()`). A node leaves a partition another
-  node handed over from lately, and takes over one whose cursor was still. `pgtasks-feed-test`
-  adds `MemoryPubSub`.
-- Feed operations: sources can implement `Lag<C>` (`behind(partition, cursor)`, how many entries
-  come after a cursor; `MemoryFeed` does). `PartitionStatus` gains `lag()`, `failures()` (failed
-  reads in a row) and `failingSince()`. The `feeds` view shows them, offers `read-now` on every
-  partition, and offers seek, beginning, latest and replays only where the source can: not for a
-  broker-acknowledged feed or a `LiveBridge`.
-- `pgtasks-micrometer`: `FeedMetrics`, a `MeterBinder` for `Feeds`: `pgtasks.feed.partitions`, and
-  per feed and partition `pgtasks.feed.lag` (for a source with `Lag`), `pgtasks.feed.cursor.age`,
-  `pgtasks.feed.failures`, `pgtasks.feed.failing` (seconds since reads began failing) and
-  `pgtasks.feed.paused`, from a status read at most every 10 s. `pgtasks-feed` is an optional
-  dependency.
-- Spring: with a `Feeds` bean, `TaskFeedsAutoConfiguration` adds the `feeds` health indicator
-  (`FeedHealthIndicator`: partitions, paused ones, and failing ones with how many reads failed in a
-  row and since when; failing reads don't change the status) and the `FeedMetrics` gauges.
-  `docs/monitoring/pgtasks-alerts.yml` gains `PgtasksFeedFailing` and `PgtasksFeedFallingBehind`,
-  and [operations](docs/operations.md#feeds) a section on running feeds.
-- `examples/order-service` reads its carrier's deliveries from a JSON Feed with `WebFeedSource`
-  into `orders.delivered`, and its stub publishes them.
-- Docs: [Writing a feed source](docs/feed-sources.md), and `examples/feed-json-seq`, a source of
-  rotated JSON text sequence segments with a composite cursor, written outside pgtasks and tested
-  with `CursorSourceTck`.
-- Extension API: `Extension.topics(TaskRegistry, Supplier<ExtensionContext>)` registers topics an
-  extension handles itself, as a module named after it; the handlers get the engine's context once
-  the extension is installed.
+- Task deadlines: `Creation.withTtl(Duration)` (counted from the push) and
+  `Creation.withExpiresAt(Instant)` (by the store's clock). A task no node has claimed by its
+  deadline never runs: the housekeeping leader sweeps it out of the queue as the new
+  `Outcome.EXPIRED`, reported to completion hooks and batch listeners as
+  `TaskObserver.Result.EXPIRED`. A claim clears the deadline, so retried and dead-lettered tasks
+  never expire. Expired tasks are skipped by claims and promotion and stop holding back later
+  tasks under an ordering until the sweep reaches them. The handler sees the deadline on
+  `Task.expiresAt()` / `Work.findExpiresAt()`, operators on `TaskView.expiresAt()`, the task
+  endpoint's `expiresAt` and the dashboard. Expired tasks are kept for 7 days by default
+  (`retain.expired`), and `ephemeral()` keeps none.
+- Schema version 2 (`V002__task_ttl.sql`): `pgtasks.queue.expires_at`, the partial index
+  `queue_expires_idx`, the `expired` value of `pgtasks.task_outcome`, and `expires_at` at the end
+  of `pgtasks.task_view`.
+- `OutcomeRollup` counts expired tasks (`Counts.expired()`); it still reads rollups stored by 0.3.x.
 - Fairness groups: `Creation.withGroup(String)` puts a task in a group, such as its tenant. A
   topic with grouped ready tasks claims round-robin across its groups instead of by priority and
   push order alone: tasks without a group form one shared group in every claim, the groups are
@@ -98,7 +61,27 @@ applies itself.
   tasks; `task_group_idx` and `task_archive_group_idx` for finished search by group. `group_key`
   is added at the end of `pgtasks.task_view`. A claim walks the groups with a loose index scan, so
   its cost grows with the groups it visits, not with the backlog.
-
+- `Retry.deadLetterWhen(Predicate<? super Throwable>)` and `Retry.notCountingWhen(Predicate<? super Throwable>)`:
+  classify failures by a test of the exception, such as an HTTP status or an SQLState on one
+  exception class, not only by type. Tests run over the cause chain like the type lists, dead
+  letters first; a test that throws counts as not matching and is logged, so it can't lose the
+  batch's completion. A policy with a test is equal only to one with the same test instance;
+  policies with types alone keep value equality.
+- `Decision.failed(Throwable, Duration atLeast)` and `Decision.failed(String, Duration atLeast)`:
+  a failure that retries no sooner than `atLeast`, such as an upstream's `Retry-After`. It is
+  classified, recorded and counted (or not) like any failure, so a 429 keeps its error and the
+  failure streak, which `later(Retry-After)` dropped; the retry waits the longer of the policy's
+  backoff and `atLeast`, and dead-letters when no attempts are left or the time budget would be
+  passed. Merging two failures keeps the first, with the longer minimum delay.
+- Choose which topics a node processes, for one application deployed as several worker pools:
+  `TaskEngineBuilder.includeTopics(...)` / `excludeTopics(...)` and the Spring properties
+  `pgtasks.processing.include` / `pgtasks.processing.exclude` (topic names or `*` patterns such
+  as `reports.*`; exclude wins over include; an entry that matches no registered topic fails
+  startup). A topic left out stays registered and pushable and shows on the endpoint and
+  dashboard, but the node starts no worker for it: no claims and no wake-ups. Housekeeping and
+  extensions' jobs run as before. `TaskEngine.excludedTopics()` lists them, and the `tasks`
+  health indicator shows them as `notProcessing`. Under `processing` rather than `topics`,
+  whose keys are topic names.
 - Edit & revive a dead letter: `TaskAdmin.reviveWithPayload(topic, id, payload[, payloadType])`
   revives one dead letter of the topic with a new payload in one update. The payload must decode
   with the topic's `PayloadCodec` (as the stored or new payload type) and fit `maxPayloadLength`,
@@ -116,61 +99,17 @@ applies itself.
   highest id first and paged by `before`. `GET .../tasks?reference=&identifier=&before=&limit=`, and
   a "Find tasks in every topic" box on the dashboard's overview. It uses the existing per-topic
   reference and identifier indexes; no migration.
-
-### Changed
-
-- **Breaking (SPI):** `TaskStore.claim` claims fairly across groups and honours
-  `ClaimRequest.maxActivePerGroup()` (see its javadoc), which a custom store must implement.
-  `ClaimRequest` gains `groupCursor()` and `maxActivePerGroup()` (with `withGroupCursor` and
-  `withMaxActivePerGroup`); `TaskStore.Claim` gains the `groupCursor` and `moreGroups` components
-  (the one-argument constructor stays). `NewTask`, `ClaimedTask` and `TaskView` carry the group,
-  which a store must store, return and filter by (`TaskQuery.group()`, `FinishedQuery.group()`).
-- **Breaking:** `TaskQuery.matches(...)` and `FinishedQuery.matches(...)` take the task's group
-  after its reference. `TopicSettings` gains a `maxActivePerGroup` component (its canonical
-  constructor takes it last) and `TopicOptions` the abstract `maxActivePerGroup(int)`.
-- Spring: `TaskEndpoint.readPart(...)` and `TaskEndpoint.act(...)` take a `group` parameter
-  (binary break for code that calls them directly).
-- SPI: `TaskStore` gains `reviveWithPayload(...)` and `search(...)`, which store implementations
-  must add.
-- Spring: `TaskEndpoint.act(...)` takes `payload` and `payloadType` parameters (binary break for
-  code that calls it directly).
-- Spring: the `tasks` endpoint takes an extension action's `params` as a JSON object written as a
-  string (`"params": "{\"cursor\": \"12\"}"`), since an Actuator request body holds only strings: a
-  nested object was refused with 400, so an action with parameters, such as a feed's seek, couldn't
-  be run through `/actuator/tasks`. `TaskEndpoint.act(...)` takes `params` as a `String` (binary
-  break for code that calls it directly). The `pgtasks-http` operator API takes either form.
-> **Upgrading from 0.3.x:** schema version 2 (`V002__task_ttl.sql`) records `compatible_from = 2`,
-> so 0.3.x nodes refuse to start against it, and ones already running would claim tasks past their
-> deadline and fail to read `OutcomeRollup`'s rollups. Stop every 0.3.x node before the first node
-> of this release applies the migration; this upgrade can't be rolled.
-
-### Added
-
-- `Retry.deadLetterWhen(Predicate<? super Throwable>)` and `Retry.notCountingWhen(Predicate<? super Throwable>)`:
-  classify failures by a test of the exception, such as an HTTP status or an SQLState on one
-  exception class, not only by type. Tests run over the cause chain like the type lists, dead
-  letters first; a test that throws counts as not matching and is logged, so it can't lose the
-  batch's completion. A policy with a test is equal only to one with the same test instance;
-  policies with types alone keep value equality.
-- `Decision.failed(Throwable, Duration atLeast)` and `Decision.failed(String, Duration atLeast)`:
-  a failure that retries no sooner than `atLeast`, such as an upstream's `Retry-After`. It is
-  classified, recorded and counted (or not) like any failure, so a 429 keeps its error and the
-  failure streak, which `later(Retry-After)` dropped; the retry waits the longer of the policy's
-  backoff and `atLeast`, and dead-letters when no attempts are left or the time budget would be
-  passed. Merging two failures keeps the first, with the longer minimum delay.
-- Task deadlines: `Creation.withTtl(Duration)` (counted from the push) and
-  `Creation.withExpiresAt(Instant)` (by the store's clock). A task no node has claimed by its
-  deadline never runs: the housekeeping leader sweeps it out of the queue as the new
-  `Outcome.EXPIRED`, reported to completion hooks and batch listeners as
-  `TaskObserver.Result.EXPIRED`. A claim clears the deadline, so retried and dead-lettered tasks
-  never expire. Expired tasks are skipped by claims and promotion and stop holding back later
-  tasks under an ordering until the sweep reaches them. The handler sees the deadline on
-  `Task.expiresAt()` / `Work.findExpiresAt()`, operators on `TaskView.expiresAt()`, the task
-  endpoint's `expiresAt` and the dashboard. Expired tasks are kept for 7 days by default
-  (`retain.expired`), and `ephemeral()` keeps none.
-- Schema version 2: `pgtasks.queue.expires_at`, the partial index `queue_expires_idx`, the
-  `expired` value of `pgtasks.task_outcome`, and `expires_at` at the end of `pgtasks.task_view`.
-- `OutcomeRollup` counts expired tasks (`Counts.expired()`); it still reads rollups stored by 0.3.x.
+- `TaskTester.drainOnly(topic)` (and a timeout overload): drains a topic while every other topic's
+  workers are held back in memory, not paused in the store, and restored when it returns or
+  throws. `TaskTester.claimOnly(topic)` returns a `TaskTester.Hold` that does the same until
+  closed, so a test can push a step's input, drain it and inspect what it left queued downstream.
+- `TaskTester.deliverTwice(topic)` / `deliverOnce(topic)`: delivers each task of a topic twice,
+  throwing the first completion away just before it commits (after the handler, resources'
+  `review` and `beforeCommit`, and completion hooks ran), to prove handlers and batch resources
+  survive at-least-once delivery.
+- Extension API: `Extension.topics(TaskRegistry, Supplier<ExtensionContext>)` registers topics an
+  extension handles itself, as a module named after it; the handlers get the engine's context once
+  the extension is installed.
 - Fan-in failure policies (`pgtasks-fanin`): a join's `FailurePolicy` says what a child that
   finishes without succeeding (discarded from the dead letters, cancelled, expired, or any finishing
   result added later) does to its barrier. `countTerminal()` (the default) joins once every child
@@ -180,23 +119,70 @@ applies itself.
   succeeded and unsuccessful counts, the unsuccessful children by result, the first of them, and
   why the barrier closed. The `fan-in` operator view and `BarrierStatus` show each barrier's policy
   and its finished, succeeded and failed counts.
-- Choose which topics a node processes, for one application deployed as several worker pools:
-  `TaskEngineBuilder.includeTopics(...)` / `excludeTopics(...)` and the Spring properties
-  `pgtasks.processing.include` / `pgtasks.processing.exclude` (topic names or `*` patterns such
-  as `reports.*`; exclude wins over include; an entry that matches no registered topic fails
-  startup). A topic left out stays registered and pushable and shows on the endpoint and
-  dashboard, but the node starts no worker for it: no claims and no wake-ups. Housekeeping and
-  extensions' jobs run as before. `TaskEngine.excludedTopics()` lists them, and the `tasks`
-  health indicator shows them as `notProcessing`. Under `processing` rather than `topics`,
-  whose keys are topic names.
-- `TaskTester.drainOnly(topic)` (and a timeout overload): drains a topic while every other topic's
-  workers are held back in memory, not paused in the store, and restored when it returns or
-  throws. `TaskTester.claimOnly(topic)` returns a `TaskTester.Hold` that does the same until
-  closed, so a test can push a step's input, drain it and inspect what it left queued downstream.
-- `TaskTester.deliverTwice(topic)` / `deliverOnce(topic)`: delivers each task of a topic twice,
-  throwing the first completion away just before it commits (after the handler, resources'
-  `review` and `beforeCommit`, and completion hooks ran), to prove handlers and batch resources
-  survive at-least-once delivery.
+- Feeds: new modules `pgtasks-feed` and `pgtasks-feed-test`. `Feeds.of(Feed...)` reads each
+  partition of a feed on one node at a time, through a topic of its own (`feed.<name>`) with one
+  poll task per partition, and moves its cursor (stored in extension data) in the completion that
+  pushes the tasks made from the page, only from the version the poll read. Sources implement
+  `CursorSource<E, C>` (`read(partition, cursor, max)` returning a `Page`, `beginning`, `cursors`,
+  `partitions`), optionally `SeeksToLatest`. Operators pause and resume a feed or a partition, seek,
+  reset to the beginning or the latest entry, and read now, in Java and in the `feeds` operator view.
+  Settings `feed.page-size` and `feed.poll-interval` per feed topic, `feeds.keeper-interval` per
+  engine. `pgtasks-feed-test` has `CursorSourceTck` and `MemoryFeed`.
+- Feed replays and time: `Feeds.replay(feed, partition, from, to)` (cursors or instants) reads a
+  part of a partition again beside the live reading, through a poll task of its own with its own
+  cursor, pushing with the `pgtasks-feed-replay` header; `replays`, `cancelReplay`,
+  `seekToTime` (one partition, or every partition of a feed together), and `history` (pauses,
+  seeks and replays of the last 30 days). Sources opt in with `Bounded` (where an entry ends,
+  cursor order) and `TimeSeekable`. Operator views `feed-replays` and `feed-history`, and
+  seek-to-time and replay actions in `feeds`. Partition names can't start with `~`.
+  `CursorSourceTck` checks `Bounded` and `TimeSeekable` sources.
+- Feeds whose broker keeps the position: `AckSource<E, R>` (`receive`, `ack`, `nack`) and
+  `Delivery`, declared with `Feed.builder(name, AckSource)`. Messages are acknowledged after the
+  completion that pushed their tasks commits, and given back otherwise; such feeds pause but can't
+  be moved. `Feed.source()` now returns `FeedSource`, and `Feed.acknowledged()` says which kind.
+  `pgtasks-feed-test` adds `AckSourceTck` and `MemoryQueue`.
+- Feeds with no position: `LiveSource<E>` (`subscribe(partition, sink)`) for Redis Pub/Sub, core
+  NATS and the like, read at most once through `LiveBridge`, a `CursorSource` that listens on the
+  node reading a partition and buffers what arrives between reads (`buffer`, `waitTime`,
+  `takeoverAfter`, `idleTimeout`; `dropped()`, `listening()`). A node leaves a partition another
+  node handed over from lately, and takes over one whose cursor was still. `pgtasks-feed-test`
+  adds `MemoryPubSub`.
+- Feed operations: sources can implement `Lag<C>` (`behind(partition, cursor)`, how many entries
+  come after a cursor; `MemoryFeed` does). `PartitionStatus` gains `lag()`, `failures()` (failed
+  reads in a row) and `failingSince()`. The `feeds` view shows them, offers `read-now` on every
+  partition, and offers seek, beginning, latest and replays only where the source can: not for a
+  broker-acknowledged feed or a `LiveBridge`.
+- New module `pgtasks-feed-web`: `WebFeedSource` reads Atom, RSS 1.0/2.0 and JSON Feed documents as
+  `FeedItem`s in order of time and id (cursor `ItemCursor`), walking back through RFC 5005 or
+  `next_url` pages to the cursor, reporting a `FeedGap` when the feed no longer reaches it, and
+  fetching the newest page conditionally; `Bounded`, `TimeSeekable`, `SeeksToLatest`. `SseSource`
+  reads Server-Sent Events, resumed with `Last-Event-ID`. `LogSource` reads framed records by byte
+  offset from a `ByteLog` (`ByteLog.file`, `HttpByteLog` by range) with a `Framing` (`jsonSeq`,
+  `lines`, `lengthPrefixed`) and an `EntryDecoder`; `Bounded`, `SeeksToLatest`.
+- New module `pgtasks-feed-sqs` with `SqsSource`, an `AckSource` for Amazon SQS (lanes, long
+  polling, visibility timeout, decoding).
+- New module `pgtasks-feed-kafka` with `KafkaSource`: a Kafka topic's partitions read as a feed's,
+  from offsets pgtasks keeps (assign and seek, no consumer group), through a pool of consumers per
+  node; partitions added to the topic are picked up. `Bounded`, `TimeSeekable` (offsets for a
+  time) and `SeeksToLatest`, so partitions can be moved, sought by time and replayed, and `Lag`
+  (the end offset less the cursor), for the `feeds` view and the `pgtasks.feed.lag` gauge. Unlike
+  the other modules it has no `module-info`: `kafka-clients` declares no module name, so the jar
+  is an automatic module, named `io.github.khopland.pgtasks.feed.kafka` by its manifest.
+- `pgtasks-micrometer`: `FeedMetrics`, a `MeterBinder` for `Feeds`: `pgtasks.feed.partitions`, and
+  per feed and partition `pgtasks.feed.lag` (for a source with `Lag`), `pgtasks.feed.cursor.age`,
+  `pgtasks.feed.failures`, `pgtasks.feed.failing` (seconds since reads began failing) and
+  `pgtasks.feed.paused`, from a status read at most every 10 s. `pgtasks-feed` is an optional
+  dependency.
+- Spring: with a `Feeds` bean, `TaskFeedsAutoConfiguration` adds the `feeds` health indicator
+  (`FeedHealthIndicator`: partitions, paused ones, and failing ones with how many reads failed in a
+  row and since when; failing reads don't change the status) and the `FeedMetrics` gauges.
+  `docs/monitoring/pgtasks-alerts.yml` gains `PgtasksFeedFailing` and `PgtasksFeedFallingBehind`,
+  and [operations](docs/operations.md#feeds) a section on running feeds.
+- `examples/order-service` reads its carrier's deliveries from a JSON Feed with `WebFeedSource`
+  into `orders.delivered`, and its stub publishes them.
+- Docs: [Writing a feed source](docs/feed-sources.md), and `examples/feed-json-seq`, a source of
+  rotated JSON text sequence segments with a composite cursor, written outside pgtasks and tested
+  with `CursorSourceTck`.
 
 ### Changed
 
@@ -206,41 +192,51 @@ applies itself.
 - **Breaking:** `Retry.notCounting()` and `Retry.deadLetterAt()` (the accessors listing the types)
   are removed: a policy now classifies by tests, which a list of types can't show. The
   `notCounting(Class...)` and `deadLetterAt(Class...)` builders are unchanged.
-- The order-service example and the docs answer a 429 with `failed(e, retryAfter)` and
-  `notCounting`, instead of `later(retryAfter)`.
-- `Outcome` and `TaskObserver.Result` have a new `EXPIRED` constant: a `switch` that covers every
-  constant needs a case for it.
-- `TaskStore.expireTasks(StoreTransaction, int)` is a new abstract SPI method that a custom store
-  must implement, like `cancelTasks`; `NewTask` and `ClaimedTask` carry the deadline
-  (`ttl()`, `expiresAt()`).
+- **Breaking:** `TaskQuery.matches(...)` and `FinishedQuery.matches(...)` take the task's group
+  after its reference. `TopicSettings` gains a `maxActivePerGroup` component (its canonical
+  constructor takes it last) and `TopicOptions` the abstract `maxActivePerGroup(int)`.
+- **Breaking:** `Outcome` and `TaskObserver.Result` have a new `EXPIRED` constant: a `switch` that
+  covers every constant needs a case for it.
+- **Breaking (SPI):** `TaskStore.claim` claims fairly across groups and honours
+  `ClaimRequest.maxActivePerGroup()` (see its javadoc), which a custom store must implement.
+  `ClaimRequest` gains `groupCursor()` and `maxActivePerGroup()` (with `withGroupCursor` and
+  `withMaxActivePerGroup`); `TaskStore.Claim` gains the `groupCursor` and `moreGroups` components
+  (the one-argument constructor stays). `NewTask`, `ClaimedTask` and `TaskView` carry the group,
+  which a store must store, return and filter by (`TaskQuery.group()`, `FinishedQuery.group()`).
+- **Breaking (SPI):** completions are fenced by a claim number (see **Fixed**).
+  `ClaimedTask.builder(...)` takes the claim number after the attempt, and `ClaimedTask.claim()`
+  returns it. `Completion` carries it: `Completion.of(ClaimedTask, Resolution)`,
+  `Completion.of(ActiveClaim, Resolution)` or `Completion.of(taskId, attempt, claim, Resolution)`
+  replace `Completion.of(taskId, attempt, Resolution)`. `ActiveClaim` gains a `claim` component
+  after `attempt`. A store fences completions and `noteError` by it.
+- **Breaking (SPI):** `TaskStore` gains the abstract `expireTasks(StoreTransaction, int)` (like
+  `cancelTasks`), `reviveWithPayload(...)` and `search(...)`, which a custom store must implement.
+  `NewTask` and `ClaimedTask` carry the deadline (`ttl()`, `expiresAt()`).
+- Spring: `TaskEndpoint.readPart(...)` takes a `group` parameter, and `TaskEndpoint.act(...)`
+  takes `group`, `payload` and `payloadType` parameters (binary break for code that calls them
+  directly).
+- Spring: the `tasks` endpoint takes an extension action's `params` as a JSON object written as a
+  string (`"params": "{\"cursor\": \"12\"}"`), since an Actuator request body holds only strings: a
+  nested object was refused with 400, so an action with parameters, such as a feed's seek, couldn't
+  be run through `/actuator/tasks`. `TaskEndpoint.act(...)` takes `params` as a `String` (binary
+  break for code that calls it directly). The `pgtasks-http` operator API takes either form.
 - `pgtasks-fanin`: a barrier no longer waits forever for a child that was discarded, cancelled or
   expired: by default (`FailurePolicy.countTerminal()`) it joins once every child has finished,
   however it ended. Pass `join -> join.failurePolicy(FailurePolicy.waitForSuccess())` to keep
   0.3's behaviour.
-- `pgtasks-fanin` API: `FanIn.Builder.join(...)` builds the join payload from a `JoinSummary`
-  instead of the barrier key (`summary.barrierKey()`; mind string concatenation such as
-  `key -> "x:" + key`, which still compiles), and the `join(name, child, join, barrierKeyOf, payload)`
-  overload is replaced by the options argument: `join(name, child, join, payload, join ->
-  join.barrierKeyOf(...))`. `BarrierStatus.completed()` is replaced by `succeeded()`,
-  `unsuccessful()` and `finished()`; the operator view's `progress` column by `finished`,
-  `succeeded` and `failed`, plus `policy`. Barriers stored by 0.3.x are still read, so open
-  barriers needn't drain before upgrading.
+- **Breaking:** `pgtasks-fanin` API: `FanIn.Builder.join(...)` builds the join payload from a
+  `JoinSummary` instead of the barrier key (`summary.barrierKey()`; mind string concatenation such
+  as `key -> "x:" + key`, which still compiles), and the
+  `join(name, child, join, barrierKeyOf, payload)` overload is replaced by the options argument:
+  `join(name, child, join, payload, join -> join.barrierKeyOf(...))`. `BarrierStatus.completed()`
+  is replaced by `succeeded()`, `unsuccessful()` and `finished()`; the operator view's `progress`
+  column by `finished`, `succeeded` and `failed`, plus `policy`. Barriers stored by 0.3.x are still
+  read, so open barriers needn't drain before upgrading.
+- The order-service example and the docs answer a 429 with `failed(e, retryAfter)` and
+  `notCounting`, instead of `later(retryAfter)`.
 
 ### Fixed
 
-- `InMemoryTaskStore` let a node it had forgotten (silent for three days, as after a test moved a
-  `ManualClock` that far) claim tasks before registering again. The completion was then thrown away
-  as stale and the tasks stayed active under a node no one would requeue. Such a claim now fails, as
-  Postgres's foreign key already made it fail, and the node claims again once it has registered.
-  `InMemoryTaskStore.claim` now declares `SQLException`, as `TaskStore.claim` does.
-- A page of a topic's finished tasks with no indexed filter (no ids, identifier, reference or
-  group) could read every finished task of the topic past the cursor and sort them, when the task
-  table's statistics predated its history. It now always walks the history index and stops at the
-  page's limit.
-- A SINGULAR claim could take two tasks of one identifier when the earlier one's deadline passed
-  while the claim scanned the queue: it read the clock again for each row, so the earlier task was
-  picked while live and then no longer held the later one back. The claim now compares every
-  deadline with the statement's start.
 - A completion could finish a later claim of its task than its own. Completions were fenced by
   task, node and attempt, but the attempt goes down: an uncounted failure gives it back and a
   revive resets it. So after a revive, or a release from a stale read of the node's claims, a node
@@ -257,6 +253,15 @@ applies itself.
   `V003__fencing.sql` above the highest version stored): a write never gets a version an earlier
   write had. They no longer count 1, 2, 3 per key, and a role that runs a `validate` schema needs
   USAGE on the new sequence.
+- A page of a topic's finished tasks with no indexed filter (no ids, identifier, reference or
+  group) could read every finished task of the topic past the cursor and sort them, when the task
+  table's statistics predated its history. It now always walks the history index and stops at the
+  page's limit.
+- `InMemoryTaskStore` let a node it had forgotten (silent for three days, as after a test moved a
+  `ManualClock` that far) claim tasks before registering again. The completion was then thrown away
+  as stale and the tasks stayed active under a node no one would requeue. Such a claim now fails, as
+  Postgres's foreign key already made it fail, and the node claims again once it has registered.
+  `InMemoryTaskStore.claim` now declares `SQLException`, as `TaskStore.claim` does.
 - **Breaking (SPI):** `ClaimedTask.builder(...)` takes the claim number after the attempt, and
   `ClaimedTask.claim()` returns it. `Completion` carries it: `Completion.of(ClaimedTask, Resolution)`,
   `Completion.of(ActiveClaim, Resolution)` or `Completion.of(taskId, attempt, claim, Resolution)`
