@@ -383,4 +383,26 @@ class TaskHttpServerTest {
             }
         }
     }
+
+    /** An error the handler doesn't expect, such as the database being down, still gets an answer rather than a dropped connection. */
+    @Test
+    void an_unexpected_error_is_answered_with_500() throws Exception {
+        try (TaskEngine engine = TaskEngine.builder()
+                .store(new InMemoryTaskStore())
+                .configure("work", tasks -> tasks.eachTask(WORK, task -> { }))
+                .build()
+                .start();
+             TaskHttpServer server = TaskHttpServer.builder(engine)
+                 .callerResolver(exchange -> {
+                     throw new IllegalStateException("no session store");
+                 })
+                 .build()
+                 .start()) {
+
+            Response response = send("GET", "http://127.0.0.1:" + server.port() + "/pgtasks/api", null);
+
+            assertThat(response.status()).isEqualTo(500);
+            assertThat(json.readTree(response.body()).path("error").asString()).isEqualTo("no session store");
+        }
+    }
 }

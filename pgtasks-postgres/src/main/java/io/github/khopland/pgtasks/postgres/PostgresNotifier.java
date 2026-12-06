@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 import io.github.khopland.pgtasks.spi.Notifier;
 
@@ -34,6 +35,7 @@ public final class PostgresNotifier implements Notifier {
     private static final Logger LOGGER = LoggerFactory.getLogger(PostgresNotifier.class);
     private static final int LIVENESS_SECONDS = 30;
     private static final Duration LIVENESS_TIMEOUT = Duration.ofSeconds(10);
+    private static final Duration MAX_BACKOFF = Duration.ofSeconds(30);
 
     /** Opens the listening connection. It should not come from the application's pool. */
     @FunctionalInterface
@@ -106,7 +108,7 @@ public final class PostgresNotifier implements Notifier {
                 }
                 connected = true;
                 if (!first) {
-                    listener.missed();
+                    tell(listener, Listener::missed);
                 }
                 first = false;
                 backoff = Duration.ofMillis(100);
@@ -120,23 +122,15 @@ public final class PostgresNotifier implements Notifier {
                         checked = System.nanoTime();
                     }
                     PGNotification[] notifications = postgres.getNotifications(500);
-                    if (notifications == null) {
-                        continue;
-                    }
-                    for (PGNotification notification : notifications) {
-                        String channel = channels.get(notification.getName());
-                        if (channel != null) {
-                            listener.notified(channel, notification.getParameter());
-                            continue;
-                        }
-                        try {
-                            listener.ready(Integer.parseInt(notification.getParameter()));
-                        } catch (NumberFormatException ignored) {
-                            listener.missed();
+                    if (notifications != null) {
+                        for (PGNotification notification : notifications) {
+                            deliver(listener, channels, notification);
                         }
                     }
                 }
-            } catch (SQLException | RuntimeException e) {
+            } catch (Exception | Error e) {
+                // An Error too: it would end this thread, and the node would hear nothing more while
+                // its health still said it was connected.
                 connected = false;
                 if (!running.get()) {
                     return;
@@ -148,8 +142,39 @@ public final class PostgresNotifier implements Notifier {
                 } catch (InterruptedException interrupted) {
                     return;
                 }
-                backoff = backoff.multipliedBy(2).compareTo(Duration.ofSeconds(30)) > 0 ? Duration.ofSeconds(30) : backoff.multipliedBy(2);
+                backoff = backoff.multipliedBy(2);
+                if (backoff.compareTo(MAX_BACKOFF) > 0) {
+                    backoff = MAX_BACKOFF;
+                }
             }
+        }
+    }
+
+    private static void deliver(Listener listener, Map<String, String> channels, PGNotification notification) {
+        String channel = channels.get(notification.getName());
+        if (channel != null) {
+            tell(listener, each -> each.notified(channel, notification.getParameter()));
+            return;
+        }
+        int topicId;
+        try {
+            topicId = Integer.parseInt(notification.getParameter());
+        } catch (NumberFormatException ignored) {
+            tell(listener, Listener::missed);
+            return;
+        }
+        tell(listener, each -> each.ready(topicId));
+    }
+
+    /**
+     * Calls the listener, and logs what it throws: a listener that fails is no reason to drop the
+     * connection, which would lose the notifications after it and the ones arriving while it reconnects.
+     */
+    private static void tell(Listener listener, Consumer<Listener> call) {
+        try {
+            call.accept(listener);
+        } catch (RuntimeException e) {
+            LOGGER.warn("A notification listener failed; listening goes on", e);
         }
     }
 
