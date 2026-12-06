@@ -290,6 +290,66 @@ class FeedsTest {
         assertThatThrownBy(() -> feeds.seek("other", P, "1")).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("no feed named 'other'");
     }
 
+    /** A source that can't be opened fails the start, and the sources opened before it are closed again. */
+    @Test
+    void a_start_that_fails_closes_the_sources_it_opened() {
+        ListSource list = new ListSource(P);
+        List<String> calls = new CopyOnWriteArrayList<>();
+        CursorSource<String, Long> tracked = new CursorSource<>() {
+            @Override
+            public void open() {
+                calls.add("open");
+            }
+
+            @Override
+            public void close() {
+                calls.add("close");
+            }
+
+            @Override
+            public CursorCodec<Long> cursors() {
+                return list.cursors();
+            }
+
+            @Override
+            public Long beginning(String partition) {
+                return 0L;
+            }
+
+            @Override
+            public Page<String, Long> read(String partition, Long cursor, int max) throws Exception {
+                return list.read(partition, cursor, max);
+            }
+        };
+        CursorSource<String, Long> broken = new CursorSource<>() {
+            @Override
+            public void open() {
+                throw new IllegalStateException("no credentials");
+            }
+
+            @Override
+            public CursorCodec<Long> cursors() {
+                return list.cursors();
+            }
+
+            @Override
+            public Long beginning(String partition) {
+                return 0L;
+            }
+
+            @Override
+            public Page<String, Long> read(String partition, Long cursor, int max) throws Exception {
+                return list.read(partition, cursor, max);
+            }
+        };
+        Feeds feeds = Feeds.of(
+            Feed.builder("tracked", tracked).into(EVENTS, entry -> Creation.of("x", entry)).build(),
+            Feed.builder("broken", broken).into(EVENTS, entry -> Creation.of("x", entry)).build());
+
+        assertThatThrownBy(() -> start(new InMemoryTaskStore(), "node-a", feeds)).hasMessageContaining("no credentials");
+        assertThat(calls).containsExactly("open", "close");
+    }
+
     @Test
     void feeds_are_named_for_good() {
         ListSource source = new ListSource(P);

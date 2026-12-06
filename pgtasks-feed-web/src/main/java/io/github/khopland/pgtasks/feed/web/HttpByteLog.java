@@ -77,26 +77,25 @@ public final class HttpByteLog implements ByteLog {
     public byte[] read(String partition, long offset, int max) throws Exception {
         URI log = log(partition);
         HttpResponse<InputStream> response = get(log, "bytes=" + offset + "-" + (offset + max - 1));
-        switch (response.statusCode()) {
-            case 206 -> {
-                long start = contentRange(response.headers()).start();
-                if (start != offset) {
-                    Http.discard(response);
-                    throw new IOException("GET " + log + " sent bytes from " + start + " when asked for " + offset);
+        // Closed however the read ends: a body left open, as when a Content-Range can't be read, holds its connection.
+        try (InputStream in = response.body()) {
+            return switch (response.statusCode()) {
+                case 206 -> {
+                    long start = contentRange(response.headers()).start();
+                    if (start != offset) {
+                        throw new IOException("GET " + log + " sent bytes from " + start + " when asked for " + offset);
+                    }
+                    yield Http.body(response, max);
                 }
-                return Http.body(response, max);
-            }
-            case 416 -> {
-                Http.discard(response);
-                long length = contentRange(response.headers()).length();
-                if (length >= 0 && offset > length) {
-                    throw new IllegalStateException("The cursor, " + offset + ", is past the end of " + log + ", " + length
-                        + " bytes: was it cut or replaced? Seek partition " + partition + " to read it again");
+                case 416 -> {
+                    long length = contentRange(response.headers()).length();
+                    if (length >= 0 && offset > length) {
+                        throw new IllegalStateException("The cursor, " + offset + ", is past the end of " + log + ", " + length
+                            + " bytes: was it cut or replaced? Seek partition " + partition + " to read it again");
+                    }
+                    yield new byte[0];
                 }
-                return new byte[0];
-            }
-            case 200 -> {
-                try (InputStream in = response.body()) {
+                case 200 -> {
                     long skipped = in.skip(offset);
                     while (skipped < offset && in.read() >= 0) {
                         skipped++;
@@ -105,10 +104,10 @@ public final class HttpByteLog implements ByteLog {
                         throw new IllegalStateException("The cursor, " + offset + ", is past the end of " + log + ", " + skipped
                             + " bytes: was it cut or replaced? Seek partition " + partition + " to read it again");
                     }
-                    return in.readNBytes(max);
+                    yield in.readNBytes(max);
                 }
-            }
-            default -> throw Http.failed(response);
+                default -> throw Http.failed(response);
+            };
         }
     }
 

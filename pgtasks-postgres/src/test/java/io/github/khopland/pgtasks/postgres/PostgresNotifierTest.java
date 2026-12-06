@@ -120,9 +120,44 @@ class PostgresNotifierTest {
         assertThat(heard.events.poll(5, TimeUnit.SECONDS)).isEqualTo("ready 10");
     }
 
+    /** A listener that throws loses that one call: the connection stays, and so do the notifications after it. */
+    @Test
+    void a_listener_that_throws_keeps_the_connection() throws Exception {
+        Notifier.Listener failing = new Notifier.Listener() {
+            @Override
+            public void ready(int topicId) {
+                heard.ready(topicId);
+            }
+
+            @Override
+            public void notified(String channel, String payload) {
+                if (payload.equals("boom")) {
+                    throw new IllegalStateException("a listener bug");
+                }
+                heard.notified(channel, payload);
+            }
+
+            @Override
+            public void missed() {
+                heard.missed();
+            }
+        };
+        PostgresNotifier notifier = start(new PostgresNotifier(database::connect), failing);
+
+        database.execute("NOTIFY pgtasks_custom, 'boom'");
+        database.execute("NOTIFY pgtasks_ready, '11'");
+
+        assertThat(heard.events.poll(5, TimeUnit.SECONDS)).as("heard without reconnecting").isEqualTo("ready 11");
+        assertThat(notifier.connected()).isTrue();
+    }
+
     private PostgresNotifier start(PostgresNotifier notifier) throws InterruptedException {
+        return start(notifier, heard);
+    }
+
+    private PostgresNotifier start(PostgresNotifier notifier, Notifier.Listener listener) throws InterruptedException {
         resources.add(notifier::close);
-        notifier.start(heard, Set.of(Notifier.TOPIC, "custom"));
+        notifier.start(listener, Set.of(Notifier.TOPIC, "custom"));
         awaitConnected(notifier);
         Thread.sleep(200); // LISTEN has run
         return notifier;

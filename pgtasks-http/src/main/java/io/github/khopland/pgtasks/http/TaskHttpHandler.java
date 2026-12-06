@@ -170,22 +170,31 @@ public final class TaskHttpHandler implements HttpHandler {
 
     @Override
     public void handle(HttpExchange exchange) throws IOException {
+        // The error is answered inside the try: once the exchange is closed, the client only sees the connection drop.
         try (exchange) {
-            String path = exchange.getRequestURI().getRawPath();
-            String rest = stripPrefix(path, basePath);
-            if (rest == null) {
-                sendText(exchange, 404, "text/plain;charset=UTF-8", "Not found");
-                return;
+            try {
+                route(exchange);
+            } catch (Exception e) {
+                LOGGER.warn("Unhandled error serving {}: {}", exchange.getRequestURI(), e.getMessage(), e);
+                if (exchange.getResponseCode() == -1) {
+                    sendJson(exchange, 500, Map.of("error", Objects.requireNonNullElse(e.getMessage(), e.getClass().getSimpleName())));
+                }
             }
-            if (rest.equals("/api") || rest.startsWith("/api/")) {
-                handleApi(exchange, rest.substring("/api".length()));
-                return;
-            }
-            handleDashboard(exchange, rest);
-        } catch (Exception e) {
-            LOGGER.warn("Unhandled error serving {}: {}", exchange.getRequestURI(), e.getMessage(), e);
-            sendJson(exchange, 500, Map.of("error", Objects.requireNonNullElse(e.getMessage(), e.getClass().getSimpleName())));
         }
+    }
+
+    private void route(HttpExchange exchange) throws IOException {
+        String path = exchange.getRequestURI().getRawPath();
+        String rest = stripPrefix(path, basePath);
+        if (rest == null) {
+            sendText(exchange, 404, "text/plain;charset=UTF-8", "Not found");
+            return;
+        }
+        if (rest.equals("/api") || rest.startsWith("/api/")) {
+            handleApi(exchange, rest.substring("/api".length()));
+            return;
+        }
+        handleDashboard(exchange, rest);
     }
 
     private void handleDashboard(HttpExchange exchange, String rest) throws IOException {
