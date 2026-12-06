@@ -27,6 +27,8 @@ import io.github.khopland.pgtasks.Retention;
  *                            pass it to the next claimed task
  * @param lastOutputRetention how long idle carried-over last outputs are kept before housekeeping
  *                            prunes them; {@link Retention#forever()} by default
+ * @param maxActivePerGroup   the most tasks of one {@linkplain io.github.khopland.pgtasks.Creation#group() group}
+ *                            active at once across the cluster, or 0 for no cap
  */
 record TopicSettings(
     int batchSize,
@@ -37,7 +39,8 @@ record TopicSettings(
     Duration pollInterval,
     Map<Outcome, Retention> retention,
     boolean keepLastOutput,
-    Retention lastOutputRetention
+    Retention lastOutputRetention,
+    int maxActivePerGroup
 ) {
 
     /**
@@ -58,6 +61,9 @@ record TopicSettings(
         Objects.requireNonNull(batchDeadline, "batchDeadline");
         Objects.requireNonNull(pollInterval, "pollInterval");
         checkLastOutputRetention(lastOutputRetention);
+        if (maxActivePerGroup < 0) {
+            throw new IllegalArgumentException("maxActivePerGroup must be at least 1, or 0 for no cap");
+        }
         if (batchSize < 1 || concurrency < 1) {
             throw new IllegalArgumentException("batchSize and concurrency must be at least 1");
         }
@@ -100,43 +106,52 @@ record TopicSettings(
     /** 100 tasks per batch, 2 batches per node, FIFO, standard retry, 30 min deadline, 30 s poll. */
     public static TopicSettings defaults() {
         return new TopicSettings(100, 2, Ordering.FIFO, Retry.standard(), Duration.ofMinutes(30), Duration.ofSeconds(30),
-            DEFAULT_RETENTION, false, Retention.forever());
+            DEFAULT_RETENTION, false, Retention.forever(), 0);
     }
 
     public TopicSettings withBatchSize(int batchSize) {
-        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput, lastOutputRetention);
+        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput, lastOutputRetention, maxActivePerGroup);
     }
 
     public TopicSettings withConcurrency(int concurrency) {
-        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput, lastOutputRetention);
+        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput, lastOutputRetention, maxActivePerGroup);
     }
 
     public TopicSettings withOrdering(Ordering ordering) {
-        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput, lastOutputRetention);
+        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput, lastOutputRetention, maxActivePerGroup);
     }
 
     public TopicSettings withRetry(Retry retry) {
-        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput, lastOutputRetention);
+        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput, lastOutputRetention, maxActivePerGroup);
     }
 
     public TopicSettings withBatchDeadline(Duration batchDeadline) {
-        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput, lastOutputRetention);
+        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput, lastOutputRetention, maxActivePerGroup);
     }
 
     public TopicSettings withPollInterval(Duration pollInterval) {
-        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput, lastOutputRetention);
+        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput, lastOutputRetention, maxActivePerGroup);
     }
 
     public TopicSettings withRetention(Map<Outcome, Retention> retention) {
-        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput, lastOutputRetention);
+        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput, lastOutputRetention, maxActivePerGroup);
     }
 
     public TopicSettings withKeepLastOutput(boolean keepLastOutput) {
-        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput, lastOutputRetention);
+        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput, lastOutputRetention, maxActivePerGroup);
     }
 
     public TopicSettings withLastOutputRetention(Retention lastOutputRetention) {
-        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput, lastOutputRetention);
+        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput, lastOutputRetention, maxActivePerGroup);
+    }
+
+    public TopicSettings withMaxActivePerGroup(int maxActivePerGroup) {
+        return new TopicSettings(batchSize, concurrency, ordering, retry, batchDeadline, pollInterval, retention, keepLastOutput, lastOutputRetention, maxActivePerGroup);
+    }
+
+    /** Whether finishing a task may let a claim take one it couldn't before, which no notification announces. */
+    boolean finishingUnblocks() {
+        return ordering != Ordering.FIFO || maxActivePerGroup > 0;
     }
 
 }

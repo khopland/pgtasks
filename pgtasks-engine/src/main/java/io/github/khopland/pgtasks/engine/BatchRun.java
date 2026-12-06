@@ -277,6 +277,7 @@ final class BatchRun<T> {
             .headers(SafeObserver.storable(claim.headers()))
             .previousOutput(claim.previousOutput())
             .expiresAt(claim.expiresAt())
+            .group(claim.group())
             .build();
     }
 

@@ -20,6 +20,16 @@ public interface TopicOptions {
     /** Whether tasks for one identifier may run at once, and which wait for which; {@link Ordering#FIFO} by default. */
     TopicOptions ordering(Ordering ordering);
 
+    /**
+     * The most tasks of one {@linkplain io.github.khopland.pgtasks.Creation#group() group}, such
+     * as one tenant's, that may run at once across every node; no cap by default. A claim passes
+     * over a group that is at its cap and takes from the others, so a tenant that pushes a burst
+     * runs at most this many of its tasks at a time. Tasks without a group are never capped.
+     *
+     * @throws IllegalArgumentException if {@code tasks} is less than 1
+     */
+    TopicOptions maxActivePerGroup(int tasks);
+
     /** What a counted failure leads to; {@link Retry#standard()} by default. */
     TopicOptions retry(Retry retry);
 

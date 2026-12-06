@@ -4,6 +4,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.sql.Savepoint;
 import java.time.Duration;
 import java.time.Instant;
@@ -121,6 +122,15 @@ public final class PostgresTaskStore implements TaskStore {
     private final Map<PushKey, NamedSql> pushes = new HashMap<>();
     private final Map<Ordering, NamedSql> polls = new EnumMap<>(Ordering.class);
     private final Map<Ordering, NamedSql> pollsWithPreviousOutput = new EnumMap<>(Ordering.class);
+    private final Map<Ordering, NamedSql> fairPolls = new EnumMap<>(Ordering.class);
+    private final Map<Ordering, NamedSql> fairPollsWithPreviousOutput = new EnumMap<>(Ordering.class);
+    private final NamedSql groupWalk;
+    /**
+     * Topics whose last claim found grouped ready tasks, so the next goes straight to a fair
+     * claim. A guess only: a plain claim that finds grouped tasks claims fairly in the same
+     * transaction, and a fair claim that finds none takes the ungrouped tasks all the same.
+     */
+    private final Set<Integer> groupedTopics = ConcurrentHashMap.newKeySet();
 
     private record PushKey(Insertion insertion, WakeUp wakeUp, boolean keepRedundantHistory) {
     }
@@ -262,7 +272,10 @@ public final class PostgresTaskStore implements TaskStore {
         for (Ordering ordering : Ordering.values()) {
             polls.put(ordering, sql(pollSql(ordering, false)));
             pollsWithPreviousOutput.put(ordering, sql(pollSql(ordering, true)));
+            fairPolls.put(ordering, sql(fairPollSql(ordering, false)));
+            fairPollsWithPreviousOutput.put(ordering, sql(fairPollSql(ordering, true)));
         }
+        groupWalk = sql(groupWalkSql());
 
         // Batched row-lock of waiting tasks for identifiers without SKIP LOCKED, so a producer
         // waiting behind a concurrent claim sees it become active under READ COMMITTED re-evaluation.
@@ -368,10 +381,10 @@ public final class PostgresTaskStore implements TaskStore {
             ),
             archived AS (
                 INSERT INTO pgtasks.task (
-                    id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id,
+                    id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id, group_key,
                     headers, created_at, outcome, output, error, attempts, completed_at
                 )
-                SELECT g.task_id, g.topic_id, g.identifier, g.reference, g.payload, g.payload_type, g.parent_id, g.root_id,
+                SELECT g.task_id, g.topic_id, g.identifier, g.reference, g.payload, g.payload_type, g.parent_id, g.root_id, g.group_key,
                        g.headers, g.created_at, 'expired'::pgtasks.task_outcome, NULL, g.error, g.attempt, now()
                 FROM gone g
                 JOIN pgtasks.topic tp ON tp.id = g.topic_id
@@ -382,7 +395,7 @@ public final class PostgresTaskStore implements TaskStore {
                    0 AS failures, NULL::timestamptz AS first_failed_at,
                    g.reference, g.parent_id, g.root_id, g.payload, g.payload_type, NULL::text AS output,
                    g.error::text AS error, NULL::text AS previous_outcome, g.created_at, now() AS completed_at,
-                   g.headers::text AS headers, NULL::timestamptz AS expires_at
+                   g.headers::text AS headers, NULL::timestamptz AS expires_at, g.group_key
             FROM gone g
             JOIN pgtasks.topic tp ON tp.id = g.topic_id
             ORDER BY g.expires_at, g.task_id
@@ -419,7 +432,7 @@ public final class PostgresTaskStore implements TaskStore {
                    q.attempt, q.run_at, q.priority, q.node_id, q.failures, q.first_failed_at,
                    q.reference, q.parent_id, q.root_id, q.payload, q.payload_type, NULL::text AS output,
                    q.error::text AS error, NULL::text AS previous_outcome, q.created_at, NULL::timestamptz AS completed_at,
-                   q.headers::text AS headers, q.expires_at
+                   q.headers::text AS headers, q.expires_at, q.group_key
             FROM pgtasks.queue q
             JOIN pgtasks.topic tp ON tp.id = q.topic_id
             WHERE q.task_id = :id::bigint
@@ -430,7 +443,7 @@ public final class PostgresTaskStore implements TaskStore {
                    0 AS failures, NULL::timestamptz AS first_failed_at,
                    t.reference, t.parent_id, t.root_id, t.payload, t.payload_type, t.output,
                    t.error::text AS error, t.previous_outcome::text AS previous_outcome, t.created_at, t.completed_at,
-                   t.headers::text AS headers, NULL::timestamptz AS expires_at
+                   t.headers::text AS headers, NULL::timestamptz AS expires_at, t.group_key
             FROM pgtasks.task t
             JOIN pgtasks.topic tp ON tp.id = t.topic_id
             WHERE t.id = :id::bigint
@@ -441,7 +454,7 @@ public final class PostgresTaskStore implements TaskStore {
                    0 AS failures, NULL::timestamptz AS first_failed_at,
                    t.reference, t.parent_id, t.root_id, t.payload, t.payload_type, t.output,
                    t.error::text AS error, t.previous_outcome::text AS previous_outcome, t.created_at, t.completed_at,
-                   t.headers::text AS headers, NULL::timestamptz AS expires_at
+                   t.headers::text AS headers, NULL::timestamptz AS expires_at, t.group_key
             FROM pgtasks.task_archive t
             JOIN pgtasks.topic tp ON tp.id = t.topic_id
             WHERE t.id = :id::bigint
@@ -452,7 +465,7 @@ public final class PostgresTaskStore implements TaskStore {
                         q.attempt, q.run_at, q.priority, q.node_id, q.failures, q.first_failed_at,
                         q.reference, q.parent_id, q.root_id, q.payload, q.payload_type, NULL::text AS output,
                         q.error::text AS error, NULL::text AS previous_outcome, q.created_at, NULL::timestamptz AS completed_at,
-                        q.headers::text AS headers, q.expires_at
+                        q.headers::text AS headers, q.expires_at, q.group_key
                  FROM pgtasks.queue q
                  JOIN pgtasks.topic tp ON tp.id = q.topic_id
                  WHERE q.task_id = :root::bigint)
@@ -461,7 +474,7 @@ public final class PostgresTaskStore implements TaskStore {
                         q.attempt, q.run_at, q.priority, q.node_id, q.failures, q.first_failed_at,
                         q.reference, q.parent_id, q.root_id, q.payload, q.payload_type, NULL::text AS output,
                         q.error::text AS error, NULL::text AS previous_outcome, q.created_at, NULL::timestamptz AS completed_at,
-                        q.headers::text AS headers, q.expires_at
+                        q.headers::text AS headers, q.expires_at, q.group_key
                  FROM pgtasks.queue q
                  JOIN pgtasks.topic tp ON tp.id = q.topic_id
                  WHERE q.root_id = :root::bigint AND q.task_id <> :root::bigint
@@ -478,7 +491,7 @@ public final class PostgresTaskStore implements TaskStore {
                         0 AS failures, NULL::timestamptz AS first_failed_at,
                         t.reference, t.parent_id, t.root_id, t.payload, t.payload_type, t.output,
                         t.error::text AS error, t.previous_outcome::text AS previous_outcome, t.created_at, t.completed_at,
-                        t.headers::text AS headers, NULL::timestamptz AS expires_at
+                        t.headers::text AS headers, NULL::timestamptz AS expires_at, t.group_key
                  FROM pgtasks.task t
                  JOIN pgtasks.topic tp ON tp.id = t.topic_id
                  WHERE t.id = :root::bigint)
@@ -488,7 +501,7 @@ public final class PostgresTaskStore implements TaskStore {
                         0 AS failures, NULL::timestamptz AS first_failed_at,
                         t.reference, t.parent_id, t.root_id, t.payload, t.payload_type, t.output,
                         t.error::text AS error, t.previous_outcome::text AS previous_outcome, t.created_at, t.completed_at,
-                        t.headers::text AS headers, NULL::timestamptz AS expires_at
+                        t.headers::text AS headers, NULL::timestamptz AS expires_at, t.group_key
                  FROM pgtasks.task t
                  JOIN pgtasks.topic tp ON tp.id = t.topic_id
                  WHERE t.root_id = :root::bigint AND t.id <> :root::bigint
@@ -505,7 +518,7 @@ public final class PostgresTaskStore implements TaskStore {
                         0 AS failures, NULL::timestamptz AS first_failed_at,
                         t.reference, t.parent_id, t.root_id, t.payload, t.payload_type, t.output,
                         t.error::text AS error, t.previous_outcome::text AS previous_outcome, t.created_at, t.completed_at,
-                        t.headers::text AS headers, NULL::timestamptz AS expires_at
+                        t.headers::text AS headers, NULL::timestamptz AS expires_at, t.group_key
                  FROM pgtasks.task_archive t
                  JOIN pgtasks.topic tp ON tp.id = t.topic_id
                  WHERE t.id = :root::bigint)
@@ -515,7 +528,7 @@ public final class PostgresTaskStore implements TaskStore {
                         0 AS failures, NULL::timestamptz AS first_failed_at,
                         t.reference, t.parent_id, t.root_id, t.payload, t.payload_type, t.output,
                         t.error::text AS error, t.previous_outcome::text AS previous_outcome, t.created_at, t.completed_at,
-                        t.headers::text AS headers, NULL::timestamptz AS expires_at
+                        t.headers::text AS headers, NULL::timestamptz AS expires_at, t.group_key
                  FROM pgtasks.task_archive t
                  JOIN pgtasks.topic tp ON tp.id = t.topic_id
                  WHERE t.root_id = :root::bigint AND t.id <> :root::bigint
@@ -532,13 +545,14 @@ public final class PostgresTaskStore implements TaskStore {
                    q.attempt, q.run_at, q.priority, q.node_id, q.failures, q.first_failed_at,
                    q.reference, q.parent_id, q.root_id, q.payload, q.payload_type, NULL::text AS output,
                    q.error::text AS error, NULL::text AS previous_outcome, q.created_at, NULL::timestamptz AS completed_at,
-                   q.headers::text AS headers, q.expires_at
+                   q.headers::text AS headers, q.expires_at, q.group_key
             FROM pgtasks.queue q
             JOIN pgtasks.topic tp ON tp.id = q.topic_id
             WHERE q.topic_id = :topic::integer AND q.state = 'dead_letter' AND q.task_id > :after::bigint
               AND (:all::boolean OR q.task_id = ANY (:ids::bigint[]))
               AND (:identifier::text IS NULL OR q.identifier = :identifier::text)
               AND (:reference::text IS NULL OR q.reference = :reference::text)
+              AND (:group::text IS NULL OR q.group_key = :group::text)
               AND (:header::text IS NULL OR q.headers @> jsonb_build_object(:header::text, :header_value::text))
               AND (:created_from::timestamptz IS NULL OR q.created_at >= :created_from::timestamptz)
               AND (:created_until::timestamptz IS NULL OR q.created_at < :created_until::timestamptz)
@@ -555,6 +569,7 @@ public final class PostgresTaskStore implements TaskStore {
                   AND (:all::boolean OR o.task_id = ANY (:ids::bigint[]))
                   AND (:identifier::text IS NULL OR o.identifier = :identifier::text)
                   AND (:reference::text IS NULL OR o.reference = :reference::text)
+                  AND (:group::text IS NULL OR o.group_key = :group::text)
                   AND (:header::text IS NULL OR o.headers @> jsonb_build_object(:header::text, :header_value::text))
                   AND (:created_from::timestamptz IS NULL OR o.created_at >= :created_from::timestamptz)
                   AND (:created_until::timestamptz IS NULL OR o.created_at < :created_until::timestamptz)
@@ -587,10 +602,10 @@ public final class PostgresTaskStore implements TaskStore {
             ),
             archived AS (
                 INSERT INTO pgtasks.task (
-                    id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id,
+                    id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id, group_key,
                     headers, created_at, outcome, output, error, attempts, completed_at
                 )
-                SELECT g.task_id, g.topic_id, g.identifier, g.reference, g.payload, g.payload_type, g.parent_id, g.root_id,
+                SELECT g.task_id, g.topic_id, g.identifier, g.reference, g.payload, g.payload_type, g.parent_id, g.root_id, g.group_key,
                        g.headers, g.created_at, 'failed'::pgtasks.task_outcome, NULL, g.error, g.attempt, now()
                 FROM gone g
                 JOIN pgtasks.topic tp ON tp.id = g.topic_id
@@ -601,7 +616,7 @@ public final class PostgresTaskStore implements TaskStore {
                    0 AS failures, NULL::timestamptz AS first_failed_at,
                    g.reference, g.parent_id, g.root_id, g.payload, g.payload_type, NULL::text AS output,
                    g.error::text AS error, NULL::text AS previous_outcome, g.created_at, now() AS completed_at,
-                   g.headers::text AS headers, NULL::timestamptz AS expires_at
+                   g.headers::text AS headers, NULL::timestamptz AS expires_at, g.group_key
             FROM gone g
             JOIN pgtasks.topic tp ON tp.id = g.topic_id
             ORDER BY g.task_id
@@ -615,6 +630,7 @@ public final class PostgresTaskStore implements TaskStore {
                   AND (:all::boolean OR c.task_id = ANY (:ids::bigint[]))
                   AND (:identifier::text IS NULL OR c.identifier = :identifier::text)
                   AND (:reference::text IS NULL OR c.reference = :reference::text)
+                  AND (:group::text IS NULL OR c.group_key = :group::text)
                   AND (:any_state::boolean OR c.state::text = ANY (:states::text[]))
                   AND (:header::text IS NULL OR c.headers @> jsonb_build_object(:header::text, :header_value::text))
                   AND (:created_from::timestamptz IS NULL OR c.created_at >= :created_from::timestamptz)
@@ -630,7 +646,7 @@ public final class PostgresTaskStore implements TaskStore {
                    o.state::text AS state, false AS finished, o.attempt, o.run_at, o.priority, o.node_id,
                    o.failures, o.first_failed_at, o.reference, o.parent_id, o.root_id, o.payload, o.payload_type,
                    NULL::text AS output, o.error::text AS error, NULL::text AS previous_outcome, o.created_at,
-                   NULL::timestamptz AS completed_at, o.headers::text AS headers, o.expires_at
+                   NULL::timestamptz AS completed_at, o.headers::text AS headers, o.expires_at, o.group_key
             FROM pgtasks.queue o
             WHERE
             """ + candidates + """
@@ -668,10 +684,10 @@ public final class PostgresTaskStore implements TaskStore {
             ),
             archived AS (
                 INSERT INTO pgtasks.task (
-                    id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id,
+                    id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id, group_key,
                     headers, created_at, outcome, output, error, attempts, completed_at
                 )
-                SELECT g.task_id, g.topic_id, g.identifier, g.reference, g.payload, g.payload_type, g.parent_id, g.root_id,
+                SELECT g.task_id, g.topic_id, g.identifier, g.reference, g.payload, g.payload_type, g.parent_id, g.root_id, g.group_key,
                        g.headers, g.created_at, 'cancelled'::pgtasks.task_outcome, NULL, g.error, g.attempt, now()
                 FROM gone g
                 JOIN pgtasks.topic tp ON tp.id = g.topic_id
@@ -682,7 +698,7 @@ public final class PostgresTaskStore implements TaskStore {
                    0 AS failures, NULL::timestamptz AS first_failed_at,
                    g.reference, g.parent_id, g.root_id, g.payload, g.payload_type, NULL::text AS output,
                    g.error::text AS error, NULL::text AS previous_outcome, g.created_at, now() AS completed_at,
-                   g.headers::text AS headers, NULL::timestamptz AS expires_at
+                   g.headers::text AS headers, NULL::timestamptz AS expires_at, g.group_key
             FROM gone g
             JOIN pgtasks.topic tp ON tp.id = g.topic_id
             ORDER BY g.task_id
@@ -1096,15 +1112,15 @@ public final class PostgresTaskStore implements TaskStore {
                     FROM unnest(:identifiers::text[], :payloads::text[], :types::text[], :references::text[],
                                 :parents::bigint[], :roots::bigint[], :states::text[], :delays::bigint[],
                                 :priorities::integer[], :dedup::text[], :headers::text[], :run_ats::text[],
-                                :ttls::bigint[], :expires_ats::text[])
+                                :ttls::bigint[], :expires_ats::text[], :groups::text[])
                         WITH ORDINALITY AS i(identifier, payload, payload_type, reference, parent_id, root_id,
-                                             state, delay_ms, priority, dedup_key, headers, run_at, ttl_ms, expires_at, ord)""" + quiet + """
+                                             state, delay_ms, priority, dedup_key, headers, run_at, ttl_ms, expires_at, group_key, ord)""" + quiet + """
 
                 ),
                 queued AS (
                     INSERT INTO pgtasks.queue (
                         task_id, topic_id, identifier, state, priority, run_at, dedup_key,
-                        reference, payload, payload_type, parent_id, root_id, headers, created_at, expires_at
+                        reference, payload, payload_type, parent_id, root_id, headers, created_at, expires_at, group_key
                     )
                     SELECT id, :topic::integer, identifier,
                            CASE WHEN state = 'scheduled' AND due <= statement_timestamp() THEN 'ready' ELSE state END::pgtasks.queue_state,
@@ -1112,7 +1128,8 @@ public final class PostgresTaskStore implements TaskStore {
                            CASE WHEN state = 'scheduled' AND due > statement_timestamp() THEN due END,
                            dedup_key,
                            reference, payload, payload_type, parent_id, root_id, headers::jsonb, statement_timestamp(),
-                           coalesce(expires_at::timestamptz, statement_timestamp() + ttl_ms * interval '1 millisecond')
+                           coalesce(expires_at::timestamptz, statement_timestamp() + ttl_ms * interval '1 millisecond'),
+                           group_key
                     FROM input
                     CROSS JOIN LATERAL (SELECT coalesce(run_at::timestamptz, statement_timestamp() + delay_ms * interval '1 millisecond') AS due) AS d
                     WHERE state IS NOT NULL
@@ -1130,10 +1147,10 @@ public final class PostgresTaskStore implements TaskStore {
             ,
             in_batch_redundant AS (
                 INSERT INTO pgtasks.task (
-                    id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id,
+                    id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id, group_key,
                     headers, created_at, outcome, attempts, completed_at
                 )
-                SELECT i.id, :topic::integer, i.identifier, i.reference, i.payload, i.payload_type, i.parent_id, i.root_id,
+                SELECT i.id, :topic::integer, i.identifier, i.reference, i.payload, i.payload_type, i.parent_id, i.root_id, i.group_key,
                        i.headers::jsonb, statement_timestamp(), 'redundant'::pgtasks.task_outcome, 0, statement_timestamp()
                 FROM input i
                 JOIN pgtasks.topic tp ON tp.id = :topic::integer
@@ -1150,10 +1167,10 @@ public final class PostgresTaskStore implements TaskStore {
             ,
             superseded_history AS (
                 INSERT INTO pgtasks.task (
-                    id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id,
+                    id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id, group_key,
                     headers, created_at, outcome, error, attempts, completed_at
                 )
-                SELECT s.task_id, s.topic_id, s.identifier, s.reference, s.payload, s.payload_type, s.parent_id, s.root_id,
+                SELECT s.task_id, s.topic_id, s.identifier, s.reference, s.payload, s.payload_type, s.parent_id, s.root_id, s.group_key,
                        s.headers, s.created_at, 'redundant'::pgtasks.task_outcome, s.error, s.attempt, statement_timestamp()
                 FROM superseded s
                 JOIN pgtasks.topic tp ON tp.id = s.topic_id
@@ -1184,15 +1201,15 @@ public final class PostgresTaskStore implements TaskStore {
                 FROM unnest(:identifiers::text[], :payloads::text[], :types::text[], :references::text[],
                             :parents::bigint[], :roots::bigint[], :states::text[], :delays::bigint[],
                             :priorities::integer[], :dedup::text[], :headers::text[], :run_ats::text[],
-                            :ttls::bigint[], :expires_ats::text[])
+                            :ttls::bigint[], :expires_ats::text[], :groups::text[])
                     WITH ORDINALITY AS i(identifier, payload, payload_type, reference, parent_id, root_id,
-                                         state, delay_ms, priority, dedup_key, headers, run_at, ttl_ms, expires_at, ord)""" + quiet + """
+                                         state, delay_ms, priority, dedup_key, headers, run_at, ttl_ms, expires_at, group_key, ord)""" + quiet + """
 
             ),
             queued AS (
                 INSERT INTO pgtasks.queue (
                     task_id, topic_id, identifier, state, priority, run_at, dedup_key,
-                    reference, payload, payload_type, parent_id, root_id, headers, created_at, expires_at
+                    reference, payload, payload_type, parent_id, root_id, headers, created_at, expires_at, group_key
                 )
                 SELECT id, :topic::integer, identifier,
                        CASE WHEN state = 'scheduled' AND due <= statement_timestamp() THEN 'ready' ELSE state END::pgtasks.queue_state,
@@ -1200,7 +1217,8 @@ public final class PostgresTaskStore implements TaskStore {
                        CASE WHEN state = 'scheduled' AND due > statement_timestamp() THEN due END,
                        dedup_key,
                        reference, payload, payload_type, parent_id, root_id, headers::jsonb, statement_timestamp(),
-                       coalesce(expires_at::timestamptz, statement_timestamp() + ttl_ms * interval '1 millisecond')
+                       coalesce(expires_at::timestamptz, statement_timestamp() + ttl_ms * interval '1 millisecond'),
+                       group_key
                 FROM input
                 CROSS JOIN LATERAL (SELECT coalesce(run_at::timestamptz, statement_timestamp() + delay_ms * interval '1 millisecond') AS due) AS d
                 WHERE state IS NOT NULL
@@ -1239,8 +1257,9 @@ public final class PostgresTaskStore implements TaskStore {
                 SELECT * FROM unnest(
                     :ids::bigint[], :identifiers::text[], :states::text[], :delays::bigint[],
                     :run_ats::text[], :priorities::integer[], :payloads::text[], :types::text[],
-                    :references::text[], :headers::text[], :ttls::bigint[], :expires_ats::text[]
-                ) AS d(task_id, identifier, state, delay_ms, run_at, priority, payload, payload_type, reference, headers, ttl_ms, expires_at)""" + quiet + """
+                    :references::text[], :headers::text[], :ttls::bigint[], :expires_ats::text[], :groups::text[]
+                ) AS d(task_id, identifier, state, delay_ms, run_at, priority, payload, payload_type, reference, headers, ttl_ms, expires_at,
+                       group_key)""" + quiet + """
 
             )
             UPDATE pgtasks.queue q
@@ -1253,6 +1272,7 @@ public final class PostgresTaskStore implements TaskStore {
                 payload_type = d.payload_type,
                 reference = d.reference,
                 headers = d.headers::jsonb,
+                group_key = d.group_key,
                 expires_at = coalesce(d.expires_at::timestamptz, statement_timestamp() + d.ttl_ms * interval '1 millisecond')
             FROM d
             CROSS JOIN LATERAL (SELECT coalesce(d.run_at::timestamptz, statement_timestamp() + d.delay_ms * interval '1 millisecond') AS at) AS due
@@ -1292,15 +1312,15 @@ public final class PostgresTaskStore implements TaskStore {
                   AND q.topic_id = :topic::integer
                   AND q.state = 'active'
                 RETURNING q.task_id, q.topic_id, q.identifier, q.reference, q.payload, q.payload_type,
-                          q.parent_id, q.root_id, q.headers, q.error, q.created_at, q.attempt,
+                          q.parent_id, q.root_id, q.group_key, q.headers, q.error, q.created_at, q.attempt,
                           d.outcome, d.output, d.keep_history
             ),
             archived AS (
                 INSERT INTO pgtasks.task (
-                    id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id,
+                    id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id, group_key,
                     headers, created_at, outcome, output, error, attempts, completed_at
                 )
-                SELECT task_id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id,
+                SELECT task_id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id, group_key,
                        headers, created_at, outcome::pgtasks.task_outcome, output, error, attempt, now()
                 FROM done
                 WHERE keep_history
@@ -1310,7 +1330,8 @@ public final class PostgresTaskStore implements TaskStore {
             """;
     }
 
-    private static String pollSql(Ordering ordering, boolean includePreviousOutput) {
+    /** The per-identifier condition on a candidate {@code c} under an ordering, or "" for FIFO. */
+    private static String blockedCondition(Ordering ordering) {
         String blocking = switch (ordering) {
             case FIFO -> null;
             case SINGULAR_BY_IDENTIFIER -> "'ready', 'retrying'";
@@ -1321,7 +1342,7 @@ public final class PostgresTaskStore implements TaskStore {
         // clock_timestamp(), read again for each row, an earlier task of an identifier could be
         // picked while still live and then, its deadline passed meanwhile, stop holding back a
         // later one, and the claim would take both.
-        String condition = blocking == null ? "" : """
+        return blocking == null ? "" : """
                   AND NOT EXISTS (
                       SELECT 1 FROM pgtasks.queue b
                       WHERE b.topic_id = c.topic_id
@@ -1332,39 +1353,189 @@ public final class PostgresTaskStore implements TaskStore {
                                  ELSE false END
                       OFFSET 0)
             """.formatted(blocking);
+    }
+
+    /** Updates the picked rows to active for the node, and returns them as a claim reads them, in {@code order}. */
+    private static String claimPicked(boolean includePreviousOutput, String lead, String from, String order) {
         String previousColumn = includePreviousOutput ? ",\n                   s.last_output AS previous_output" : "";
         String previousJoin = includePreviousOutput
-            ? "\n            LEFT JOIN pgtasks.identifier_state s ON s.topic_id = :topic::integer AND s.identifier = c.identifier"
+            ? "\n                LEFT JOIN pgtasks.identifier_state s ON s.topic_id = :topic::integer AND s.identifier = c.identifier"
             : "";
         return """
-            WITH picked AS MATERIALIZED (
-                SELECT c.ctid AS row, c.task_id, c.expires_at
-                FROM pgtasks.queue c
-                WHERE c.topic_id = :topic::integer
-                  AND c.state = 'ready'
-                  AND (c.expires_at IS NULL OR c.expires_at > statement_timestamp())
-                  AND NOT EXISTS (SELECT 1 FROM pgtasks.topic p WHERE p.id = :topic::integer AND p.paused_at IS NOT NULL)
-            """ + condition + """
-                ORDER BY c.priority DESC, c.task_id
-                LIMIT :limit::integer
-                FOR UPDATE OF c SKIP LOCKED
-            ),
             claimed AS (
                 UPDATE pgtasks.queue q
                 SET state = 'active', node_id = :node::integer, attempt = q.attempt + 1, claims = q.claims + 1, claimed_at = clock_timestamp(),
                     expires_at = NULL
                 WHERE q.ctid = ANY (ARRAY(SELECT row FROM picked))
                 RETURNING q.task_id, q.identifier, q.attempt, q.claims, q.priority, q.claimed_at, q.failures, q.first_failed_at,
-                          q.payload, q.payload_type, q.reference, q.parent_id, q.root_id, q.created_at, q.headers::text AS headers
+                          q.payload, q.payload_type, q.reference, q.parent_id, q.root_id, q.created_at, q.headers::text AS headers,
+                          q.group_key
             )
-            SELECT c.task_id, c.identifier, c.attempt, c.claims, c.priority, c.claimed_at, c.failures, c.first_failed_at,
-                   c.payload, c.payload_type, c.reference, c.parent_id, c.root_id, c.created_at, c.headers, p.expires_at""" + previousColumn + """
+            SELECT\s""" + lead + """
+            c.task_id, c.identifier, c.attempt, c.claims, c.priority, c.claimed_at, c.failures, c.first_failed_at,
+                   c.payload, c.payload_type, c.reference, c.parent_id, c.root_id, c.created_at, c.headers, p.expires_at,
+                   c.group_key""" + previousColumn + """
 
-            FROM claimed c
-            JOIN picked p ON p.task_id = c.task_id""" + previousJoin + """
+            FROM\s""" + from.formatted("""
+                claimed c
+                JOIN picked p ON p.task_id = c.task_id""" + previousJoin) + """
 
-            ORDER BY c.priority DESC, c.task_id
+            ORDER BY\s""" + order + "\n";
+    }
+
+    /**
+     * A claim while the topic has no grouped ready task: the highest priority first, then the
+     * lowest id, from queue_ready_idx alone. It also reports whether a grouped task is ready, in a
+     * row of its own with no task; then it claims nothing, and the claim is made fairly instead.
+     */
+    private static String pollSql(Ordering ordering, boolean includePreviousOutput) {
+        return """
+            WITH grouped AS MATERIALIZED (
+                SELECT EXISTS (SELECT 1 FROM pgtasks.queue g
+                               WHERE g.topic_id = :topic::integer AND g.state = 'ready' AND g.group_key IS NOT NULL) AS ready
+            ),
+            picked AS MATERIALIZED (
+                SELECT c.ctid AS row, c.task_id, c.expires_at
+                FROM pgtasks.queue c
+                WHERE c.topic_id = :topic::integer
+                  AND c.state = 'ready'
+                  AND c.group_key IS NULL
+                  AND (c.expires_at IS NULL OR c.expires_at > statement_timestamp())
+                  AND NOT EXISTS (SELECT 1 FROM pgtasks.topic p WHERE p.id = :topic::integer AND p.paused_at IS NOT NULL)
+                  AND NOT (SELECT ready FROM grouped)
+            """ + blockedCondition(ordering) + """
+                ORDER BY c.priority DESC, c.task_id
+                LIMIT :limit::integer
+                FOR UPDATE OF c SKIP LOCKED
+            ),
+            """ + claimPicked(includePreviousOutput, "grouped.ready,", "grouped LEFT JOIN (%s) ON true", "c.priority DESC, c.task_id");
+    }
+
+    /**
+     * A fair claim's first step: which groups to take from, as {@link TaskStore#claim} describes.
+     * Walks the topic's grouped ready tasks one group at a time, from the cursor round to it again,
+     * with one descent of queue_group_ready_idx per group, however many tasks each has. Under a cap
+     * a group is taken only if it has room and no other claim holds it: the claim locks it until
+     * it commits, so two claims never count the same group's room. The fair claim itself runs as
+     * a separate statement, whose snapshot comes after these locks, so it counts the active tasks
+     * of every claim that held a group before. The walk's last row, if not visited, is where it
+     * stopped: the groups after it went unvisited.
+     */
+    private static String groupWalkSql() {
+        String next = """
+            (SELECT x.key, x.wrapped FROM (
+                (SELECT q.group_key AS key, %1$s AS wrapped FROM pgtasks.queue q
+                 WHERE q.topic_id = :topic::integer AND q.state = 'ready' AND q.group_key IS NOT NULL AND q.group_key > %2$s
+                 ORDER BY q.group_key
+                 LIMIT 1)
+                UNION ALL
+                (SELECT q.group_key, true FROM pgtasks.queue q
+                 WHERE %3$s AND q.topic_id = :topic::integer AND q.state = 'ready' AND q.group_key IS NOT NULL
+                 ORDER BY q.group_key
+                 LIMIT 1)
+             ) x
+             WHERE NOT x.wrapped OR :after::text IS NULL OR x.key <= :after::text COLLATE "C"
+             LIMIT 1)""";
+        String eligible = """
+            (SELECT CASE WHEN NOT %1$s THEN false
+                         WHEN :cap::integer = 0 THEN true
+                         WHEN (SELECT count(*) FROM (SELECT 1 FROM pgtasks.queue a
+                                                     WHERE a.topic_id = :topic::integer AND a.group_key = s.key AND a.state = 'active'
+                                                     LIMIT :cap::integer) AS a) >= :cap::integer THEN false
+                         ELSE pg_try_advisory_xact_lock(:topic::integer, hashtext(s.key)) END AS ok)""";
+        return """
+            WITH RECURSIVE shared AS MATERIALIZED (
+                SELECT EXISTS (SELECT 1 FROM pgtasks.queue u
+                               WHERE u.topic_id = :topic::integer AND u.state = 'ready' AND u.group_key IS NULL) AS ready
+            ),
+            slots AS MATERIALIZED (
+                SELECT greatest(1, :limit::integer - ready::integer) AS groups FROM shared
+            ),
+            walk (step, key, wrapped, visits, taken, visited, ok) AS (
+                SELECT 1, s.key, s.wrapped, 1, e.ok::integer, true, e.ok
+                FROM\s""" + next.formatted("false", ":after::text COLLATE \"C\"", "true") + """
+             AS s
+                CROSS JOIN LATERAL\s""" + eligible.formatted("true") + """
+             AS e
+                WHERE NOT EXISTS (SELECT 1 FROM pgtasks.topic p WHERE p.id = :topic::integer AND p.paused_at IS NOT NULL)
+              UNION ALL
+                SELECT w.step + 1, s.key, s.wrapped, w.visits + v.visited::integer, w.taken + e.ok::integer, v.visited, e.ok
+                FROM walk w
+                CROSS JOIN LATERAL\s""" + next.formatted("w.wrapped", "w.key", "NOT w.wrapped") + """
+             AS s
+                CROSS JOIN LATERAL (SELECT w.visits < :budget::integer AND w.taken < (SELECT groups FROM slots) AS visited) AS v
+                CROSS JOIN LATERAL\s""" + eligible.formatted("v.visited") + """
+             AS e
+                WHERE w.visited
+            )
+            SELECT w.key, w.visited, w.ok, sh.ready AS shared
+            FROM shared sh
+            LEFT JOIN walk w ON true
+            ORDER BY w.step
             """;
+    }
+
+    /**
+     * A fair claim's second step: an equal share from each group the walk took (and from the
+     * ungrouped tasks, if they have any ready), each group's highest priority first and no more
+     * than its cap leaves room for, then rounds across the groups. A task the claim skips under
+     * SKIP LOCKED leaves its group's scan going on to the next.
+     */
+    private static String fairPollSql(Ordering ordering, boolean includePreviousOutput) {
+        String condition = blockedCondition(ordering);
+        return """
+            WITH buckets AS MATERIALIZED (
+                SELECT b.key, b.ord,
+                       CASE WHEN :cap::integer = 0 THEN :quota::integer
+                            ELSE least(:quota::integer, greatest(0, :cap::integer - (
+                                SELECT count(*) FROM (SELECT 1 FROM pgtasks.queue a
+                                                      WHERE a.topic_id = :topic::integer AND a.group_key = b.key AND a.state = 'active'
+                                                      LIMIT :cap::integer) AS a)::integer)) END AS room
+                FROM unnest(:groups::text[]) WITH ORDINALITY AS b(key, ord)
+                WHERE NOT EXISTS (SELECT 1 FROM pgtasks.topic p WHERE p.id = :topic::integer AND p.paused_at IS NOT NULL)
+            ),
+            picked AS MATERIALIZED (
+                SELECT r.row, r.task_id, r.expires_at, r.round
+                FROM (
+                    SELECT t.row, t.task_id, t.expires_at, t.priority,
+                           row_number() OVER (PARTITION BY t.ord ORDER BY t.priority DESC, t.task_id) AS round
+                    FROM (
+                        SELECT b.ord, x.row, x.task_id, x.expires_at, x.priority
+                        FROM buckets b
+                        CROSS JOIN LATERAL (
+                            SELECT c.ctid AS row, c.task_id, c.expires_at, c.priority
+                            FROM pgtasks.queue c
+                            WHERE c.topic_id = :topic::integer
+                              AND c.state = 'ready'
+                              AND c.group_key = b.key
+                              AND (c.expires_at IS NULL OR c.expires_at > statement_timestamp())
+            """ + condition + """
+                            ORDER BY c.priority DESC, c.task_id
+                            LIMIT b.room
+                            FOR UPDATE OF c SKIP LOCKED
+                        ) AS x
+                        UNION ALL
+                        SELECT 0, x.row, x.task_id, x.expires_at, x.priority
+                        FROM (
+                            SELECT c.ctid AS row, c.task_id, c.expires_at, c.priority
+                            FROM pgtasks.queue c
+                            WHERE :shared::boolean
+                              AND c.topic_id = :topic::integer
+                              AND c.state = 'ready'
+                              AND c.group_key IS NULL
+                              AND (c.expires_at IS NULL OR c.expires_at > statement_timestamp())
+                              AND NOT EXISTS (SELECT 1 FROM pgtasks.topic p WHERE p.id = :topic::integer AND p.paused_at IS NOT NULL)
+            """ + condition + """
+                            ORDER BY c.priority DESC, c.task_id
+                            LIMIT :quota::integer
+                            FOR UPDATE OF c SKIP LOCKED
+                        ) AS x
+                    ) AS t
+                ) AS r
+                ORDER BY r.round, r.priority DESC, r.task_id
+                LIMIT :limit::integer
+            ),
+            """ + claimPicked(includePreviousOutput, "", "%s", "p.round, c.priority DESC, c.task_id");
     }
 
     @Override
@@ -1435,7 +1606,7 @@ public final class PostgresTaskStore implements TaskStore {
         @Nullable Object[] identifiers = new @Nullable Object[size], payloads = new @Nullable Object[size], types = new @Nullable Object[size], references = new @Nullable Object[size];
         @Nullable Object[] parents = new @Nullable Object[size], roots = new @Nullable Object[size], delays = new @Nullable Object[size], priorities = new @Nullable Object[size], dedup = new @Nullable Object[size];
         @Nullable Object[] headers = new @Nullable Object[size], runAts = new @Nullable Object[size], states = new @Nullable Object[size];
-        @Nullable Object[] ttls = new @Nullable Object[size], expiresAts = new @Nullable Object[size];
+        @Nullable Object[] ttls = new @Nullable Object[size], expiresAts = new @Nullable Object[size], groups = new @Nullable Object[size];
         for (int index = 0; index < size; index++) {
             NewTask task = tasks.get(index);
             boolean superseded = insertion != Insertion.APPEND && last.getOrDefault(task.identifier(), index) != index;
@@ -1453,6 +1624,7 @@ public final class PostgresTaskStore implements TaskStore {
             runAts[index] = task.runAt() == null ? null : task.runAt().toString();
             ttls[index] = task.ttl() == null ? null : task.ttl().toMillis();
             expiresAts[index] = task.expiresAt() == null ? null : task.expiresAt().toString();
+            groups[index] = task.group();
         }
         NamedSql.Parameters parameters = NamedSql.parameters()
             .set("topic", topicId)
@@ -1469,7 +1641,8 @@ public final class PostgresTaskStore implements TaskStore {
             .array("headers", "text", headers)
             .array("run_ats", "text", runAts)
             .array("ttls", "bigint", ttls)
-            .array("expires_ats", "text", expiresAts);
+            .array("expires_ats", "text", expiresAts)
+            .array("groups", "text", groups);
         if (insertion != Insertion.APPEND) {
             acquireIdentifierLocks(transaction, connection, topicId, identifiers);
         }
@@ -1552,7 +1725,7 @@ public final class PostgresTaskStore implements TaskStore {
         @Nullable Object[] ids = new @Nullable Object[size], identifiers = new @Nullable Object[size], states = new @Nullable Object[size];
         @Nullable Object[] delays = new @Nullable Object[size], runAts = new @Nullable Object[size], priorities = new @Nullable Object[size];
         @Nullable Object[] payloads = new @Nullable Object[size], types = new @Nullable Object[size], references = new @Nullable Object[size], headers = new @Nullable Object[size];
-        @Nullable Object[] ttls = new @Nullable Object[size], expiresAts = new @Nullable Object[size];
+        @Nullable Object[] ttls = new @Nullable Object[size], expiresAts = new @Nullable Object[size], groups = new @Nullable Object[size];
         for (int index = 0; index < size; index++) {
             WaitingUpdate update = updates.get(index);
             NewTask replacement = update.replacement();
@@ -1568,6 +1741,7 @@ public final class PostgresTaskStore implements TaskStore {
             headers[index] = HeaderJson.write(replacement.headers());
             ttls[index] = replacement.ttl() == null ? null : replacement.ttl().toMillis();
             expiresAts[index] = replacement.expiresAt() == null ? null : replacement.expiresAt().toString();
+            groups[index] = replacement.group();
         }
         NamedSql.Parameters parameters = NamedSql.parameters()
             .set("topic", topicId)
@@ -1582,7 +1756,8 @@ public final class PostgresTaskStore implements TaskStore {
             .array("references", "text", references)
             .array("headers", "text", headers)
             .array("ttls", "bigint", ttls)
-            .array("expires_ats", "text", expiresAts);
+            .array("expires_ats", "text", expiresAts)
+            .array("groups", "text", groups);
         NamedSql stmt = wakeUp == WakeUp.BY_CALLER ? updateWaitingByCaller : updateWaiting;
         Set<Long> updated = new LinkedHashSet<>();
         collect(stmt, transaction.connection(), parameters, updated);
@@ -1600,17 +1775,99 @@ public final class PostgresTaskStore implements TaskStore {
                 statement.execute();
             }
         }
-        List<ClaimedTask> tasks = new ArrayList<>();
+        int topicId = request.topicId();
+        boolean includePreviousOutput = request.includePreviousOutput();
         NamedSql.Parameters parameters = NamedSql.parameters()
-            .set("topic", request.topicId())
+            .set("topic", topicId)
             .set("node", request.nodeId())
             .set("limit", request.limit());
-        boolean includePreviousOutput = request.includePreviousOutput();
-        NamedSql poll = Objects.requireNonNull((includePreviousOutput ? pollsWithPreviousOutput : polls).get(request.ordering()));
-        try (PreparedStatement statement = poll.prepare(connection, parameters);
+        if (!groupedTopics.contains(topicId)) {
+            List<ClaimedTask> tasks = new ArrayList<>();
+            NamedSql poll = Objects.requireNonNull((includePreviousOutput ? pollsWithPreviousOutput : polls).get(request.ordering()));
+            if (!readClaimed(connection, poll, parameters, includePreviousOutput, tasks)) {
+                return tasks.isEmpty() ? Claim.EMPTY : new Claim(tasks);
+            }
+            groupedTopics.add(topicId);
+        }
+        return claimFairly(connection, request, parameters);
+    }
+
+    private Claim claimFairly(Connection connection, ClaimRequest request, NamedSql.Parameters parameters) throws SQLException {
+        int topicId = request.topicId();
+        int cap = request.maxActivePerGroup();
+        List<String> groups = new ArrayList<>();
+        String cursor = null;
+        boolean moreGroups = false;
+        boolean walked = false;
+        boolean shared = false;
+        NamedSql.Parameters walk = NamedSql.parameters()
+            .set("topic", topicId)
+            .set("limit", request.limit())
+            .set("after", request.groupCursor())
+            .set("cap", cap)
+            .set("budget", ClaimRequest.GROUP_VISITS_PER_TASK * request.limit());
+        try (PreparedStatement statement = groupWalk.prepare(connection, walk);
              ResultSet resultSet = statement.executeQuery()) {
             while (resultSet.next()) {
+                shared = resultSet.getBoolean("shared");
+                String key = resultSet.getString("key");
+                if (key == null) {
+                    continue;
+                }
+                walked = true;
+                if (resultSet.getBoolean("visited")) {
+                    cursor = key;
+                    if (resultSet.getBoolean("ok")) {
+                        groups.add(key);
+                    }
+                } else {
+                    moreGroups = true;
+                }
+            }
+        }
+        if (!walked) {
+            // No grouped task is ready any more (or the topic is paused): claim as a plain topic does.
+            groupedTopics.remove(topicId);
+            List<ClaimedTask> tasks = new ArrayList<>();
+            boolean includePreviousOutput = request.includePreviousOutput();
+            NamedSql poll = Objects.requireNonNull((includePreviousOutput ? pollsWithPreviousOutput : polls).get(request.ordering()));
+            readClaimed(connection, poll, parameters, includePreviousOutput, tasks);
+            return tasks.isEmpty() ? Claim.EMPTY : new Claim(tasks);
+        }
+        int buckets = groups.size() + (shared ? 1 : 0);
+        if (buckets == 0) {
+            return new Claim(List.of(), cursor, moreGroups);
+        }
+        boolean includePreviousOutput = request.includePreviousOutput();
+        NamedSql poll = Objects.requireNonNull((includePreviousOutput ? fairPollsWithPreviousOutput : fairPolls).get(request.ordering()));
+        parameters
+            .array("groups", "text", groups.toArray())
+            .set("shared", shared)
+            .set("quota", (request.limit() + buckets - 1) / buckets)
+            .set("cap", cap);
+        List<ClaimedTask> tasks = new ArrayList<>();
+        readClaimed(connection, poll, parameters, includePreviousOutput, tasks);
+        return new Claim(tasks, cursor, moreGroups);
+    }
+
+    /**
+     * Runs a claim statement and adds what it claimed to {@code tasks}. Returns whether it reported
+     * grouped ready tasks it left for a fair claim; only the plain claim does.
+     */
+    private static boolean readClaimed(Connection connection, NamedSql poll, NamedSql.Parameters parameters, boolean includePreviousOutput,
+                                       List<ClaimedTask> tasks) throws SQLException {
+        boolean grouped = false;
+        try (PreparedStatement statement = poll.prepare(connection, parameters);
+             ResultSet resultSet = statement.executeQuery()) {
+            boolean reportsGroups = resultSet.getMetaData().getColumnLabel(1).equals("ready");
+            while (resultSet.next()) {
+                if (reportsGroups && resultSet.getBoolean("ready")) {
+                    grouped = true;
+                }
                 long taskId = resultSet.getLong("task_id");
+                if (resultSet.wasNull()) {
+                    continue;
+                }
                 tasks.add(ClaimedTask.builder(taskId, resultSet.getString("identifier"), resultSet.getInt("attempt"), resultSet.getInt("claims"),
                         requiredInstant(resultSet, "created_at"), requiredInstant(resultSet, "claimed_at"))
                     .priority(resultSet.getInt("priority"))
@@ -1621,10 +1878,11 @@ public final class PostgresTaskStore implements TaskStore {
                     .failures(resultSet.getInt("failures"), instant(resultSet, "first_failed_at"))
                     .previousOutput(includePreviousOutput ? resultSet.getString("previous_output") : null)
                     .expiresAt(instant(resultSet, "expires_at"))
+                    .group(resultSet.getString("group_key"))
                     .build());
             }
         }
-        return tasks.isEmpty() ? Claim.EMPTY : new Claim(List.copyOf(tasks));
+        return grouped;
     }
 
     @Override
@@ -2231,6 +2489,19 @@ public final class PostgresTaskStore implements TaskStore {
         return byId.values().stream().limit(limit).toList();
     }
 
+    /** Turns off bitmap scans and sorts for the transaction; returns the statement that puts them back. */
+    private static String pinOrderedWalk(Connection connection) throws SQLException {
+        try (Statement statement = connection.createStatement();
+             ResultSet settings = statement.executeQuery("SELECT current_setting('enable_bitmapscan'), current_setting('enable_sort')")) {
+            settings.next();
+            String bitmap = settings.getString(1);
+            String sort = settings.getString(2);
+            statement.execute("SELECT set_config('enable_bitmapscan', 'off', true), set_config('enable_sort', 'off', true)");
+            return "SELECT set_config('enable_bitmapscan', '" + ("on".equals(bitmap) ? "on" : "off") + "', true), set_config('enable_sort', '"
+                + ("on".equals(sort) ? "on" : "off") + "', true)";
+        }
+    }
+
     private void readViews(Connection connection, NamedSql query, NamedSql.Parameters params, Map<Long, TaskView> target) throws SQLException {
         try (PreparedStatement statement = query.prepare(connection, params);
              ResultSet resultSet = statement.executeQuery()) {
@@ -2306,8 +2577,22 @@ public final class PostgresTaskStore implements TaskStore {
         NamedSql.Parameters params = finishedParameters(query, topicId, effectiveLimit);
         Connection connection = transaction.connection();
         Map<Long, TaskView> byId = new LinkedHashMap<>();
-        readViews(connection, finishedSql("task", query), params, byId);
-        readViews(connection, finishedSql("task_archive", query), params, byId);
+        // A page found by no indexed key walks the topic's history in index order and stops at the
+        // limit. The planner may instead fetch every row the keyset bound leaves and sort them, when
+        // statistics older than the history make that look cheap (tipped by as little as a new
+        // column), so that walk is pinned for these two statements and the settings put back after.
+        boolean walk = taskIds == null && query.identifier() == null && query.reference() == null && query.group() == null;
+        String restore = walk ? pinOrderedWalk(connection) : null;
+        try {
+            readViews(connection, finishedSql("task", query), params, byId);
+            readViews(connection, finishedSql("task_archive", query), params, byId);
+        } finally {
+            if (restore != null) {
+                try (Statement statement = connection.createStatement()) {
+                    statement.execute(restore);
+                }
+            }
+        }
         return byId.values().stream()
             .sorted(query.comparator())
             .limit(effectiveLimit)
@@ -2351,7 +2636,7 @@ public final class PostgresTaskStore implements TaskStore {
                    q.attempt, q.run_at, q.priority, q.node_id, q.failures, q.first_failed_at,
                    q.reference, q.parent_id, q.root_id, q.payload, q.payload_type, NULL::text AS output,
                    q.error::text AS error, NULL::text AS previous_outcome, q.created_at, NULL::timestamptz AS completed_at,
-                   q.headers::text AS headers, q.expires_at
+                   q.headers::text AS headers, q.expires_at, q.group_key
             FROM pgtasks.queue q
             """ : """
             SELECT tp.name AS topic, t.id, t.identifier, t.outcome::text AS state, true AS finished,
@@ -2359,7 +2644,7 @@ public final class PostgresTaskStore implements TaskStore {
                    0 AS failures, NULL::timestamptz AS first_failed_at,
                    t.reference, t.parent_id, t.root_id, t.payload, t.payload_type, t.output,
                    t.error::text AS error, t.previous_outcome::text AS previous_outcome, t.created_at, t.completed_at,
-                   t.headers::text AS headers, NULL::timestamptz AS expires_at
+                   t.headers::text AS headers, NULL::timestamptz AS expires_at, t.group_key
             FROM pgtasks.""" + table + " t\n");
         builder.append("JOIN pgtasks.topic tp ON tp.id = ").append(alias).append(".topic_id\n");
         builder.append("WHERE ").append(alias).append(".topic_id = ANY (ARRAY(SELECT id FROM pgtasks.topic))\n");
@@ -2382,7 +2667,7 @@ public final class PostgresTaskStore implements TaskStore {
                    0 AS failures, NULL::timestamptz AS first_failed_at,
                    t.reference, t.parent_id, t.root_id, t.payload, t.payload_type, t.output,
                    t.error::text AS error, t.previous_outcome::text AS previous_outcome, t.created_at, t.completed_at,
-                   t.headers::text AS headers, NULL::timestamptz AS expires_at
+                   t.headers::text AS headers, NULL::timestamptz AS expires_at, t.group_key
             FROM pgtasks.""").append(table).append("""
              t
             JOIN pgtasks.topic tp ON tp.id = t.topic_id
@@ -2405,6 +2690,9 @@ public final class PostgresTaskStore implements TaskStore {
         }
         if (query.reference() != null) {
             builder.append("  AND t.reference = :reference::text\n");
+        }
+        if (query.group() != null) {
+            builder.append("  AND t.group_key = :group::text\n");
         }
         if (!query.outcomes().isEmpty()) {
             if (query.outcomes().size() == 1) {
@@ -2458,6 +2746,9 @@ public final class PostgresTaskStore implements TaskStore {
         }
         if (query.reference() != null) {
             params.set("reference", query.reference());
+        }
+        if (query.group() != null) {
+            params.set("group", query.group());
         }
         if (!query.outcomes().isEmpty()) {
             if (query.outcomes().size() == 1) {
@@ -2555,6 +2846,7 @@ public final class PostgresTaskStore implements TaskStore {
             .array("ids", "bigint", query.taskIds() == null ? new Object[0] : query.taskIds().toArray())
             .set("identifier", query.identifier())
             .set("reference", query.reference())
+            .set("group", query.group())
             .set("any_state", query.states().isEmpty())
             .array("states", "text", query.states().stream().map(QueueState::label).toArray())
             .set("header", query.headerName())
@@ -2616,6 +2908,7 @@ public final class PostgresTaskStore implements TaskStore {
             .firstFailedAt(instant(resultSet, "first_failed_at"))
             .headers(HeaderJson.readOrNone(id, resultSet.getString("headers")))
             .expiresAt(instant(resultSet, "expires_at"))
+            .group(resultSet.getString("group_key"))
             .build();
     }
 

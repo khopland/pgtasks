@@ -483,6 +483,7 @@ final class DefaultTasks implements Tasks {
                     .runAt(last.runAt())
                     .ttl(last.ttl())
                     .expiresAt(last.expiresAt())
+                    .group(last.group())
                     .build();
                 if (existing != null) {
                     updates.add(new PlannedUpdate(existing.id(), newTask, indexes));
@@ -651,6 +652,7 @@ final class DefaultTasks implements Tasks {
                 .runAt(creation.runAt())
                 .ttl(creation.ttl())
                 .expiresAt(creation.expiresAt())
+                .group(creation.group())
                 .build());
         }
         return tasks;

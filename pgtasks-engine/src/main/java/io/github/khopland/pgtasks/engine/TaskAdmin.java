@@ -278,7 +278,7 @@ public final class TaskAdmin {
 
     /**
      * Pushes a task again: a new task in the same topic with the original's identifier, payload,
-     * payload type, headers, reference and priority, as it is stored (the payload isn't decoded),
+     * payload type, headers, reference, group and priority, as it is stored (the payload isn't decoded),
      * for work that finished but has to run again, or a dead letter to run beside the original.
      * It is the original's child in its workflow: its parent is the original, its root the
      * original's root, so {@link #flow} shows the two together.
@@ -306,6 +306,7 @@ public final class TaskAdmin {
             TaskStore.NewTask task = TaskStore.NewTask.builder(original.identifier())
                 .payload(original.payload(), original.payloadType())
                 .reference(original.reference())
+                .group(original.group())
                 .priority(original.priority())
                 .headers(original.headers())
                 .flow(original.id(), root != null ? root : original.id())

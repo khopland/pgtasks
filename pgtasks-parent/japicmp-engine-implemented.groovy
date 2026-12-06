@@ -13,6 +13,7 @@ def engineImplemented = [
     'io.github.khopland.pgtasks.engine.extension.ExtensionData',
     'io.github.khopland.pgtasks.engine.extension.PushHook$Pushing',
     'io.github.khopland.pgtasks.engine.extension.CompletionHook$Completing',
+    'io.github.khopland.pgtasks.engine.TopicOptions',
 ] as Set
 
 jApiClasses.findAll { engineImplemented.contains(it.fullyQualifiedName) }.each { jApiClass ->

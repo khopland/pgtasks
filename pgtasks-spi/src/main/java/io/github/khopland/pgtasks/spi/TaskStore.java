@@ -167,6 +167,31 @@ public interface TaskStore {
      * Claims up to {@code request.limit()} ready tasks, honouring the ordering, and none from a
      * {@linkplain #pauseTopic paused} topic. Each claim increments the task's attempt and its
      * {@linkplain ClaimedTask#claim() claim number}.
+     *
+     * <p>While no ready task of the topic has a {@linkplain NewTask#group() group}, a claim takes
+     * the highest priority first, then the lowest id. Otherwise it claims fairly across groups:
+     * <ol>
+     *   <li>The ready tasks without a group form one shared group, which takes part in every claim
+     *       that finds it has ready tasks.
+     *   <li>The other groups with ready tasks are visited in order of their names' code points,
+     *       starting after {@link ClaimRequest#groupCursor()} (from the first, if it is null),
+     *       wrapping around, and ending with the cursor's group itself. A group already running
+     *       {@link ClaimRequest#maxActivePerGroup()} tasks is passed over, and so may be one
+     *       another claim is taking from at the same time. The visit stops once the claim has taken
+     *       {@code limit} groups, one fewer when the shared group takes part (but at least one),
+     *       or after {@value ClaimRequest#GROUP_VISITS_PER_TASK} times {@code limit} visits.
+     *   <li>Each group taken gets an equal share: {@code limit} divided by the number of groups,
+     *       rounded up, and no more than its cap leaves room for. Within a group, tasks are taken
+     *       highest priority first, then lowest id.
+     *   <li>The claimed tasks come in rounds: every group's first task, then every group's second,
+     *       and so on, by priority and id within a round, up to {@code limit} in all.
+     * </ol>
+     * {@link Claim#groupCursor()} is the last group visited, for the next claim's request, and
+     * {@link Claim#moreGroups()} whether the visit stopped before it came back around.
+     *
+     * <p>{@link ClaimRequest#maxActivePerGroup()} holds whichever claims run at once, on any node:
+     * a group never has more active tasks than that, counted when the claim is made. Tasks without
+     * a group are never capped.
      */
     Claim claim(StoreTransaction transaction, ClaimRequest request) throws SQLException;
 
@@ -939,6 +964,7 @@ public interface TaskStore {
         private final @Nullable Instant runAt;
         private final @Nullable Duration ttl;
         private final @Nullable Instant expiresAt;
+        private final @Nullable String group;
 
         private NewTask(Builder builder) {
             this.identifier = Objects.requireNonNull(builder.identifier, "identifier");
@@ -955,6 +981,7 @@ public interface TaskStore {
             this.runAt = builder.runAt;
             this.ttl = builder.ttl;
             this.expiresAt = builder.expiresAt;
+            this.group = builder.group;
             if ((runAt != null ? 1 : 0) + (delay != null ? 1 : 0) + (suspended ? 1 : 0) > 1) {
                 throw new IllegalArgumentException("a task runs at a time, after a delay or when released, not more than one");
             }
@@ -1046,6 +1073,11 @@ public interface TaskStore {
             return expiresAt;
         }
 
+        /** The group the task is claimed fairly in, such as a tenant, or null for the topic's shared group. */
+        public @Nullable String group() {
+            return group;
+        }
+
         /** Whether the task waits for a time: a positive delay, or a run time. */
         public boolean delayed() {
             return runAt != null || (delay != null && !delay.isZero());
@@ -1067,13 +1099,14 @@ public interface TaskStore {
                 && headers.equals(that.headers)
                 && Objects.equals(runAt, that.runAt)
                 && Objects.equals(ttl, that.ttl)
-                && Objects.equals(expiresAt, that.expiresAt);
+                && Objects.equals(expiresAt, that.expiresAt)
+                && Objects.equals(group, that.group);
         }
 
         @Override
         public int hashCode() {
             return Objects.hash(identifier, payload, payloadType, reference, delay, suspended, priority, dedupKey, parentId, rootId,
-                headers, runAt, ttl, expiresAt);
+                headers, runAt, ttl, expiresAt, group);
         }
 
         @Override
@@ -1081,7 +1114,7 @@ public interface TaskStore {
             return "NewTask[identifier=" + identifier + ", payload=" + payload + ", payloadType=" + payloadType + ", reference=" + reference
                 + ", delay=" + delay + ", suspended=" + suspended + ", priority=" + priority + ", dedupKey=" + dedupKey
                 + ", parentId=" + parentId + ", rootId=" + rootId + ", headers=" + headers + ", runAt=" + runAt
-                + ", ttl=" + ttl + ", expiresAt=" + expiresAt + "]";
+                + ", ttl=" + ttl + ", expiresAt=" + expiresAt + ", group=" + group + "]";
         }
 
         /** Builds a {@link NewTask}. */
@@ -1101,6 +1134,7 @@ public interface TaskStore {
             private @Nullable Instant runAt;
             private @Nullable Duration ttl;
             private @Nullable Instant expiresAt;
+            private @Nullable String group;
 
             private Builder(String identifier) {
                 this.identifier = Objects.requireNonNull(identifier, "identifier");
@@ -1171,6 +1205,12 @@ public interface TaskStore {
             /** Sets the absolute time when the task expires if not started in time. */
             public Builder expiresAt(@Nullable Instant expiresAt) {
                 this.expiresAt = expiresAt;
+                return this;
+            }
+
+            /** Sets the group the task is claimed fairly in; null for the topic's shared group. */
+            public Builder group(@Nullable String group) {
+                this.group = group;
                 return this;
             }
 
@@ -1381,26 +1421,37 @@ public interface TaskStore {
     /** What a claim asks for. */
     final class ClaimRequest {
 
+        /** How many groups a fair claim visits at most, per task it may claim; see {@link #claim}. */
+        public static final int GROUP_VISITS_PER_TASK = 4;
+
         private final int topicId;
         private final int nodeId;
         private final Ordering ordering;
         private final int limit;
         private final boolean includePreviousOutput;
+        private final @Nullable String groupCursor;
+        private final int maxActivePerGroup;
 
-        private ClaimRequest(int topicId, int nodeId, Ordering ordering, int limit, boolean includePreviousOutput) {
+        private ClaimRequest(int topicId, int nodeId, Ordering ordering, int limit, boolean includePreviousOutput,
+                             @Nullable String groupCursor, int maxActivePerGroup) {
             this.topicId = topicId;
             this.nodeId = nodeId;
             this.ordering = Objects.requireNonNull(ordering, "ordering");
             if (limit < 1) {
                 throw new IllegalArgumentException("limit must be at least 1");
             }
+            if (maxActivePerGroup < 0) {
+                throw new IllegalArgumentException("maxActivePerGroup must be 0 (no cap) or more");
+            }
             this.limit = limit;
             this.includePreviousOutput = includePreviousOutput;
+            this.groupCursor = groupCursor;
+            this.maxActivePerGroup = maxActivePerGroup;
         }
 
         /** A request to claim up to {@code limit} ready tasks from a topic, without previous outputs. */
         public static ClaimRequest of(int topicId, int nodeId, Ordering ordering, int limit) {
-            return new ClaimRequest(topicId, nodeId, ordering, limit, false);
+            return new ClaimRequest(topicId, nodeId, ordering, limit, false, null, 0);
         }
 
         /** The topic to claim from. */
@@ -1428,9 +1479,32 @@ public interface TaskStore {
             return includePreviousOutput;
         }
 
+        /**
+         * The group the previous claim's visit ended at ({@link Claim#groupCursor()}), which this
+         * one starts after, or null to start at the first group.
+         */
+        public @Nullable String groupCursor() {
+            return groupCursor;
+        }
+
+        /** The most tasks of one group that may be active at once, or 0 for no cap. */
+        public int maxActivePerGroup() {
+            return maxActivePerGroup;
+        }
+
         /** Returns a copy specifying whether to join each identifier's latest succeeded output. */
         public ClaimRequest withIncludePreviousOutput(boolean includePreviousOutput) {
-            return new ClaimRequest(topicId, nodeId, ordering, limit, includePreviousOutput);
+            return new ClaimRequest(topicId, nodeId, ordering, limit, includePreviousOutput, groupCursor, maxActivePerGroup);
+        }
+
+        /** Returns a copy that visits groups after this one first; see {@link #groupCursor()}. */
+        public ClaimRequest withGroupCursor(@Nullable String groupCursor) {
+            return new ClaimRequest(topicId, nodeId, ordering, limit, includePreviousOutput, groupCursor, maxActivePerGroup);
+        }
+
+        /** Returns a copy capping each group's active tasks; 0 for no cap. */
+        public ClaimRequest withMaxActivePerGroup(int maxActivePerGroup) {
+            return new ClaimRequest(topicId, nodeId, ordering, limit, includePreviousOutput, groupCursor, maxActivePerGroup);
         }
 
         @Override
@@ -1440,18 +1514,21 @@ public interface TaskStore {
                 && nodeId == that.nodeId
                 && ordering == that.ordering
                 && limit == that.limit
-                && includePreviousOutput == that.includePreviousOutput;
+                && includePreviousOutput == that.includePreviousOutput
+                && Objects.equals(groupCursor, that.groupCursor)
+                && maxActivePerGroup == that.maxActivePerGroup;
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(topicId, nodeId, ordering, limit, includePreviousOutput);
+            return Objects.hash(topicId, nodeId, ordering, limit, includePreviousOutput, groupCursor, maxActivePerGroup);
         }
 
         @Override
         public String toString() {
             return "ClaimRequest[topicId=" + topicId + ", nodeId=" + nodeId + ", ordering=" + ordering + ", limit=" + limit
-                + ", includePreviousOutput=" + includePreviousOutput + "]";
+                + ", includePreviousOutput=" + includePreviousOutput + ", groupCursor=" + groupCursor
+                + ", maxActivePerGroup=" + maxActivePerGroup + "]";
         }
     }
 
@@ -1475,6 +1552,7 @@ public interface TaskStore {
         private final @Nullable Instant firstFailedAt;
         private final @Nullable String previousOutput;
         private final @Nullable Instant expiresAt;
+        private final @Nullable String group;
 
         private ClaimedTask(Builder builder) {
             this.id = builder.id;
@@ -1494,6 +1572,7 @@ public interface TaskStore {
             this.firstFailedAt = builder.firstFailedAt;
             this.previousOutput = builder.previousOutput;
             this.expiresAt = builder.expiresAt;
+            this.group = builder.group;
         }
 
         /** Starts building a {@link ClaimedTask} with its required identity, attempt, claim number and timestamps. */
@@ -1590,6 +1669,11 @@ public interface TaskStore {
             return expiresAt;
         }
 
+        /** The group the task was pushed in, or null. */
+        public @Nullable String group() {
+            return group;
+        }
+
         @Override
         public boolean equals(@Nullable Object other) {
             return other instanceof ClaimedTask that
@@ -1609,13 +1693,14 @@ public interface TaskStore {
                 && failures == that.failures
                 && Objects.equals(firstFailedAt, that.firstFailedAt)
                 && Objects.equals(previousOutput, that.previousOutput)
-                && Objects.equals(expiresAt, that.expiresAt);
+                && Objects.equals(expiresAt, that.expiresAt)
+                && Objects.equals(group, that.group);
         }
 
         @Override
         public int hashCode() {
             return Objects.hash(id, identifier, attempt, claim, priority, payload, payloadType, reference, parentId, rootId,
-                createdAt, claimedAt, headers, failures, firstFailedAt, previousOutput, expiresAt);
+                createdAt, claimedAt, headers, failures, firstFailedAt, previousOutput, expiresAt, group);
         }
 
         @Override
@@ -1624,7 +1709,7 @@ public interface TaskStore {
                 + ", payload=" + payload + ", payloadType=" + payloadType + ", reference=" + reference + ", parentId=" + parentId
                 + ", rootId=" + rootId + ", createdAt=" + createdAt + ", claimedAt=" + claimedAt + ", headers=" + headers
                 + ", failures=" + failures + ", firstFailedAt=" + firstFailedAt + ", previousOutput=" + previousOutput
-                + ", expiresAt=" + expiresAt + "]";
+                + ", expiresAt=" + expiresAt + ", group=" + group + "]";
         }
 
         /** Builds a {@link ClaimedTask}. */
@@ -1647,6 +1732,7 @@ public interface TaskStore {
             private @Nullable Instant firstFailedAt;
             private @Nullable String previousOutput;
             private @Nullable Instant expiresAt;
+            private @Nullable String group;
 
             private Builder(long id, String identifier, int attempt, int claim, Instant createdAt, Instant claimedAt) {
                 this.id = id;
@@ -1708,6 +1794,12 @@ public interface TaskStore {
                 return this;
             }
 
+            /** Sets the group the task was pushed in, if any. */
+            public Builder group(@Nullable String group) {
+                this.group = group;
+                return this;
+            }
+
             /** Builds the immutable {@link ClaimedTask}. */
             public ClaimedTask build() {
                 return new ClaimedTask(this);
@@ -1715,10 +1807,28 @@ public interface TaskStore {
         }
     }
 
-    /** @param tasks the claimed tasks */
-    record Claim(List<ClaimedTask> tasks) {
-        /** A claim that contains no tasks. */
+    /**
+     * What a claim took.
+     *
+     * @param tasks       the claimed tasks
+     * @param groupCursor the last group the claim visited, for the next claim's
+     *                    {@link ClaimRequest#withGroupCursor}; null if it visited none
+     * @param moreGroups  whether the visit stopped before it came back around to where it started,
+     *                    so groups it didn't visit may have work it could take
+     */
+    record Claim(List<ClaimedTask> tasks, @Nullable String groupCursor, boolean moreGroups) {
+
+        /** A claim that contains no tasks and visited no groups. */
         public static final Claim EMPTY = new Claim(List.of());
+
+        public Claim {
+            tasks = List.copyOf(tasks);
+        }
+
+        /** A claim of these tasks that visited no groups. */
+        public Claim(List<ClaimedTask> tasks) {
+            this(tasks, null, false);
+        }
     }
 
     /** What becomes of one claimed task; see {@link #complete} for how it is fenced. */
