@@ -551,7 +551,7 @@ class TaskAutoConfigurationTest {
     @Test
     void keep_last_output_property_and_lazy_tasks_coalesce_and_merge_work() {
         List<String> seen = new CopyOnWriteArrayList<>();
-        memory().withPropertyValues("pgtasks.topics.notify.keep-last-output=true")
+        memory().withPropertyValues("pgtasks.topics.notify.keep-last-output=true", "pgtasks.testing=true")
             .withBean(PlatformTransactionManager.class, NoResources::new)
             .withBean(TaskConfigurer.class, () -> tasks -> tasks.topic(NOTIFY, batch -> batch.decide(task -> {
                 seen.add(task.payload() + "|prev=" + task.findPreviousOutput().orElse("none"));
@@ -563,10 +563,14 @@ class TaskAutoConfigurationTest {
                     .isEqualTo(new EffectiveSettings.Setting("true", EffectiveSettings.Source.OVERRIDE));
                 Tasks tasks = context.getBean(Tasks.class);
                 TransactionTemplate transaction = new TransactionTemplate(context.getBean(PlatformTransactionManager.class));
+                TaskTester tester = context.getBean(TaskTester.class);
                 transaction.executeWithoutResult(status -> tasks.coalesce(NOTIFY, "anna", "v1"));
-                EngineFixture.await("first task ran", Duration.ofSeconds(5), () -> seen.size() == 1);
+                // The handler records v1 before its batch commits; v2 only sees v1's output once that
+                // commit is done, so wait for the engine to go idle, not for the handler.
+                tester.awaitIdle();
+                assertThat(seen).containsExactly("v1|prev=none");
                 transaction.executeWithoutResult(status -> tasks.merge(NOTIFY, "anna", "v2", (a, b) -> a + "+" + b));
-                EngineFixture.await("second task ran", Duration.ofSeconds(5), () -> seen.size() == 2);
+                tester.awaitIdle();
                 assertThat(seen).containsExactly("v1|prev=none", "v2|prev=v1");
             });
     }
