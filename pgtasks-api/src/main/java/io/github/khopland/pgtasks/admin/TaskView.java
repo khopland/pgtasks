@@ -34,6 +34,7 @@ public final class TaskView {
     private final @Nullable Instant firstFailedAt;
     private final Map<String, String> headers;
     private final @Nullable Instant expiresAt;
+    private final @Nullable String group;
 
     private TaskView(Builder builder) {
         this.topic = Objects.requireNonNull(builder.topic, "topic");
@@ -59,6 +60,7 @@ public final class TaskView {
         this.firstFailedAt = builder.firstFailedAt;
         this.headers = Map.copyOf(builder.headers);
         this.expiresAt = builder.expiresAt;
+        this.group = builder.group;
     }
 
     /** Starts building a {@link TaskView} with its required identity, state and creation time. */
@@ -194,6 +196,11 @@ public final class TaskView {
         return expiresAt;
     }
 
+    /** The group the task was pushed in for fair claiming, or null. */
+    public @Nullable String group() {
+        return group;
+    }
+
     @Override
     public boolean equals(@Nullable Object other) {
         return other instanceof TaskView that
@@ -219,13 +226,14 @@ public final class TaskView {
             && failures == that.failures
             && Objects.equals(firstFailedAt, that.firstFailedAt)
             && headers.equals(that.headers)
-            && Objects.equals(expiresAt, that.expiresAt);
+            && Objects.equals(expiresAt, that.expiresAt)
+            && Objects.equals(group, that.group);
     }
 
     @Override
     public int hashCode() {
         return Objects.hash(topic, id, identifier, state, finished, attempt, runAt, priority, nodeId, reference, parentId, rootId,
-            payload, payloadType, output, error, previousOutcome, createdAt, completedAt, failures, firstFailedAt, headers, expiresAt);
+            payload, payloadType, output, error, previousOutcome, createdAt, completedAt, failures, firstFailedAt, headers, expiresAt, group);
     }
 
     @Override
@@ -235,7 +243,7 @@ public final class TaskView {
             + ", parentId=" + parentId + ", rootId=" + rootId + ", payload=" + payload + ", payloadType=" + payloadType
             + ", output=" + output + ", error=" + error + ", previousOutcome=" + previousOutcome + ", createdAt=" + createdAt
             + ", completedAt=" + completedAt + ", failures=" + failures + ", firstFailedAt=" + firstFailedAt + ", headers=" + headers
-            + ", expiresAt=" + expiresAt + "]";
+            + ", expiresAt=" + expiresAt + ", group=" + group + "]";
     }
 
     /** Builds a {@link TaskView}. */
@@ -264,6 +272,7 @@ public final class TaskView {
         private @Nullable Instant firstFailedAt;
         private Map<String, String> headers = Map.of();
         private @Nullable Instant expiresAt;
+        private @Nullable String group;
 
         private Builder(String topic, long id, String identifier, String state, Instant createdAt) {
             this.topic = Objects.requireNonNull(topic, "topic");
@@ -378,6 +387,12 @@ public final class TaskView {
         /** Sets when an unfinished task expires if not started in time. */
         public Builder expiresAt(@Nullable Instant expiresAt) {
             this.expiresAt = expiresAt;
+            return this;
+        }
+
+        /** Sets the group the task was pushed in. */
+        public Builder group(@Nullable String group) {
+            this.group = group;
             return this;
         }
 

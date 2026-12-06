@@ -472,6 +472,10 @@
               <exclude>io.github.khopland.pgtasks.spi.TaskStore$ActiveClaim#TaskStore$ActiveClaim(int,long,int,java.time.Instant)</exclude>
               <exclude>io.github.khopland.pgtasks.spi.TaskStore$ClaimedTask#builder(long,java.lang.String,int,java.time.Instant,java.time.Instant)</exclude>
               <exclude>io.github.khopland.pgtasks.spi.TaskStore$Completion#of(long,int,io.github.khopland.pgtasks.spi.TaskStore$Resolution)</exclude>
+              <!-- Fairness groups: a task's group is matched after its reference, and stores claim fairly and cap groups; see CHANGELOG [Unreleased]. -->
+              <exclude>io.github.khopland.pgtasks.admin.TaskQuery#matches(long,java.lang.String,java.lang.String,io.github.khopland.pgtasks.admin.QueueState,java.util.Map,java.time.Instant,java.lang.String,java.time.Instant)</exclude>
+              <exclude>io.github.khopland.pgtasks.admin.FinishedQuery#matches(long,java.lang.String,java.lang.String,io.github.khopland.pgtasks.Outcome,java.util.Map,java.time.Instant,java.lang.String,java.time.Instant)</exclude>
+              <exclude>io.github.khopland.pgtasks.spring.TaskEndpoint#readPart(java.lang.String,java.lang.String,java.lang.String,java.lang.Long,java.lang.Integer,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,org.springframework.boot.actuate.endpoint.SecurityContext)</exclude>
             </excludes>
             <!-- Methods added to interfaces only the engine implements aren't breaks; see the script. -->
             <postAnalysisScript>${maven.multiModuleProjectDirectory}/pgtasks-parent/japicmp-engine-implemented.groovy</postAnalysisScript>

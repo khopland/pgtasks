@@ -397,10 +397,10 @@ final class PartitionedHistoryManager {
         try {
             String sql = """
                 INSERT INTO %1$s.task_archive (
-                    id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id,
+                    id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id, group_key,
                     headers, created_at, outcome, previous_outcome, output, error, attempts, completed_at
                 )
-                SELECT id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id,
+                SELECT id, topic_id, identifier, reference, payload, payload_type, parent_id, root_id, group_key,
                        headers, created_at, outcome, previous_outcome, output, error, attempts, completed_at
                 FROM %1$s.%2$s
                 WHERE topic_id = ? AND outcome = ?::%1$s.task_outcome

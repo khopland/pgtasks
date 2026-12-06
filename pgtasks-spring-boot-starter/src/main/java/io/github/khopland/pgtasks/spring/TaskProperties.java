@@ -245,7 +245,7 @@ public final class TaskProperties {
     private final Duration shutdownTimeout;
 
     /**
-     * Per topic: concurrency, batch-size, ordering, poll-interval, batch-deadline,
+     * Per topic: concurrency, batch-size, ordering, max-active-per-group (a number or unlimited), poll-interval, batch-deadline,
      * keep-last-output, last-output-retention, ephemeral, retry.max-attempts (a number or forever),
      * retry.give-up-after (such as 7d, or never), retry.first-backoff, retry.max-backoff, and
      * retention by outcome.

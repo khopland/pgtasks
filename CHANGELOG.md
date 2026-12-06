@@ -34,6 +34,32 @@ applies itself.
 - Extension API: `Extension.topics(TaskRegistry, Supplier<ExtensionContext>)` registers topics an
   extension handles itself, as a module named after it; the handlers get the engine's context once
   the extension is installed.
+- Fairness groups: `Creation.withGroup(String)` puts a task in a group, such as its tenant. A
+  topic with grouped ready tasks claims round-robin across its groups instead of by priority and
+  push order alone: tasks without a group form one shared group in every claim, the groups are
+  visited in code point order after where the node's last claim ended (wrapping around), each
+  gets an equal share of the batch, and the batch comes in rounds (every group's first task, then
+  every group's second). Priority orders tasks within a group and within a round. A claim visits
+  at most four times its batch size of groups, and the node claims again at once to go on from
+  where it stopped. Topics without grouped tasks claim as before. The group is on `Task.group()` /
+  `Work.findGroup()`, `TaskView.group()`, the task endpoint's `group` and the dashboard, kept by
+  retries, coalescing pushes (the new creation's), replay and history, and searchable with
+  `TaskQuery.withGroup`, `FinishedQuery.withGroup` and `group=` on the topic's `tasks` and
+  `finished` endpoints. The `cancel`, `release` and `run-now` actions take `{"group": "..."}`.
+- Per-group caps: `TopicOptions.maxActivePerGroup(n)` and the override
+  `topics.<topic>.max-active-per-group` (a number, or `unlimited`): no group runs more than `n`
+  tasks at once across every node. A claim passes over a group at its cap and takes from the
+  others, and a node that finishes a batch of a capped topic claims again at once to fill the
+  freed slots. Exact under concurrent claims (Postgres takes a transaction-scoped advisory lock per
+  capped group while it claims). It generalises `SINGULAR_BY_IDENTIFIER`'s one at a time to `n`
+  for a group, and combines with every ordering. Tasks without a group are never capped.
+- Schema version 4 (`V004__fairness_groups.sql`): a `group_key` column on `pgtasks.queue`,
+  `pgtasks.task` and `pgtasks.task_archive`; `queue_ready_idx` now covers only ungrouped ready
+  tasks, beside the new partial `queue_group_ready_idx (topic_id, group_key, priority DESC, task_id)`
+  for grouped ones and `queue_group_active_idx (topic_id, group_key)` for counting a group's active
+  tasks; `task_group_idx` and `task_archive_group_idx` for finished search by group. `group_key`
+  is added at the end of `pgtasks.task_view`. A claim walks the groups with a loose index scan, so
+  its cost grows with the groups it visits, not with the backlog.
 
 - Edit & revive a dead letter: `TaskAdmin.reviveWithPayload(topic, id, payload[, payloadType])`
   revives one dead letter of the topic with a new payload in one update. The payload must decode
@@ -55,6 +81,17 @@ applies itself.
 
 ### Changed
 
+- **Breaking (SPI):** `TaskStore.claim` claims fairly across groups and honours
+  `ClaimRequest.maxActivePerGroup()` (see its javadoc), which a custom store must implement.
+  `ClaimRequest` gains `groupCursor()` and `maxActivePerGroup()` (with `withGroupCursor` and
+  `withMaxActivePerGroup`); `TaskStore.Claim` gains the `groupCursor` and `moreGroups` components
+  (the one-argument constructor stays). `NewTask`, `ClaimedTask` and `TaskView` carry the group,
+  which a store must store, return and filter by (`TaskQuery.group()`, `FinishedQuery.group()`).
+- **Breaking:** `TaskQuery.matches(...)` and `FinishedQuery.matches(...)` take the task's group
+  after its reference. `TopicSettings` gains a `maxActivePerGroup` component (its canonical
+  constructor takes it last) and `TopicOptions` the abstract `maxActivePerGroup(int)`.
+- Spring: `TaskEndpoint.readPart(...)` and `TaskEndpoint.act(...)` take a `group` parameter
+  (binary break for code that calls them directly).
 - SPI: `TaskStore` gains `reviveWithPayload(...)` and `search(...)`, which store implementations
   must add.
 - Spring: `TaskEndpoint.act(...)` takes `payload` and `payloadType` parameters (binary break for
@@ -148,6 +185,10 @@ applies itself.
 
 ### Fixed
 
+- A page of a topic's finished tasks with no indexed filter (no ids, identifier, reference or
+  group) could read every finished task of the topic past the cursor and sort them, when the task
+  table's statistics predated its history. It now always walks the history index and stops at the
+  page's limit.
 - A SINGULAR claim could take two tasks of one identifier when the earlier one's deadline passed
   while the claim scanned the queue: it read the clock again for each row, so the earlier task was
   picked while live and then no longer held the later one back. The claim now compares every
@@ -176,6 +217,10 @@ applies itself.
 > **Upgrading:** schema version 3 records `compatible_from = 3`: nodes of a schema 2 build would
 > claim without raising the claim number and restart extension data versions at 1, so stop them
 > before the first node of this release applies the migration.
+>
+> Schema version 4 records `compatible_from = 4`: a schema 3 node's claim doesn't see grouped
+> ready tasks (they left `queue_ready_idx`'s rows), and its pushes and completions would drop the
+> group. Stop every node of an earlier build before the first node of this release applies it.
 
 ## [0.3.0] - 2026-12-05
 

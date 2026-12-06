@@ -23,10 +23,12 @@ import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -260,7 +262,7 @@ public final class InMemoryTaskStore implements TaskStore {
             if (superseded) {
                 if (keepRedundant) {
                     memory.put(tasks, id, new Rows.Task(topicId, id, task.identifier(), task.reference(), task.payload(),
-                        task.payloadType(), task.parentId(), task.rootId(), now, "redundant", null, null, null, 0, now, task.headers()));
+                        task.payloadType(), task.parentId(), task.rootId(), now, "redundant", null, null, null, 0, now, task.headers(), task.group()));
                     results.add(new Pushed(task.identifier(), Pushed.Status.REDUNDANT, id));
                 } else {
                     results.add(new Pushed(task.identifier(), Pushed.Status.REDUNDANT, null));
@@ -277,7 +279,8 @@ public final class InMemoryTaskStore implements TaskStore {
             QueueState state = task.suspended() ? QueueState.SUSPENDED : runAt != null && runAt.isAfter(now) ? QueueState.SCHEDULED : QueueState.READY;
             putQueued(memory, new Rows.Queued(id, topicId, task.identifier(), state, task.priority(),
                 state == QueueState.SCHEDULED ? runAt : null, 0, 0, null, null, task.dedupKey(), 0, null, 0,
-                task.reference(), task.payload(), task.payloadType(), task.parentId(), task.rootId(), task.headers(), null, now, expiresAt));
+                task.reference(), task.payload(), task.payloadType(), task.parentId(), task.rootId(), task.headers(), null, now, expiresAt,
+                task.group()));
             queuedIdentifiers.add(task.identifier());
             results.add(new Pushed(task.identifier(), Pushed.Status.QUEUED, id));
         }
@@ -360,7 +363,8 @@ public final class InMemoryTaskStore implements TaskStore {
             QueueState state = replacement.suspended() ? QueueState.SUSPENDED
                 : runAt != null && runAt.isAfter(now) ? QueueState.SCHEDULED : QueueState.READY;
             putQueued(memory, row.coalesced(state, state == QueueState.SCHEDULED ? runAt : null, replacement.priority(),
-                replacement.payload(), replacement.payloadType(), replacement.reference(), replacement.headers(), expiresAt));
+                replacement.payload(), replacement.payloadType(), replacement.reference(), replacement.headers(), expiresAt,
+                replacement.group()));
             updated.add(taskId);
         }
         return updated;
@@ -375,12 +379,21 @@ public final class InMemoryTaskStore implements TaskStore {
         }
         Instant now = now();
         Set<QueueState> blocking = blocking(request.ordering());
-        List<Rows.Queued> picked = queue.values().stream()
-            .filter(row -> row.topicId() == request.topicId() && row.state() == QueueState.READY && !isTaskExpired(row, now))
-            .filter(row -> blocking == null || !blocked(row, blocking, now))
-            .sorted(Comparator.comparingInt(Rows.Queued::priority).reversed().thenComparingLong(Rows.Queued::taskId))
-            .limit(request.limit())
+        Predicate<Rows.Queued> claimable = row -> !isTaskExpired(row, now) && (blocking == null || !blocked(row, blocking, now));
+        List<Rows.Queued> ready = queue.values().stream()
+            .filter(row -> row.topicId() == request.topicId() && row.state() == QueueState.READY)
             .toList();
+        List<Rows.Queued> picked;
+        String cursor = null;
+        boolean moreGroups = false;
+        if (ready.stream().allMatch(row -> row.group() == null)) {
+            picked = ready.stream().filter(claimable).sorted(BY_PRIORITY).limit(request.limit()).toList();
+        } else {
+            FairPick pick = pickFairly(request, ready, claimable);
+            picked = pick.tasks();
+            cursor = pick.cursor();
+            moreGroups = pick.moreGroups();
+        }
         List<ClaimedTask> claimed = new ArrayList<>(picked.size());
         for (Rows.Queued row : picked) {
             Rows.Queued active = row.claimedBy(request.nodeId(), now);
@@ -398,9 +411,106 @@ public final class InMemoryTaskStore implements TaskStore {
                 .failures(row.failures(), row.firstFailedAt())
                 .previousOutput(previousOutput)
                 .expiresAt(row.expiresAt())
+                .group(row.group())
                 .build());
         }
-        return claimed.isEmpty() ? Claim.EMPTY : new Claim(List.copyOf(claimed));
+        return claimed.isEmpty() && cursor == null ? Claim.EMPTY : new Claim(claimed, cursor, moreGroups);
+    }
+
+    private static final Comparator<Rows.Queued> BY_PRIORITY =
+        Comparator.comparingInt(Rows.Queued::priority).reversed().thenComparingLong(Rows.Queued::taskId);
+
+    /** Group names in the order of their code points, as Postgres orders text in the "C" collation. */
+    static final Comparator<String> CODE_POINTS = (left, right) -> {
+        int i = 0;
+        int j = 0;
+        while (i < left.length() && j < right.length()) {
+            int a = left.codePointAt(i);
+            int b = right.codePointAt(j);
+            if (a != b) {
+                return Integer.compare(a, b);
+            }
+            i += Character.charCount(a);
+            j += Character.charCount(b);
+        }
+        return Boolean.compare(i < left.length(), j < right.length());
+    };
+
+    private record FairPick(List<Rows.Queued> tasks, @Nullable String cursor, boolean moreGroups) {
+    }
+
+    /** A fair claim across groups, as {@link io.github.khopland.pgtasks.spi.TaskStore#claim} describes it. */
+    private FairPick pickFairly(ClaimRequest request, List<Rows.Queued> ready, Predicate<Rows.Queued> claimable) {
+        int limit = request.limit();
+        int cap = request.maxActivePerGroup();
+        boolean shared = ready.stream().anyMatch(row -> row.group() == null);
+        TreeSet<String> groups = new TreeSet<>(CODE_POINTS);
+        ready.forEach(row -> {
+            if (row.group() != null) {
+                groups.add(row.group());
+            }
+        });
+        String after = request.groupCursor();
+        List<String> visit = new ArrayList<>(groups.size());
+        if (after == null) {
+            visit.addAll(groups);
+        } else {
+            visit.addAll(groups.tailSet(after, false));
+            visit.addAll(groups.headSet(after, true));
+        }
+        Map<String, Long> active = new HashMap<>();
+        if (cap > 0) {
+            queue.values().forEach(row -> {
+                if (row.topicId() == request.topicId() && row.state() == QueueState.ACTIVE && row.group() != null) {
+                    active.merge(row.group(), 1L, Long::sum);
+                }
+            });
+        }
+        int slots = Math.max(1, limit - (shared ? 1 : 0));
+        int budget = ClaimRequest.GROUP_VISITS_PER_TASK * limit;
+        List<String> taken = new ArrayList<>();
+        String last = null;
+        int visits = 0;
+        for (String group : visit) {
+            if (taken.size() >= slots || visits >= budget) {
+                break;
+            }
+            visits++;
+            last = group;
+            if (cap == 0 || active.getOrDefault(group, 0L) < cap) {
+                taken.add(group);
+            }
+        }
+        int buckets = taken.size() + (shared ? 1 : 0);
+        if (buckets == 0) {
+            return new FairPick(List.of(), last, visits < visit.size());
+        }
+        int quota = (limit + buckets - 1) / buckets;
+        record Ranked(Rows.Queued row, int rank) {
+        }
+        List<Ranked> ranked = new ArrayList<>();
+        List<@Nullable String> bucketKeys = new ArrayList<>(taken);
+        if (shared) {
+            bucketKeys.add(null);
+        }
+        for (String group : bucketKeys) {
+            long room = group == null || cap == 0 ? quota : Math.min(quota, cap - active.getOrDefault(group, 0L));
+            List<Rows.Queued> rows = ready.stream()
+                .filter(row -> Objects.equals(row.group(), group))
+                .filter(claimable)
+                .sorted(BY_PRIORITY)
+                .limit(Math.max(0, room))
+                .toList();
+            for (int rank = 0; rank < rows.size(); rank++) {
+                ranked.add(new Ranked(rows.get(rank), rank));
+            }
+        }
+        List<Rows.Queued> tasks = ranked.stream()
+            .sorted(Comparator.comparingInt(Ranked::rank).thenComparing(Ranked::row, BY_PRIORITY))
+            .limit(limit)
+            .map(Ranked::row)
+            .toList();
+        return new FairPick(tasks, last, visits < visit.size());
     }
 
     private static boolean isTaskExpired(Rows.Queued row, Instant now) {
@@ -1034,7 +1144,7 @@ public final class InMemoryTaskStore implements TaskStore {
     private List<Rows.Queued> unfinished(int topicId, TaskQuery query, Set<QueueState> states, int limit) {
         return queue.values().stream()
             .filter(row -> row.topicId() == topicId && states.contains(row.state()))
-            .filter(row -> query.matches(row.taskId(), row.identifier(), row.reference(), row.state(),
+            .filter(row -> query.matches(row.taskId(), row.identifier(), row.reference(), row.group(), row.state(),
                 row.headers(), row.createdAt(), errorKey(row.error()), row.firstFailedAt()))
             .sorted(Comparator.comparingLong(Rows.Queued::taskId))
             .limit(limit)
@@ -1051,7 +1161,7 @@ public final class InMemoryTaskStore implements TaskStore {
         Comparator<Rows.Task> order = query.order() == FinishedQuery.Order.NEWEST_FIRST ? ascending.reversed() : ascending;
         return tasks.values().stream()
             .filter(row -> row.topicId() == topicId)
-            .filter(row -> query.matches(row.id(), row.identifier(), row.reference(), Outcome.of(row.outcome()),
+            .filter(row -> query.matches(row.id(), row.identifier(), row.reference(), row.group(), Outcome.of(row.outcome()),
                 row.headers(), row.createdAt(), errorKey(row.error()), row.completedAt()))
             .sorted(order)
             .limit(limit)
@@ -1127,6 +1237,7 @@ public final class InMemoryTaskStore implements TaskStore {
             .completedAt(task.completedAt())
             .failures(0)
             .headers(task.headers())
+            .group(task.group())
             .build();
     }
 
@@ -1148,6 +1259,7 @@ public final class InMemoryTaskStore implements TaskStore {
             .firstFailedAt(row.firstFailedAt())
             .headers(row.headers())
             .expiresAt(row.expiresAt())
+            .group(row.group())
             .build();
     }
 
