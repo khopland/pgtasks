@@ -350,7 +350,7 @@ final class ClusterRateLimitTest {
 
             // Raise the limit via override on adminNode (v0 -> v1): workerNode wakes immediately and claims a 2nd task.
             ClusterRateLimit.LimitOverride v1 = adminLimit.setOverride("work", 2L, Duration.ofHours(1), null, 0L);
-            assertThat(v1.version()).isEqualTo(1L);
+            assertThat(v1.version()).isPositive();
             assertThat(v1.perWindow()).isEqualTo(2L);
             assertThat(v1.window()).isEqualTo(Duration.ofHours(1));
             assertThat(v1.mode()).isNull();
@@ -365,24 +365,30 @@ final class ClusterRateLimitTest {
             assertThatThrownBy(() -> workerLimit.setOverride("work", 10L, null, null, 0L))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("not at version 0");
             assertThatThrownBy(() -> workerLimit.clearOverride("work", 99L))
-                .isInstanceOf(IllegalStateException.class).hasMessageContaining("at version 1, not 99");
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("at version " + v1.version() + ", not 99");
 
             // Setting perWindow = 0 disables the rate limit immediately across both nodes.
-            ClusterRateLimit.LimitOverride v2 = adminLimit.setOverride("work", 0L, null, null, 1L);
-            assertThat(v2.version()).isEqualTo(2L);
+            ClusterRateLimit.LimitOverride v2 = adminLimit.setOverride("work", 0L, null, null, v1.version());
+            assertThat(v2.version()).isGreaterThan(v1.version());
             await("workerNode to wake and claim the 3rd task once override disables limit", Duration.ofSeconds(10), () -> handled.get() == 3);
             TaskTester.of(workerNode).awaitIdle();
             assertThat(TaskTester.of(workerNode).counts(work).total()).isZero();
 
             // Lowering the limit again via override takes effect immediately.
-            ClusterRateLimit.LimitOverride v3 = adminLimit.setOverride("work", 1L, Duration.ofHours(1), ClusterRateLimit.Mode.STRICT, 2L);
-            assertThat(v3.version()).isEqualTo(3L);
+            ClusterRateLimit.LimitOverride v3 = adminLimit.setOverride("work", 1L, Duration.ofHours(1), ClusterRateLimit.Mode.STRICT, v2.version());
+            assertThat(v3.version()).isGreaterThan(v2.version());
             // Clearing with stale version fails; clearing with current version succeeds.
-            assertThatThrownBy(() -> adminLimit.clearOverride("work", 2L))
-                .isInstanceOf(IllegalStateException.class).hasMessageContaining("at version 3, not 2");
-            assertThat(adminLimit.clearOverride("work", 3L)).isTrue();
+            assertThatThrownBy(() -> adminLimit.clearOverride("work", v2.version()))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("at version " + v3.version() + ", not " + v2.version());
+            assertThat(adminLimit.clearOverride("work", v3.version())).isTrue();
             assertThat(adminLimit.override("work")).isEmpty();
             assertThat(workerLimit.override("work")).isEmpty();
+
+            // An override set again never gets back a version the cleared one had.
+            ClusterRateLimit.LimitOverride again = adminLimit.setOverride("work", 3L, null, null, 0L);
+            assertThat(again.version()).isGreaterThan(v3.version());
+            assertThatThrownBy(() -> workerLimit.setOverride("work", 10L, null, null, v1.version()))
+                .as("an operator's edit of the cleared override").isInstanceOf(IllegalStateException.class);
         }
     }
 
@@ -455,19 +461,19 @@ final class ClusterRateLimitTest {
             assertThat(view.rows().get(0).values())
                 .containsEntry("limit", "10 / 1m")
                 .containsEntry("override", true)
-                .containsEntry("version", 1L);
+                .hasEntrySatisfying("version", version -> assertThat((Long) version).isPositive());
             assertThat(view.rows().get(0).actions()).containsExactlyInAnyOrder("set-override", "clear-override");
 
             assertThat(view.rows().get(1).values())
                 .containsEntry("limit", "unlimited")
                 .containsEntry("override", true)
-                .containsEntry("version", 1L);
+                .hasEntrySatisfying("version", version -> assertThat((Long) version).isPositive());
 
             assertThat(view.rows().get(2).values())
                 .containsEntry("mode", "strict")
                 .containsEntry("limit", "5 / 30s")
                 .containsEntry("override", true)
-                .containsEntry("version", 1L);
+                .hasEntrySatisfying("version", version -> assertThat((Long) version).isPositive());
 
             assertThat(view.topic("sliding")).isEqualTo(OperatorView.TopicState.of("10 / 1m (override)", "set-override", "clear-override"));
             assertThat(view.topic("strict")).isEqualTo(OperatorView.TopicState.of("unlimited (override)", "set-override", "clear-override"));

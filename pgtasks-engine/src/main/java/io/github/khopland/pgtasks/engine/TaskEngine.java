@@ -630,7 +630,7 @@ public final class TaskEngine implements AutoCloseable {
         for (TaskStore.ActiveClaim claim : EngineCore.transact(store, transaction -> store.activeClaims(transaction, node, grace))) {
             if (!held.containsKey(claim.taskId())) {
                 orphans.computeIfAbsent(claim.topicId(), ignored -> new ArrayList<>())
-                    .add(TaskStore.Completion.of(claim.taskId(), claim.attempt(), BatchRun.RELEASE));
+                    .add(TaskStore.Completion.of(claim, BatchRun.RELEASE));
             }
         }
         for (Map.Entry<Integer, List<TaskStore.Completion>> entry : orphans.entrySet()) {

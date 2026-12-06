@@ -9,6 +9,7 @@ import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.Ordering;
 import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.admin.QueueCounts;
+import io.github.khopland.pgtasks.admin.TaskQuery;
 import io.github.khopland.pgtasks.admin.TaskView;
 import io.github.khopland.pgtasks.spi.StaleClaimException;
 import io.github.khopland.pgtasks.spi.StoreTransaction;
@@ -163,6 +164,44 @@ public abstract class CompletionTck extends StoreTck {
     }
 
     @Test
+    void a_claim_from_before_a_revive_cannot_complete_the_claim_after_it() throws SQLException {
+        StoreFixture fixture = setUp();
+        long id = fixture.push(topic, "a");
+        ClaimedTask before = fixture.claim(topic, node).getFirst();
+        fixture.complete(topic, node, before, StoreFixture.deadLetter());
+        fixture.inTransaction(transaction -> fixture.store().revive(transaction, topic, TaskQuery.ids(List.of(id)), 10));
+
+        ClaimedTask after = fixture.claim(topic, node).getFirst();
+        assertThat(after.attempt()).as("the revive gave the attempt back").isEqualTo(before.attempt());
+        assertThat(after.claim()).isGreaterThan(before.claim());
+
+        // The earlier claim's handler, still running past a lapsed heartbeat, returns now.
+        assertThatThrownBy(() -> fixture.complete(topic, node, before, StoreFixture.succeeded())).isInstanceOf(StaleClaimException.class);
+        assertThat(fixture.state(id)).isEqualTo("active");
+        fixture.complete(topic, node, after, StoreFixture.succeeded());
+        assertThat(fixture.state(id)).isEqualTo("succeeded");
+    }
+
+    @Test
+    void a_claim_from_before_an_uncounted_release_cannot_complete_the_claim_after_it() throws SQLException {
+        StoreFixture fixture = setUp();
+        long id = fixture.push(topic, "a");
+        ClaimedTask before = fixture.claim(topic, node).getFirst();
+        fixture.complete(topic, node, before, StoreFixture.uncountedRetry(Duration.ZERO));
+        fixture.promoteDue();
+
+        ClaimedTask after = fixture.claim(topic, node).getFirst();
+        assertThat(after.attempt()).as("the release gave the attempt back").isEqualTo(before.attempt());
+
+        int matched = fixture.inTransaction(transaction -> fixture.store().completeMatching(transaction,
+            CompleteRequest.of(topic, node, List.of(completion(before, StoreFixture.uncountedRetry(Duration.ZERO))))));
+        assertThat(matched).as("a release from a stale read of this node's claims").isZero();
+        assertThat(fixture.state(id)).isEqualTo("active");
+        fixture.complete(topic, node, after, StoreFixture.succeeded());
+        assertThat(fixture.state(id)).isEqualTo("succeeded");
+    }
+
+    @Test
     void another_nodes_completion_is_fenced_out() throws SQLException {
         StoreFixture fixture = setUp();
         fixture.push(topic, "a");
@@ -278,7 +317,7 @@ public abstract class CompletionTck extends StoreTck {
         int marked;
         try (StoreTransaction transaction = fixture.store().begin()) {
             marked = fixture.store().noteError(transaction, topic, node, List.of(
-                new TaskStore.ActiveClaim(topic, id, claimed.attempt(), claimed.claimedAt())), "{\"message\":\"still running\",\"type\":\"hung\"}");
+                new TaskStore.ActiveClaim(topic, id, claimed.attempt(), claimed.claim(), claimed.claimedAt())), "{\"message\":\"still running\",\"type\":\"hung\"}");
             transaction.commit();
         }
 
@@ -299,9 +338,9 @@ public abstract class CompletionTck extends StoreTck {
         int other = fixture.node("node-b");
         try (StoreTransaction transaction = fixture.store().begin()) {
             assertThat(fixture.store().noteError(transaction, topic, other, List.of(
-                new TaskStore.ActiveClaim(topic, id, claimed.attempt(), claimed.claimedAt())), "{\"message\":\"other node\"}")).isZero();
+                new TaskStore.ActiveClaim(topic, id, claimed.attempt(), claimed.claim(), claimed.claimedAt())), "{\"message\":\"other node\"}")).isZero();
             assertThat(fixture.store().noteError(transaction, topic, node, List.of(
-                new TaskStore.ActiveClaim(topic, id, claimed.attempt() + 1, claimed.claimedAt())), "{\"message\":\"other attempt\"}")).isZero();
+                new TaskStore.ActiveClaim(topic, id, claimed.attempt(), claimed.claim() + 1, claimed.claimedAt())), "{\"message\":\"other claim\"}")).isZero();
             transaction.commit();
         }
 

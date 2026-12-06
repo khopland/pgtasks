@@ -734,7 +734,7 @@ class ExtensionHooksTest {
         builder(store).extension(second).build();
         ExtensionData mine = first.context.data();
 
-        first.context.transact("Counting", transaction -> mine.put(transaction, "tenant/north", "1"));
+        ExtensionEntry initial = first.context.transact("Counting", transaction -> mine.put(transaction, "tenant/north", "1"));
         Optional<ExtensionEntry> seen = second.context.transact("Reading", transaction -> second.context.data().get(transaction, "tenant/north"));
         assertThat(seen).as("another engine on the store, same extension").map(ExtensionEntry::value).contains("1");
         Optional<ExtensionEntry> elsewhere = other.context.transact("Reading", transaction -> other.context.data().get(transaction, "tenant/north"));
@@ -747,9 +747,9 @@ class ExtensionHooksTest {
         ExtensionEntry counted = first.context.transact("Counting", transaction -> mine.update(transaction, "tenant/north",
             count -> String.valueOf(Integer.parseInt(count == null ? "0" : count) + 1))).orElseThrow();
         assertThat(counted.value()).as("the failed write rolled back").isEqualTo("2");
-        assertThat(counted.version()).isEqualTo(2);
+        assertThat(counted.version()).isGreaterThan(initial.version());
 
-        Optional<ExtensionEntry> stale = first.context.transact("Racing", transaction -> mine.putIf(transaction, "tenant/north", 1, "stale"));
+        Optional<ExtensionEntry> stale = first.context.transact("Racing", transaction -> mine.putIf(transaction, "tenant/north", initial.version(), "stale"));
         assertThat(stale).isEmpty();
         first.context.transact("Adding", transaction -> mine.put(transaction, "tenant/south", "5"));
         List<ExtensionEntry> tenants = first.context.transact("Listing", transaction -> mine.list(transaction, "tenant/"));

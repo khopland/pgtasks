@@ -149,7 +149,7 @@ public abstract class StoreFixture implements AutoCloseable {
 
     /** The completion of a claimed task, fenced by its claim. */
     public static Completion completion(ClaimedTask task, Resolution resolution) {
-        return Completion.of(task.id(), task.attempt(), resolution);
+        return Completion.of(task, resolution);
     }
 
     /** Requeues expired tasks as ready, without counting the expiry against them. */

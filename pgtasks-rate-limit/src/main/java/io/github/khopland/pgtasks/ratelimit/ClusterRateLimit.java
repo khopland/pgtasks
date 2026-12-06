@@ -85,7 +85,7 @@ public final class ClusterRateLimit implements Extension {
                 ClusterRateLimit.window(window);
             }
             if (version < 1) {
-                throw new IllegalArgumentException("an override version starts at 1, not " + version);
+                throw new IllegalArgumentException("an override version is 1 or more, not " + version);
             }
             this.perWindow = perWindow;
             this.window = window;
@@ -114,7 +114,7 @@ public final class ClusterRateLimit implements Extension {
             return mode;
         }
 
-        /** The stored entry's version (starts at 1), for optimistic concurrency. */
+        /** The stored entry's version, positive and new on each write, for optimistic concurrency. */
         public long version() {
             return version;
         }

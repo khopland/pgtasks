@@ -33,8 +33,8 @@ public final class ExtensionEntry {
      *
      * @param key       unique per extension, at most {@value #MAX_KEY} characters
      * @param value     text the extension encodes as it likes, at most {@value #MAX_VALUE} characters
-     * @param version   1 when the entry is first written and one more on each write, for a write
-     *                  that only succeeds if nobody wrote in between
+     * @param version   new on each write, higher than any the store gave before, for a write that
+     *                  only succeeds if nobody wrote in between
      * @param updatedAt when it was last written, by the store's clock
      * @param expiresAt when the entry expires by the store's clock, or null if it does not expire
      */
@@ -43,7 +43,7 @@ public final class ExtensionEntry {
         this.value = Objects.requireNonNull(value, "value");
         this.updatedAt = Objects.requireNonNull(updatedAt, "updatedAt");
         if (version < 1) {
-            throw new IllegalArgumentException("An entry's version starts at 1, not " + version);
+            throw new IllegalArgumentException("An entry's version is 1 or more, not " + version);
         }
         this.version = version;
         this.expiresAt = expiresAt;
@@ -59,7 +59,7 @@ public final class ExtensionEntry {
         return value;
     }
 
-    /** 1 when first written and one more on each write. */
+    /** Positive and new on each write: higher than any version the store gave before, for any key. */
     public long version() {
         return version;
     }

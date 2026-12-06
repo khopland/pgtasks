@@ -133,6 +133,37 @@ applies itself.
   `succeeded` and `failed`, plus `policy`. Barriers stored by 0.3.x are still read, so open
   barriers needn't drain before upgrading.
 
+### Fixed
+
+- A SINGULAR claim could take two tasks of one identifier when the earlier one's deadline passed
+  while the claim scanned the queue: it read the clock again for each row, so the earlier task was
+  picked while live and then no longer held the later one back. The claim now compares every
+  deadline with the statement's start.
+- A completion could finish a later claim of its task than its own. Completions were fenced by
+  task, node and attempt, but the attempt goes down: an uncounted failure gives it back and a
+  revive resets it. So after a revive, or a release from a stale read of the node's claims, a node
+  could claim a task again with the attempt and node of an earlier claim, and a handler of that
+  earlier claim still running (one that ignored cancellation past a lapsed heartbeat) would
+  complete the new one. Completions are now fenced by a claim number that every claim raises and
+  nothing lowers: the new `pgtasks.queue.claims` column (schema version 3, `V003__fencing.sql`).
+- A compare-and-set write of extension data (`putIf`, `deleteIf`) could match an entry it never
+  read: a key deleted and written again, or written again once it expired, started over at
+  version 1, so a write at a version read before the delete went through. A cluster circuit
+  breaker could thus overwrite a breaker opened again with the state of the one before, and a
+  rate-limit override cleared and set again took an operator's edit of the cleared one. Versions
+  now come from one sequence for every key (`extension_data_version_seq`, created by
+  `V003__fencing.sql` above the highest version stored): a write never gets a version an earlier
+  write had. They no longer count 1, 2, 3 per key, and a role that runs a `validate` schema needs
+  USAGE on the new sequence.
+- **Breaking (SPI):** `ClaimedTask.builder(...)` takes the claim number after the attempt, and
+  `ClaimedTask.claim()` returns it. `Completion` carries it: `Completion.of(ClaimedTask, Resolution)`,
+  `Completion.of(ActiveClaim, Resolution)` or `Completion.of(taskId, attempt, claim, Resolution)`
+  replace `Completion.of(taskId, attempt, Resolution)`. `ActiveClaim` gains a `claim` component
+  after `attempt`. A store fences completions and `noteError` by it.
+> **Upgrading:** schema version 3 records `compatible_from = 3`: nodes of a schema 2 build would
+> claim without raising the claim number and restart extension data versions at 1, so stop them
+> before the first node of this release applies the migration.
+
 ## [0.3.0] - 2026-12-05
 
 > **Pre-1.0 schema & API reset:** `0.3.0` consolidates and redesigns the database schema into a

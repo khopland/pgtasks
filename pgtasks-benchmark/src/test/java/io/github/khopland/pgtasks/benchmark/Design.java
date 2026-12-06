@@ -8,7 +8,8 @@ import io.github.khopland.pgtasks.Ordering;
 /** A storage design under test: bulk setup in SQL, then claim and complete as workers do. */
 interface Design {
 
-    record Claimed(long id, int attempt) {
+    /** @param fence what the claim's completion is fenced by: the store's claim number, or a design's attempt */
+    record Claimed(long id, int fence) {
     }
 
     String name();

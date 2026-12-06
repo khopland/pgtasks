@@ -9,8 +9,8 @@ Everything lives in one schema, `pgtasks` unless you name another, as plain SQL 
   so nodes starting together don't race. The application's user owns the schema.
 - `validate`: Flyway, Liquibase or a DBA pipeline applies the same files, and the engine only
   checks the version. The runtime user then needs USAGE on the schema, SELECT, INSERT, UPDATE and
-  DELETE on its tables, USAGE on `task_id_seq` and EXECUTE on `create_topic`. It needs no DDL
-  rights: a topic is a row.
+  DELETE on its tables, USAGE on `task_id_seq` and `extension_data_version_seq`, and EXECUTE on
+  `create_topic`. It needs no DDL rights: a topic is a row.
 - `none`: nothing is checked.
 
 Changing a trigger or table takes a lock that waits behind every open transaction that touched the
