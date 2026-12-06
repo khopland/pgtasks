@@ -1,5 +1,6 @@
 package io.github.khopland.pgtasks.test.tck;
 
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -12,11 +13,13 @@ import io.github.khopland.pgtasks.Pushed;
 import io.github.khopland.pgtasks.Retention;
 import io.github.khopland.pgtasks.admin.NodeView;
 import io.github.khopland.pgtasks.admin.TopicSnapshot;
+import io.github.khopland.pgtasks.spi.TaskStore.ClaimedTask;
 import io.github.khopland.pgtasks.spi.TaskStore;
 
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** TCK: leadership of cluster-wide jobs, retention and count snapshots. */
 public abstract class HousekeepingTck extends StoreTck {
@@ -217,6 +220,27 @@ public abstract class HousekeepingTck extends StoreTck {
         List<NodeView> left = fixture.inTransaction(transaction -> fixture.store().nodes(transaction));
         assertThat(left).extracting(NodeView::name).containsExactly("claiming");
         assertThat(fixture.heartbeat(stopped)).as("a node that heartbeats after it was forgotten must register again").isFalse();
+    }
+
+    /**
+     * A node can claim between being forgotten and registering again (a clock that jumped days in a
+     * test, a node that slept through it): the claim must fail rather than give the task to a node
+     * whose completion will be thrown away as stale and whose claims no one will requeue.
+     */
+    @Test
+    void a_forgotten_node_claims_nothing() throws Exception {
+        StoreFixture fixture = fixture();
+        int topic = fixture.topic("topic");
+        int forgotten = fixture.node("forgotten");
+        long task = fixture.push(topic, "a");
+        boolean deregistered = fixture.inTransaction(transaction -> fixture.store().deregisterNode(transaction, forgotten));
+        assertThat(deregistered).isTrue();
+
+        assertThatThrownBy(() -> fixture.claim(topic, forgotten)).isInstanceOf(SQLException.class)
+            .extracting(e -> ((SQLException) e).getSQLState()).isEqualTo("23503");
+
+        assertThat(fixture.state(task)).isEqualTo("ready");
+        assertThat(fixture.claim(topic, fixture.node("registered again"))).extracting(ClaimedTask::id).containsExactly(task);
     }
 
     @Test

@@ -371,7 +371,7 @@ public final class InMemoryTaskStore implements TaskStore {
     }
 
     @Override
-    public Claim claim(StoreTransaction transaction, ClaimRequest request) {
+    public Claim claim(StoreTransaction transaction, ClaimRequest request) throws SQLException {
         MemoryTransaction memory = memory(transaction);
         Rows.Topic topic = topics.get(request.topicId());
         if (topic != null && topic.pausedAt() != null) {
@@ -393,6 +393,10 @@ public final class InMemoryTaskStore implements TaskStore {
             picked = pick.tasks();
             cursor = pick.cursor();
             moreGroups = pick.moreGroups();
+        }
+        if (!picked.isEmpty() && !nodes.containsKey(request.nodeId())) {
+            // As Postgres's foreign key does: a node forgotten before it registers again claims nothing.
+            throw new SQLException("No node with id " + request.nodeId(), "23503");
         }
         List<ClaimedTask> claimed = new ArrayList<>(picked.size());
         for (Rows.Queued row : picked) {

@@ -481,6 +481,8 @@
               <exclude>io.github.khopland.pgtasks.admin.TaskQuery#matches(long,java.lang.String,java.lang.String,io.github.khopland.pgtasks.admin.QueueState,java.util.Map,java.time.Instant,java.lang.String,java.time.Instant)</exclude>
               <exclude>io.github.khopland.pgtasks.admin.FinishedQuery#matches(long,java.lang.String,java.lang.String,io.github.khopland.pgtasks.Outcome,java.util.Map,java.time.Instant,java.lang.String,java.time.Instant)</exclude>
               <exclude>io.github.khopland.pgtasks.spring.TaskEndpoint#readPart(java.lang.String,java.lang.String,java.lang.String,java.lang.Long,java.lang.Integer,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,org.springframework.boot.actuate.endpoint.SecurityContext)</exclude>
+              <!-- The in-memory store fails a claim by a forgotten node, as Postgres does; see CHANGELOG [Unreleased]. -->
+              <exclude>io.github.khopland.pgtasks.memory.InMemoryTaskStore#claim(io.github.khopland.pgtasks.spi.StoreTransaction,io.github.khopland.pgtasks.spi.TaskStore$ClaimRequest)</exclude>
             </excludes>
             <!-- Methods added to interfaces only the engine implements aren't breaks; see the script. -->
             <postAnalysisScript>${maven.multiModuleProjectDirectory}/pgtasks-parent/japicmp-engine-implemented.groovy</postAnalysisScript>
