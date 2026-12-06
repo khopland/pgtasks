@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>io.github.khopland.pgtasks</groupId>
+    <artifactId>pgtasks-parent</artifactId>
+    <version>0.5.0-SNAPSHOT</version>
+    <relativePath>../pgtasks-parent/pom.xml</relativePath>
+  </parent>
+
+  <artifactId>pgtasks-flow</artifactId>
+  <name>pgtasks flows</name>
+  <description>Durable workflows for pgtasks, built on the engine's extension hooks: a workflow is plain Java whose steps are journaled in the database, so a run survives crashes and deploys and continues where it stopped, on any node.</description>
+
+  <properties>
+    <module.name>io.github.khopland.pgtasks.flow</module.name>
+  </properties>
+
+  <dependencies>
+    <dependency>
+      <groupId>io.github.khopland.pgtasks</groupId>
+      <artifactId>pgtasks-engine</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-api</artifactId>
+    </dependency>
+    <!-- The flow tables on Postgres, for applications that run on it. -->
+    <dependency>
+      <groupId>io.github.khopland.pgtasks</groupId>
+      <artifactId>pgtasks-postgres</artifactId>
+      <optional>true</optional>
+    </dependency>
+    <!-- Runs in memory, and FlowTester, for applications that test with it. -->
+    <dependency>
+      <groupId>io.github.khopland.pgtasks</groupId>
+      <artifactId>pgtasks-memory</artifactId>
+      <optional>true</optional>
+    </dependency>
+
+    <!-- @EveryStore: each test in memory and on an embedded Postgres. -->
+    <dependency>
+      <groupId>io.github.khopland.pgtasks</groupId>
+      <artifactId>pgtasks-junit</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.github.khopland.pgtasks</groupId>
+      <artifactId>pgtasks-test</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.github.khopland.pgtasks</groupId>
+      <artifactId>pgtasks-jackson</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.assertj</groupId>
+      <artifactId>assertj-core</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-simple</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+</project>

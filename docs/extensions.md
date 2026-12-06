@@ -86,6 +86,8 @@ And what it can use:
 - `clock()`: the store's clock, the database's on Postgres.
 - `topicSetting(topic, key)` and `setting(key)`: the extension's per-topic and engine-wide settings.
 - `data()`: the extension's own values in the store, by key (below).
+- `codec(type)`: the engine's codec for values of a type it stores outside a topic's payload, such
+  as a workflow's step results.
 - `wake(topic)`: asks a topic's gates again now, for a gate whose answer changed.
 
 The engine implements `ExtensionContext`, `Job` and `Channel`, and extensions only call them:
@@ -318,8 +320,7 @@ needs no table, migration, capability or second module.
 ## Store capabilities
 
 An extension whose state needs real SQL, such as queries its data can't answer by key or prefix,
-needs store-specific code: statements on Postgres, maps in memory. None of the shipped extensions
-does. It ships an interface, say `WindowStore`, and a `StoreCapability` per store it supports, registered in
+needs store-specific code: statements on Postgres, maps in memory, as `pgtasks-flow` has. It ships an interface, say `WindowStore`, and a `StoreCapability` per store it supports, registered in
 `META-INF/services/io.github.khopland.pgtasks.spi.StoreCapability`:
 
 ```java
@@ -889,3 +890,27 @@ acknowledged, given back, back after the timeout with the same id, handed over o
 and subscribe in memory, for a feed read through a `LiveBridge`.
 [examples/feed-json-seq](../examples/feed-json-seq/README.md) is a source written outside
 pgtasks and tested with `CursorSourceTck`.
+
+### Durable workflows (incubating)
+
+`pgtasks-flow` runs workflows written as plain Java: each `Flow` call is journaled, so a run
+survives crashes and deploys and resumes where it stopped, on any node. It is the first shipped
+extension with tables of its own (`flow_run`, `flow_event`, applied through `ExtensionSchema` as
+`flow`), and is built only on the hooks above: a driver topic per workflow (`flow.<name>`), a push
+hook that writes a run in the transaction that starts it, a channel that tells awaiters on every
+node, and `codec(type)` for step results.
+
+```java
+Flows flows = Flows.of(Flows.register(ORDER, (flow, order) -> {
+    Reservation stock = flow.transact("reserve", tx -> inventory.reserve(tx, order)); // commits with its checkpoint
+    Payment payment = flow.call("charge", key -> payments.charge(order, key));        // the same key on every attempt
+    return new Receipt(stock.id(), payment.id());
+}));
+flows.start(ORDER, order.id(), order);                                                // in the caller's transaction
+```
+
+Each activation raises the run's fence first, and every checkpoint after it is written only while
+the fence is still its own, so a node that lost its claim writes nothing more. Code that no longer
+matches a run's journal gets the run `STUCK` and its driver task dead-lettered. `FlowTester` runs
+workflows in memory, and `crashAfterEachStep` shows a workflow resumes the same after a crash
+anywhere. Waits (sleep, signals, children), compensation and the operator views come next.

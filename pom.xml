@@ -33,6 +33,7 @@
     <module>pgtasks-feed-web</module>
     <module>pgtasks-feed-sqs</module>
     <module>pgtasks-feed-kafka</module>
+    <module>pgtasks-flow</module>
     <module>pgtasks-http</module>
     <module>pgtasks-micrometer</module>
     <module>pgtasks-jackson</module>
