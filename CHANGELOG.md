@@ -38,6 +38,15 @@ applies itself.
   be moved. `Feed.source()` now returns `FeedSource`, and `Feed.acknowledged()` says which kind.
   New module `pgtasks-feed-sqs` with `SqsSource` (lanes, long polling, visibility timeout, decoding).
   `pgtasks-feed-test` adds `AckSourceTck` and `MemoryQueue`.
+- Feeds with no position: `LiveSource<E>` (`subscribe(partition, sink)`) for Redis Pub/Sub, core
+  NATS and the like, read at most once through `LiveBridge`, a `CursorSource` that listens on the
+  node reading a partition and buffers what arrives between reads (`buffer`, `waitTime`,
+  `takeoverAfter`, `idleTimeout`; `dropped()`, `listening()`). A node leaves a partition another
+  node handed over from lately, and takes over one whose cursor was still. `pgtasks-feed-test`
+  adds `MemoryPubSub`.
+- Docs: [Writing a feed source](docs/feed-sources.md), and `examples/feed-json-seq`, a source of
+  rotated JSON text sequence segments with a composite cursor, written outside pgtasks and tested
+  with `CursorSourceTck`.
 - Extension API: `Extension.topics(TaskRegistry, Supplier<ExtensionContext>)` registers topics an
   extension handles itself, as a module named after it; the handlers get the engine's context once
   the extension is installed.
