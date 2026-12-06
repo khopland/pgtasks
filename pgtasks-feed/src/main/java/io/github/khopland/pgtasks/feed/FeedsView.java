@@ -81,6 +81,7 @@ final class FeedsView implements OperatorView {
             }
             if (feed != null && feed.source() instanceof TimeSeekable<?>) {
                 actions.add("seek-time");
+                actions.add("seek-feed-time");
             }
             if (feed != null && feed.source() instanceof Bounded<?, ?>) {
                 actions.add("replay");
@@ -109,6 +110,10 @@ final class FeedsView implements OperatorView {
             Action.withParameters("seek-time", "Seek to time", "Move the cursor to a time (ISO-8601, such as 2026-12-06T10:00:00Z).",
                 List.of(Parameter.required("time", "Time")),
                 (key, parameters) -> feeds.seekToTime(feed(key), partition(key), Instant.parse(parameters.getOrDefault("time", "")))),
+            Action.withParameters("seek-feed-time", "Seek feed to time",
+                "Move the cursor of every partition of this feed to a time (ISO-8601), together.",
+                List.of(Parameter.required("time", "Time")),
+                (key, parameters) -> feeds.seekToTime(feed(key), Instant.parse(parameters.getOrDefault("time", "")))),
             Action.withParameters("replay", "Replay", "Read the entries between two cursors again, beside the live reading.",
                 List.of(Parameter.required("from", "From cursor"), Parameter.required("to", "To cursor")),
                 (key, parameters) -> feeds.replay(feed(key), partition(key), parameters.getOrDefault("from", ""), parameters.getOrDefault("to", ""))),

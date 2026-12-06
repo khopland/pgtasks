@@ -8,6 +8,7 @@ import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BooleanSupplier;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import io.github.khopland.pgtasks.Creation;
 import io.github.khopland.pgtasks.Ordering;
@@ -339,6 +340,28 @@ class FeedsTest {
     }
 
     @EveryStore
+    void a_feed_seeks_every_partition_to_a_time_together(TaskStore store) throws Exception {
+        ListSource source = new ListSource("a", "b");
+        source.append("a", 10);
+        source.append("b", 6);
+        Feeds feeds = Feeds.of(feed(source, 100));
+        start(store, "node-a", feeds);
+        await("the entries", () -> received.size() >= 16);
+
+        feeds.seekToTime("orders", ListSource.EPOCH.plusSeconds(4));
+        await("the entries from 4 again", () -> received.size() >= 24);
+        settle();
+        assertThat(received.subList(16, received.size())).containsExactlyInAnyOrderElementsOf(
+            Stream.concat(range("a", 4, 10).stream(), range("b", 4, 6).stream()).toList());
+        assertThat(status(feeds, "a").cursor()).isEqualTo("10");
+        assertThat(status(feeds, "b").cursor()).isEqualTo("6");
+        FeedAction seek = feeds.history("orders").getFirst();
+        assertThat(seek.action()).isEqualTo("seek feed");
+        assertThat(seek.partition()).isEmpty();
+        assertThat(seek.detail()).isEqualTo(ListSource.EPOCH.plusSeconds(4) + ": 2 partitions");
+    }
+
+    @EveryStore
     void a_cancelled_replay_reads_no_more(TaskStore store) throws Exception {
         ListSource source = new ListSource(P);
         source.append(P, 3);
@@ -383,6 +406,7 @@ class FeedsTest {
         start(new InMemoryTaskStore(), "node-a", plain);
         assertThatThrownBy(() -> plain.replay("plain", P, "0", "1")).isInstanceOf(UnsupportedOperationException.class);
         assertThatThrownBy(() -> plain.seekToTime("plain", P, Instant.now())).isInstanceOf(UnsupportedOperationException.class);
+        assertThatThrownBy(() -> plain.seekToTime("plain", Instant.now())).isInstanceOf(UnsupportedOperationException.class);
         assertThatThrownBy(() -> plain.replay("orders", P, "5", "1")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> Feed.checkPartition("~replay/x")).isInstanceOf(IllegalArgumentException.class);
     }

@@ -787,7 +787,9 @@ Feeds.of(Feed.builder("orders", orders)
   (`compare`), so a replay reads no entry past its end. `replays(feed)` and the `feed-replays`
   view show the replays still running.
 - **Time.** A source that is `TimeSeekable` finds the cursor for a time (`at(partition, instant)`),
-  for `seekToTime(feed, partition, time)` and replays between two times.
+  for `seekToTime(feed, partition, time)` and replays between two times. `seekToTime(feed, time)`
+  moves every partition of the feed to that time in one transaction, so the whole feed is read
+  again from there: either every partition moves or none does.
 - **History.** Every pause, resume, seek and replay, and every replay that finished, is kept for
   30 days: `history(feed)`, latest first, and the `feed-history` view.
 - **Settings.** `feed.page-size` and `feed.poll-interval` are settings of each feed's topic:
