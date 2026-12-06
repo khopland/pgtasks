@@ -1,15 +1,19 @@
 package io.github.khopland.pgtasks.feed.kafka;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
 
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.NewPartitions;
 import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.clients.admin.TopicDescription;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.errors.UnknownTopicOrPartitionException;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.apache.kafka.common.test.KafkaClusterTestKit;
@@ -56,11 +60,39 @@ final class Broker {
     static String topic(String prefix, int partitions) throws Exception {
         String topic = prefix + "-" + UUID.randomUUID();
         admin.createTopics(List.of(new NewTopic(topic, partitions, (short) 1))).all().get();
+        awaitPartitions(topic, partitions);
         return topic;
     }
 
     static void grow(String topic, int partitions) throws Exception {
         admin.createPartitions(Map.of(topic, NewPartitions.increaseTo(partitions))).all().get();
+        awaitPartitions(topic, partitions);
+    }
+
+    /**
+     * Waits until the broker serves the topic with this many partitions, each with a leader. Creating a topic or
+     * partitions returns once the controller has them, and the broker learns of them a moment later: a consumer asking
+     * before then finds no partitions.
+     */
+    private static void awaitPartitions(String topic, int partitions) throws Exception {
+        long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        while (true) {
+            try {
+                TopicDescription description = admin.describeTopics(List.of(topic)).allTopicNames().get().get(topic);
+                if (description.partitions().size() == partitions
+                        && description.partitions().stream().allMatch(partition -> partition.leader() != null)) {
+                    return;
+                }
+            } catch (ExecutionException e) {
+                if (!(e.getCause() instanceof UnknownTopicOrPartitionException)) {
+                    throw e;
+                }
+            }
+            if (System.nanoTime() > deadline) {
+                throw new IllegalStateException("The broker doesn't serve " + partitions + " partitions of " + topic);
+            }
+            Thread.sleep(10);
+        }
     }
 
     /** Sends records whose values are these, to a partition, and waits until they are written. */
