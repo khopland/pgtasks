@@ -92,7 +92,8 @@ tasks.topic(INDEX_SYNC, batch -> batch.decide(task -> {
 - While a sync is actively running, the first arriving update queues a single follow-up row, and
   every subsequent update during the run merges into that follow-up; it runs as soon as the active
   sync finishes, with the active run's output carried over in `task.findPreviousOutput()`.
-- Active claims remain strictly fenced per `(task_id, attempt, node_id)`: a stale worker can never
+- Active claims remain strictly fenced per task, node and claim number, which every claim raises and
+  nothing lowers: a stale worker can never
   overwrite or corrupt the follow-up.
 
 ## Producers and consumers in separate services

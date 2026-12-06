@@ -52,6 +52,7 @@ class PostgresExtensionDataTest extends ExtensionDataTck {
                 }
             });
 
+            long written;
             try (StoreTransaction tx = fixture().store().begin()) {
                 ExtensionEntry first = fixture().store().extensionEntryForUpdate(tx, "hot", "counter").orElseThrow();
                 assertThat(first.value()).isEqualTo("1");
@@ -59,14 +60,14 @@ class PostgresExtensionDataTest extends ExtensionDataTck {
                 assertThat(secondStarted.await(5, TimeUnit.SECONDS)).isTrue();
                 // Second transaction must block on FOR UPDATE while the first transaction holds the row lock.
                 assertThat(secondAcquired.await(150, TimeUnit.MILLISECONDS)).isFalse();
-                fixture().store().putExtensionEntry(tx, "hot", "counter", "2", first.version());
+                written = fixture().store().putExtensionEntry(tx, "hot", "counter", "2", first.version()).orElseThrow().version();
                 tx.commit();
             }
 
             Optional<ExtensionEntry> seenBySecond = second.get(5, TimeUnit.SECONDS);
             assertThat(seenBySecond).isPresent();
             assertThat(seenBySecond.orElseThrow().value()).isEqualTo("2");
-            assertThat(seenBySecond.orElseThrow().version()).isEqualTo(2L);
+            assertThat(seenBySecond.orElseThrow().version()).isEqualTo(written);
         } finally {
             pool.shutdownNow();
         }

@@ -161,7 +161,7 @@ final class CircuitBreakerTest {
                 TaskStore.ClaimRequest.of(topicId, other, Ordering.FIFO, 1))).tasks().getFirst();
             transact(store, transaction -> {
                 store.complete(transaction, TaskStore.CompleteRequest.of(topicId, other,
-                    List.of(TaskStore.Completion.of(claim.id(), claim.attempt(),
+                    List.of(TaskStore.Completion.of(claim,
                         TaskStore.Resolution.Waiting.of(TaskStore.WaitState.RETRYING, delay, true, null)))));
                 return null;
             });

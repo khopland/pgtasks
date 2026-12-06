@@ -165,13 +165,15 @@ public interface TaskStore {
 
     /**
      * Claims up to {@code request.limit()} ready tasks, honouring the ordering, and none from a
-     * {@linkplain #pauseTopic paused} topic. Each claim increments the task's attempt.
+     * {@linkplain #pauseTopic paused} topic. Each claim increments the task's attempt and its
+     * {@linkplain ClaimedTask#claim() claim number}.
      */
     Claim claim(StoreTransaction transaction, ClaimRequest request) throws SQLException;
 
     /**
      * Applies the completions, fenced: a completion only matches a task that is still active
-     * under this node with the same attempt. If any doesn't match, throws
+     * under this node with the same {@linkplain ClaimedTask#claim() claim number}, never one of an
+     * earlier claim of the task, even one with the same attempt. If any doesn't match, throws
      * {@link StaleClaimException} and the caller must roll back.
      */
     void complete(StoreTransaction transaction, CompleteRequest request) throws SQLException;
@@ -185,7 +187,7 @@ public interface TaskStore {
     /**
      * Leaves an error on tasks this node still holds active, and changes nothing else, so
      * operators can see why a task stays active: its handler ignored cancellation and still runs.
-     * Only claims that still match, by node and attempt as in {@link #completeMatching}. Returns
+     * Only claims that still match, by node and claim number as in {@link #completeMatching}. Returns
      * how many it marked.
      */
     int noteError(StoreTransaction transaction, int topicId, int nodeId, List<ActiveClaim> claims, String error) throws SQLException;
@@ -329,7 +331,9 @@ public interface TaskStore {
     /**
      * Writes the extension's entry of this key: whatever is there, with a {@code version} of null;
      * otherwise only if the entry is at that version, 0 meaning it doesn't exist yet (or its
-     * previous value has already expired). A write raises the version by one, or starts it at 1.
+     * previous value has already expired). A write gives the entry a new version, higher than any
+     * the store gave before, for any key: a key deleted and written again, or written again once it
+     * expired, never gets back a version it had, so a write at a version read before can't match.
      *
      * @param ttl how long the entry lives from the store's clock at write time, or null for no
      *            expiry; when non-null, must be positive
@@ -1457,6 +1461,7 @@ public interface TaskStore {
         private final long id;
         private final String identifier;
         private final int attempt;
+        private final int claim;
         private final int priority;
         private final @Nullable String payload;
         private final @Nullable String payloadType;
@@ -1475,6 +1480,7 @@ public interface TaskStore {
             this.id = builder.id;
             this.identifier = Objects.requireNonNull(builder.identifier, "identifier");
             this.attempt = builder.attempt;
+            this.claim = builder.claim;
             this.priority = builder.priority;
             this.payload = builder.payload;
             this.payloadType = builder.payloadType;
@@ -1490,9 +1496,9 @@ public interface TaskStore {
             this.expiresAt = builder.expiresAt;
         }
 
-        /** Starts building a {@link ClaimedTask} with its required identity, attempt and timestamps. */
-        public static Builder builder(long id, String identifier, int attempt, Instant createdAt, Instant claimedAt) {
-            return new Builder(id, identifier, attempt, createdAt, claimedAt);
+        /** Starts building a {@link ClaimedTask} with its required identity, attempt, claim number and timestamps. */
+        public static Builder builder(long id, String identifier, int attempt, int claim, Instant createdAt, Instant claimedAt) {
+            return new Builder(id, identifier, attempt, claim, createdAt, claimedAt);
         }
 
         /** The task's id. */
@@ -1508,6 +1514,15 @@ public interface TaskStore {
         /** The counted attempt this claim belongs to, from 1. */
         public int attempt() {
             return attempt;
+        }
+
+        /**
+         * How many times the task has been claimed, this claim included: the token its completion
+         * is fenced by. Unlike the attempt, which an uncounted failure gives back and a revive
+         * resets, it never goes down, so no later claim of the task has the same one.
+         */
+        public int claim() {
+            return claim;
         }
 
         /** The task's priority. */
@@ -1581,6 +1596,7 @@ public interface TaskStore {
                 && id == that.id
                 && identifier.equals(that.identifier)
                 && attempt == that.attempt
+                && claim == that.claim
                 && priority == that.priority
                 && Objects.equals(payload, that.payload)
                 && Objects.equals(payloadType, that.payloadType)
@@ -1598,13 +1614,13 @@ public interface TaskStore {
 
         @Override
         public int hashCode() {
-            return Objects.hash(id, identifier, attempt, priority, payload, payloadType, reference, parentId, rootId,
+            return Objects.hash(id, identifier, attempt, claim, priority, payload, payloadType, reference, parentId, rootId,
                 createdAt, claimedAt, headers, failures, firstFailedAt, previousOutput, expiresAt);
         }
 
         @Override
         public String toString() {
-            return "ClaimedTask[id=" + id + ", identifier=" + identifier + ", attempt=" + attempt + ", priority=" + priority
+            return "ClaimedTask[id=" + id + ", identifier=" + identifier + ", attempt=" + attempt + ", claim=" + claim + ", priority=" + priority
                 + ", payload=" + payload + ", payloadType=" + payloadType + ", reference=" + reference + ", parentId=" + parentId
                 + ", rootId=" + rootId + ", createdAt=" + createdAt + ", claimedAt=" + claimedAt + ", headers=" + headers
                 + ", failures=" + failures + ", firstFailedAt=" + firstFailedAt + ", previousOutput=" + previousOutput
@@ -1617,6 +1633,7 @@ public interface TaskStore {
             private final long id;
             private final String identifier;
             private final int attempt;
+            private final int claim;
             private final Instant createdAt;
             private final Instant claimedAt;
             private int priority;
@@ -1631,10 +1648,11 @@ public interface TaskStore {
             private @Nullable String previousOutput;
             private @Nullable Instant expiresAt;
 
-            private Builder(long id, String identifier, int attempt, Instant createdAt, Instant claimedAt) {
+            private Builder(long id, String identifier, int attempt, int claim, Instant createdAt, Instant claimedAt) {
                 this.id = id;
                 this.identifier = Objects.requireNonNull(identifier, "identifier");
                 this.attempt = attempt;
+                this.claim = claim;
                 this.createdAt = Objects.requireNonNull(createdAt, "createdAt");
                 this.claimedAt = Objects.requireNonNull(claimedAt, "claimedAt");
             }
@@ -1708,17 +1726,29 @@ public interface TaskStore {
 
         private final long taskId;
         private final int attempt;
+        private final int claim;
         private final Resolution resolution;
 
-        private Completion(long taskId, int attempt, Resolution resolution) {
+        private Completion(long taskId, int attempt, int claim, Resolution resolution) {
             this.taskId = taskId;
             this.attempt = attempt;
+            this.claim = claim;
             this.resolution = Objects.requireNonNull(resolution, "resolution");
         }
 
         /** Creates a completion for the claimed task. */
-        public static Completion of(long taskId, int attempt, Resolution resolution) {
-            return new Completion(taskId, attempt, resolution);
+        public static Completion of(ClaimedTask task, Resolution resolution) {
+            return new Completion(task.id(), task.attempt(), task.claim(), resolution);
+        }
+
+        /** Creates a completion for a claim this node holds, as the store records it. */
+        public static Completion of(ActiveClaim claim, Resolution resolution) {
+            return new Completion(claim.taskId(), claim.attempt(), claim.claim(), resolution);
+        }
+
+        /** Creates a completion for the claim of this task with this attempt and {@linkplain ClaimedTask#claim() claim number}. */
+        public static Completion of(long taskId, int attempt, int claim, Resolution resolution) {
+            return new Completion(taskId, attempt, claim, resolution);
         }
 
         /** The claimed task's id. */
@@ -1731,6 +1761,11 @@ public interface TaskStore {
             return attempt;
         }
 
+        /** The {@linkplain ClaimedTask#claim() claim number} it is fenced by. */
+        public int claim() {
+            return claim;
+        }
+
         /** Whether it finished or stays waiting in the queue. */
         public Resolution resolution() {
             return resolution;
@@ -1741,17 +1776,18 @@ public interface TaskStore {
             return other instanceof Completion that
                 && taskId == that.taskId
                 && attempt == that.attempt
+                && claim == that.claim
                 && resolution.equals(that.resolution);
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(taskId, attempt, resolution);
+            return Objects.hash(taskId, attempt, claim, resolution);
         }
 
         @Override
         public String toString() {
-            return "Completion[taskId=" + taskId + ", attempt=" + attempt + ", resolution=" + resolution + "]";
+            return "Completion[taskId=" + taskId + ", attempt=" + attempt + ", claim=" + claim + ", resolution=" + resolution + "]";
         }
     }
 
@@ -1906,7 +1942,9 @@ public interface TaskStore {
     /**
      * A task a node holds active, as the store records it: for releasing claims the node lost
      * track of, and for leaving an error on one whose handler outlived its deadline.
+     *
+     * @param claim the {@linkplain ClaimedTask#claim() claim number} its completion is fenced by
      */
-    record ActiveClaim(int topicId, long taskId, int attempt, Instant claimedAt) {
+    record ActiveClaim(int topicId, long taskId, int attempt, int claim, Instant claimedAt) {
     }
 }

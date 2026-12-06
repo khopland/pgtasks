@@ -171,7 +171,7 @@ final class SingleTableDesign implements Design {
             WHERE t.topic_id = 1 AND t.id = d.id AND t.attempt = d.attempt AND t.node_id = ? AND t.state = 'active'
             """)) {
             Array ids = connection.createArrayOf("bigint", claimed.stream().map(Claimed::id).toArray());
-            Array attempts = connection.createArrayOf("integer", claimed.stream().map(Claimed::attempt).toArray());
+            Array attempts = connection.createArrayOf("integer", claimed.stream().map(Claimed::fence).toArray());
             statement.setArray(1, ids);
             statement.setArray(2, attempts);
             statement.setInt(3, node);

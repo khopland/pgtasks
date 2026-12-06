@@ -62,7 +62,7 @@ public abstract class ExtensionDataTck extends StoreTck {
         ExtensionEntry first = put("pause", "orders", "paused");
         assertThat(first.key()).isEqualTo("orders");
         assertThat(first.value()).isEqualTo("paused");
-        assertThat(first.version()).isEqualTo(1);
+        assertThat(first.version()).isPositive();
         assertThat(first.updatedAt()).isNotNull();
         assertThat(first.expiresAt()).isNull();
         assertThat(get("pause", "orders")).contains(first);
@@ -70,7 +70,7 @@ public abstract class ExtensionDataTck extends StoreTck {
 
         fixture().advance(Duration.ofMinutes(1));
         ExtensionEntry second = put("pause", "orders", "paused again");
-        assertThat(second.version()).isEqualTo(2);
+        assertThat(second.version()).isGreaterThan(first.version());
         assertThat(second.updatedAt()).isAfter(first.updatedAt());
         assertThat(get("pause", "orders").map(ExtensionEntry::value)).contains("paused again");
 
@@ -81,26 +81,39 @@ public abstract class ExtensionDataTck extends StoreTck {
 
     @Test
     void a_write_at_a_version_succeeds_only_at_that_version() throws SQLException {
-        assertThat(put("quota", "north", "1", 0L)).as("absent, so version 0 matches").map(ExtensionEntry::version).contains(1L);
+        long first = put("quota", "north", "1", 0L).orElseThrow(() -> new AssertionError("absent, so version 0 matches")).version();
         assertThat(put("quota", "north", "1", 0L)).as("present now").isEmpty();
-        assertThat(put("quota", "north", "2", 1L)).map(ExtensionEntry::value).contains("2");
-        assertThat(put("quota", "north", "3", 1L)).as("someone wrote in between").isEmpty();
-        assertThat(put("quota", "south", "1", 4L)).as("absent, not at version 4").isEmpty();
+        assertThat(put("quota", "north", "2", first)).map(ExtensionEntry::value).contains("2");
+        assertThat(put("quota", "north", "3", first)).as("someone wrote in between").isEmpty();
+        assertThat(put("quota", "south", "1", first)).as("absent, not at that version").isEmpty();
         assertThat(get("quota", "north").map(ExtensionEntry::value)).contains("2");
     }
 
     @Test
     void an_entry_is_deleted_at_any_version_or_only_at_one() throws SQLException {
-        put("quota", "north", "1");
-        put("quota", "north", "2");
-        assertThat(delete("quota", "north", 1L)).isFalse();
-        assertThat(delete("quota", "north", 2L)).isTrue();
+        ExtensionEntry first = put("quota", "north", "1");
+        ExtensionEntry second = put("quota", "north", "2");
+        assertThat(delete("quota", "north", first.version())).isFalse();
+        assertThat(delete("quota", "north", second.version())).isTrue();
         assertThat(get("quota", "north")).isEmpty();
 
         put("quota", "north", "again");
-        assertThat(get("quota", "north").map(ExtensionEntry::version)).as("a new entry starts again at 1").contains(1L);
+        assertThat(get("quota", "north").map(ExtensionEntry::version)).as("a new entry never gets back a version it had")
+            .hasValueSatisfying(version -> assertThat(version).isGreaterThan(second.version()));
         assertThat(delete("quota", "north", null)).isTrue();
         assertThat(delete("quota", "north", null)).isFalse();
+    }
+
+    @Test
+    void a_write_at_a_version_read_before_a_delete_never_matches_the_entry_written_after_it() throws SQLException {
+        ExtensionEntry read = put("breaker", "open:orders", "opened at 10:00");
+        assertThat(delete("breaker", "open:orders", null)).isTrue();
+        ExtensionEntry reopened = put("breaker", "open:orders", "opened at 10:05");
+
+        assertThat(reopened.version()).isNotEqualTo(read.version());
+        assertThat(put("breaker", "open:orders", "opened at 10:00, probing", read.version())).as("written at what was read before the delete").isEmpty();
+        assertThat(delete("breaker", "open:orders", read.version())).isFalse();
+        assertThat(get("breaker", "open:orders")).contains(reopened);
     }
 
     @Test
@@ -168,13 +181,14 @@ public abstract class ExtensionDataTck extends StoreTck {
         assertThat(get("ttl", "short-a")).isEmpty();
         assertThat(getForUpdate("ttl", "short-a")).isEmpty();
         assertThat(keys("ttl", "", null, 10)).containsExactly("longer", "permanent");
-        assertThat(put("ttl", "short-a", "stale-cas", 1L, Duration.ofMinutes(5))).isEmpty();
-        assertThat(delete("ttl", "short-a", 1L)).isFalse();
+        assertThat(put("ttl", "short-a", "stale-cas", shortA.version(), Duration.ofMinutes(5))).isEmpty();
+        assertThat(delete("ttl", "short-a", shortA.version())).isFalse();
         assertThat(delete("ttl", "short-a", null)).isFalse();
 
-        // Inserting with version 0 replaces an expired row atomically and restarts version at 1.
+        // Inserting with version 0 replaces an expired row atomically, at a version it never had.
         ExtensionEntry recreated = put("ttl", "short-a", "fresh", 0L, Duration.ofMinutes(30)).orElseThrow();
-        assertThat(recreated.version()).isEqualTo(1L);
+        assertThat(recreated.version()).isGreaterThan(shortA.version());
+        assertThat(put("ttl", "short-a", "stale-cas", shortA.version(), Duration.ofMinutes(5))).as("a write at the expired entry's version").isEmpty();
         assertThat(recreated.value()).isEqualTo("fresh");
         assertThat(get("ttl", "short-a")).contains(recreated);
 

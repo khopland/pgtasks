@@ -213,7 +213,7 @@ final class TopicWorker<T> {
                 }
                 failures = 0;
                 if (!claimed.tasks().isEmpty()) {
-                    claimed.tasks().forEach(task -> core.held().put(task.id(), task.attempt()));
+                    claimed.tasks().forEach(task -> core.held().put(task.id(), task.claim()));
                     BatchRun<T> run = new BatchRun<>(this, core, claimed.tasks(), probing);
                     claimedTasks.addAndGet(claimed.tasks().size());
                     runningBatches.incrementAndGet();
