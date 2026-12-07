@@ -51,6 +51,14 @@
       <artifactId>pgtasks-engine</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- ModelInvariants: the soak run checks the properties of model/PgTasks.tla. -->
+    <dependency>
+      <groupId>io.github.khopland.pgtasks</groupId>
+      <artifactId>pgtasks-engine</artifactId>
+      <version>${project.version}</version>
+      <type>test-jar</type>
+      <scope>test</scope>
+    </dependency>
     <dependency>
       <groupId>io.github.khopland.pgtasks</groupId>
       <artifactId>pgtasks-rollup</artifactId>

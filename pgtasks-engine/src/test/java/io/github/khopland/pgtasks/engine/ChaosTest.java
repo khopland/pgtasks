@@ -15,8 +15,10 @@ import java.util.stream.IntStream;
 import io.github.khopland.pgtasks.Creation;
 import io.github.khopland.pgtasks.Decision;
 import io.github.khopland.pgtasks.Insertion;
+import io.github.khopland.pgtasks.Ordering;
 import io.github.khopland.pgtasks.TopicRef;
 import io.github.khopland.pgtasks.Work;
+import io.github.khopland.pgtasks.model.ModelInvariants;
 import io.github.khopland.pgtasks.postgres.PostgresTaskStore;
 import io.github.khopland.pgtasks.test.PostgresDatabase;
 import io.github.khopland.pgtasks.test.PostgresExtension;
@@ -32,7 +34,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * Chaos on real Postgres: nodes die mid-batch, freeze until they are presumed dead, or lose the
  * database. Every task must still complete exactly once: one committed child per parent, and no
- * task left behind.
+ * task left behind. And the properties model/PgTasks.tla checks must hold here too: the queue is
+ * sampled throughout, and no task, or identifier under a SINGULAR ordering, runs twice at once.
  */
 class ChaosTest {
 
@@ -46,15 +49,19 @@ class ChaosTest {
     private final List<TaskEngine> engines = new ArrayList<>();
     private final List<ChaosDataSource> pools = new ArrayList<>();
     private final Map<Long, AtomicInteger> executions = new ConcurrentHashMap<>();
+    private final ModelInvariants invariants = new ModelInvariants();
+    private Ordering ordering = Ordering.FIFO;
 
     @BeforeEach
     void setUp(PostgresDatabase database) throws Exception {
         this.database = database;
         new EngineFixture(database).createTopics(WORK.name(), CHILD.name());
+        invariants.sampleEvery(database.dataSource(), Duration.ofMillis(50));
     }
 
     @AfterEach
-    void tearDown() {
+    void tearDown() throws InterruptedException {
+        invariants.close();
         pools.forEach(ChaosDataSource::restore);
         engines.forEach(engine -> engine.stop(Duration.ofSeconds(5)));
         pools.forEach(ChaosDataSource::close);
@@ -73,27 +80,39 @@ class ChaosTest {
             .withNotifier(null);
         TaskEngine engine = new TaskEngine(new PostgresTaskStore(pool), settings, List.of(
             Topic.of(WORK, batch -> batch.decide(task -> {
-                executions.computeIfAbsent(task.id(), ignored -> new AtomicInteger()).incrementAndGet();
-                during.accept(task);
-                task.push(CHILD, task.identifier(), "from " + node);
-                return Decision.success();
-            })).with(TopicSettings.defaults().withBatchSize(10).withConcurrency(2).withPollInterval(Duration.ofMillis(200)))
+                try (ModelInvariants.Run ignored = invariants.run(task.task())) {
+                    executions.computeIfAbsent(task.id(), id -> new AtomicInteger()).incrementAndGet();
+                    during.accept(task);
+                    task.push(CHILD, task.identifier(), "from " + node);
+                    return Decision.success();
+                }
+            })).with(TopicSettings.defaults().withBatchSize(10).withConcurrency(2).withPollInterval(Duration.ofMillis(200))
+                .withOrdering(ordering))
         ));
         engines.add(engine);
         return engine.start();
     }
 
     private void push(TaskEngine engine, int count) {
+        push(engine, count, count);
+    }
+
+    private void push(TaskEngine engine, int count, int identifiers) {
         engine.tasks().independently().push(WORK, Insertion.APPEND,
-            IntStream.range(0, count).mapToObj(index -> Creation.of("t" + index, "x")).toList());
+            IntStream.range(0, count).mapToObj(index -> Creation.of("t" + index % identifiers, "x")).toList());
     }
 
     private long succeeded() {
         return database.count("SELECT count(*) FROM pgtasks.task_view WHERE topic = 'work' AND state = 'succeeded'");
     }
 
-    /** No task lost, none completed twice: every parent succeeded and has exactly one committed child. */
-    private void assertExactlyOnce(int count) {
+    /**
+     * No task lost, none completed twice: every parent succeeded and has exactly one committed
+     * child. And none of the model's properties broken.
+     */
+    private void assertExactlyOnce(int count) throws Exception {
+        invariants.sample(database.dataSource());
+        invariants.assertHeld();
         assertThat(succeeded()).as("succeeded tasks").isEqualTo(count);
         assertThat(database.count("SELECT count(*) FROM pgtasks.queue WHERE topic_id = (SELECT id FROM pgtasks.topic WHERE name = 'work')"))
             .as("unfinished tasks").isZero();
@@ -164,6 +183,43 @@ class ChaosTest {
         assertExactlyOnce(50);
         assertThat(database.count("SELECT count(*) FROM pgtasks.task_view WHERE topic = 'child' AND payload = 'from node-a' AND parent_id IN "
             + "(SELECT t.id FROM pgtasks.task t WHERE t.error->>'type' = 'expired')")).as("children from the stale batch").isZero();
+    }
+
+    /**
+     * Under SINGULAR_BY_IDENTIFIER, the frozen node holds an identifier's task until it is presumed
+     * dead. It fences itself first, and its handler stops, so the identifier's next task never runs
+     * beside it: what the model takes as HandlersStop.
+     */
+    @Test
+    void a_frozen_node_stops_its_handler_before_its_identifier_runs_elsewhere() throws Exception {
+        ordering = Ordering.SINGULAR_BY_IDENTIFIER;
+        invariants.singular(WORK.name());
+        ChaosDataSource frozen = pool("node-a");
+        AtomicBoolean pauseFirst = new AtomicBoolean(true);
+        CountDownLatch paused = new CountDownLatch(1);
+        AtomicBoolean interrupted = new AtomicBoolean();
+        TaskEngine nodeA = node("node-a", frozen, Duration.ofSeconds(2), task -> {
+            if (pauseFirst.getAndSet(false)) {
+                frozen.freeze();
+                paused.countDown();
+                try {
+                    new CountDownLatch(1).await(); // until the fence cancels the handler
+                } catch (InterruptedException e) {
+                    interrupted.set(true);
+                    Thread.currentThread().interrupt();
+                }
+            }
+        });
+        push(nodeA, 100, 5);
+        assertThat(paused.await(20, TimeUnit.SECONDS)).isTrue();
+        node("node-b", pool("node-b"), Duration.ofSeconds(2), task -> sleep(Duration.ofMillis(5)));
+
+        await("node B to finish everything, including the frozen node's identifier", Duration.ofSeconds(60), () -> succeeded() == 100);
+        frozen.restore();
+        sleep(Duration.ofSeconds(1));
+
+        assertThat(interrupted).as("the fence cancelled the frozen node's handler").isTrue();
+        assertExactlyOnce(100);
     }
 
     @Test

@@ -36,6 +36,7 @@ import io.github.khopland.pgtasks.Work;
 import io.github.khopland.pgtasks.circuitbreaker.CircuitBreaker;
 import io.github.khopland.pgtasks.engine.Retry;
 import io.github.khopland.pgtasks.engine.TaskEngine;
+import io.github.khopland.pgtasks.model.ModelInvariants;
 import io.github.khopland.pgtasks.rollup.Counts;
 import io.github.khopland.pgtasks.rollup.OutcomeRollup;
 
@@ -67,7 +68,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * rows, connections, heap after GC and threads, to {@code target/soak-results.md}, written as it
  * goes so a run that dies still leaves its numbers. At the end the producer stops, the queue
  * drains, and it checks: every work task succeeded, each has exactly one committed child, and
- * nothing is left in the queue or the dead letters.
+ * nothing is left in the queue or the dead letters. Throughout, it checks the properties
+ * model/PgTasks.tla has TLC check ({@link ModelInvariants}): the queue sampled every second, and
+ * no work task running twice at once.
  * <pre>
  * mvn -Pbenchmark -pl pgtasks-benchmark -am test -Dtest=SoakBenchmark -Dsurefire.failIfNoSpecifiedTests=false -Dbenchmark.soak=24h
  * </pre>
@@ -101,6 +104,7 @@ class SoakBenchmark {
     private final AtomicLong pushFailures = new AtomicLong();
     private final AtomicLong injectedFailures = new AtomicLong();
     private final Latencies latencies = new Latencies();
+    private final ModelInvariants invariants = new ModelInvariants();
     private final List<String> eventsThisMinute = new CopyOnWriteArrayList<>();
     private volatile boolean producing = true;
     private String jdbcUrl = "";
@@ -160,6 +164,7 @@ class SoakBenchmark {
             AtomicLong ephemeralHandled = new AtomicLong();
             AtomicLong syncHandled = new AtomicLong();
             AtomicLong auditHandled = new AtomicLong();
+            invariants.singular(SYNC.name()).sampleEvery(admin, Duration.ofSeconds(1));
             List<Node> cluster = new CopyOnWriteArrayList<>();
             java.util.function.Supplier<Node> spawn = () -> {
                 String name = "soak-v03-" + generation.incrementAndGet();
@@ -182,9 +187,11 @@ class SoakBenchmark {
                             o -> o.ephemeral().batchSize(50).concurrency(2)
                                 .set(CircuitBreaker.SCOPE, CircuitBreaker.Scope.CLUSTER))
                         .topic(SYNC, batch -> batch.decide(task -> {
-                            syncHandled.incrementAndGet();
-                            int seq = task.findPreviousOutput().map(Integer::parseInt).orElse(0) + 1;
-                            return Decision.success(Integer.toString(seq));
+                            try (ModelInvariants.Run ignored = invariants.run(task.task())) {
+                                syncHandled.incrementAndGet();
+                                int seq = task.findPreviousOutput().map(Integer::parseInt).orElse(0) + 1;
+                                return Decision.success(Integer.toString(seq));
+                            }
                         }), o -> o.ordering(Ordering.SINGULAR_BY_IDENTIFIER)
                             .keepLastOutput(true).ephemeral().batchSize(20).concurrency(2))
                         .eachTask(AUDIT, task -> auditHandled.incrementAndGet(),
@@ -274,6 +281,9 @@ class SoakBenchmark {
             assertThat(totals.getOrDefault(AUDIT.name(), Counts.ZERO).succeeded()).isGreaterThanOrEqualTo(auditPushed.get());
             assertThat(syncHandled.get()).isPositive();
             assertThat(auditHandled.get()).isGreaterThanOrEqualTo(auditPushed.get());
+            invariants.close();
+            invariants.sample(admin);
+            invariants.assertHeld();
         } finally {
             if (admin != null) {
                 admin.close();
@@ -292,6 +302,7 @@ class SoakBenchmark {
         for (int index = 0; index < NODES; index++) {
             nodes.add(startNode());
         }
+        invariants.sampleEvery(admin, Duration.ofSeconds(1));
         // Platform threads: on JDK 25 a virtual thread's timed sleep can wake seconds late (JDK-8370887),
         // which would make the load and the trouble less than they say.
         Thread producer = Thread.ofPlatform().name("soak-producer").start(this::produce);
@@ -322,6 +333,8 @@ class SoakBenchmark {
             node.engine.stop(Duration.ofSeconds(30));
             node.pool.close();
         }
+        invariants.close();
+        invariants.sample(admin);
 
         long work = count("SELECT count(*) FROM pgtasks.task WHERE topic_id = " + topicId(WORK));
         long succeeded = count("SELECT count(*) FROM pgtasks.task WHERE topic_id = " + topicId(WORK) + " AND outcome = 'succeeded'");
@@ -342,7 +355,9 @@ class SoakBenchmark {
         assertThat(succeeded).as("succeeded work tasks").isEqualTo(work);
         assertThat(children).as("children: exactly one per work task, however often it ran").isEqualTo(work);
         assertThat(parents).as("work tasks with a child").isEqualTo(work);
-        results.println("- Every check passed: nothing lost, nothing completed twice.");
+        invariants.assertHeld();
+        results.println("- Every check passed: nothing lost, nothing completed twice, and the model's properties held over "
+            + invariants.checked() + ".");
     }
 
     // --- nodes --------------------------------------------------------------------------------
@@ -369,14 +384,16 @@ class SoakBenchmark {
     }
 
     private void work(Work<String> task) throws InterruptedException {
-        latencies.add(Duration.between(task.task().createdAt(), Instant.now()).toMillis());
-        Thread.sleep(ThreadLocalRandom.current().nextInt(1, 10));
-        if (ThreadLocalRandom.current().nextDouble() < FAILURE_RATE) {
-            injectedFailures.incrementAndGet();
-            throw new IllegalStateException("Injected failure");
+        try (ModelInvariants.Run ignored = invariants.run(task.task())) {
+            latencies.add(Duration.between(task.task().createdAt(), Instant.now()).toMillis());
+            Thread.sleep(ThreadLocalRandom.current().nextInt(1, 10));
+            if (ThreadLocalRandom.current().nextDouble() < FAILURE_RATE) {
+                injectedFailures.incrementAndGet();
+                throw new IllegalStateException("Injected failure");
+            }
+            // Committed with the completion: one child per work task, however often the work runs.
+            task.push(CHILD, task.identifier(), "child");
         }
-        // Committed with the completion: one child per work task, however often the work runs.
-        task.push(CHILD, task.identifier(), "child");
     }
 
     private void produce() {

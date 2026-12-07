@@ -61,6 +61,21 @@ Each says on its `\* expect:` line what TLC must find.
 
 With the claim number as the fence, step 5 matches nothing and rolls back.
 
+## Where the tests check the same properties
+
+TLC covers every interleaving of a tiny cluster, with each transaction taken as atomic. The tests
+cover the real SQL, threads and clocks, on the same properties under the same names, through
+`ModelInvariants` (in the engine's test jar):
+
+| Test | What it checks |
+|---|---|
+| `ChaosTest` (engine, every build) | Samples the queue every 50 ms for `AttemptAtMostClaims` and `OneActivePerIdentifier`, and records every handler run for `OneRunningPerTask` and `OneRunningPerIdentifier`, while nodes are killed, frozen past their expiry or cut off. A SINGULAR freeze tests `HandlersStop` itself: the frozen node's handler must stop before its identifier runs elsewhere. |
+| `SoakBenchmark` (the soak workflow) | The same, every second, for hours of kills, freezes, outages and deploys. |
+| `CompletionTck` (both stores) | `AttemptFence.cfg`'s counterexample, step by step, must end with the stale release matching nothing. |
+
+Make a frozen handler in `ChaosTest` ignore its cancellation and `ModelInvariants` reports the
+overlap `LateHandlersOverlap.cfg` predicts.
+
 ## How the model maps to the code
 
 | Action | Code |
