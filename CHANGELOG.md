@@ -12,11 +12,11 @@ applies itself.
 - Pushing from SQL ([docs/sql.md](docs/sql.md)): `pgtasks.push(topic, identifier, payload, ...)`
   pushes a task from any transaction, from any language, psql, `pg_cron` or a trigger, with every
   option of a Java `Creation` as a named argument and all four insertions, under the same locks as
-  the Java store. It returns the task's id, or `NULL` for a duplicate dedup key, and registers the
-  topic if no node has. It is `SECURITY DEFINER`: a role that pushes needs EXECUTE on it and USAGE
+  the Java store. It returns the task's id, or `NULL` for a duplicate dedup key, and refuses a
+  topic nobody registered, as a JVM push does. It is `SECURITY DEFINER`: a role that pushes needs EXECUTE on it and USAGE
   on the schema, no rights on the tables. EXECUTE is revoked from `PUBLIC`.
 - `pgtasks.create_trigger(table, topic, ...)` turns a table's inserts, updates or deletes into
-  tasks in the same commit: identifier from the primary key or a named column, the row as a JSON
+  tasks in the same commit, and registers the topic: identifier from the primary key or a named column, the row as a JSON
   payload, the headers `pgtasks-table` and `pgtasks-operation`, an optional `WHEN` condition.
   `pgtasks.drop_trigger(table, topic)` removes it.
 - Repeatable schema files `R__push.sql` and `R__push_trigger.sql`; the schema version stays 4.

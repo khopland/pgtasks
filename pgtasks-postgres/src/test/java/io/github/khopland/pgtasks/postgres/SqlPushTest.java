@@ -19,6 +19,7 @@ import io.github.khopland.pgtasks.test.PostgresDatabase;
 import io.github.khopland.pgtasks.test.PostgresExtension;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
@@ -32,6 +33,11 @@ class SqlPushTest {
     static PostgresExtension postgres = PostgresStoreFixture.extension();
 
     private final List<AutoCloseable> open = new ArrayList<>();
+
+    @BeforeEach
+    void topics(PostgresDatabase database) {
+        database.execute("SELECT pgtasks.create_topic('orders'); SELECT pgtasks.create_topic('from-sql')");
+    }
 
     @AfterEach
     void close() throws Exception {
@@ -94,19 +100,26 @@ class SqlPushTest {
     }
 
     @Test
-    void registers_the_topic_and_wakes_workers_at_commit(PostgresDatabase database) throws SQLException {
+    void wakes_workers_at_commit(PostgresDatabase database) throws SQLException {
         try (Connection listener = database.connect(); Statement listen = listener.createStatement()) {
             listen.execute("LISTEN pgtasks_ready");
-            long id = push(database, "'new-topic', 'a', 'hello'");
+            long id = push(database, "'orders', 'a', 'hello'");
 
-            assertThat(database.rows("SELECT name FROM pgtasks.topic")).containsExactly(List.of("new-topic"));
-            assertThat(states(database, "new-topic")).containsExactly(List.of("a", "hello", "ready"));
+            assertThat(states(database, "orders")).containsExactly(List.of("a", "hello", "ready"));
             assertThat(database.count("SELECT task_id FROM pgtasks.queue")).isEqualTo(id);
             listen.execute("SELECT 1");
             var notifications = listener.unwrap(org.postgresql.PGConnection.class).getNotifications(5_000);
             assertThat(notifications).extracting(org.postgresql.PGNotification::getParameter)
-                .containsExactly(String.valueOf(database.count("SELECT id FROM pgtasks.topic")));
+                .containsExactly(String.valueOf(database.count("SELECT id FROM pgtasks.topic WHERE name = 'orders'")));
         }
+    }
+
+    @Test
+    void refuses_a_topic_nobody_registered(PostgresDatabase database) {
+        assertThatThrownBy(() -> push(database, "'ordrs', 'a'"))
+            .hasStackTraceContaining("Unknown topic 'ordrs'. Topics are created when the engine that processes them starts, "
+                + "or explicitly with pgtasks.create_topic(); a push never creates one.");
+        assertThat(database.count("SELECT count(*) FROM pgtasks.topic WHERE name = 'ordrs'")).isZero();
     }
 
     @Test

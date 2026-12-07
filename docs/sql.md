@@ -60,8 +60,9 @@ Jackson codec that is JSON, such as `jsonb_build_object('invoice', 42)::text`; f
 store: a SQL push and a JVM push of the same identifier, other than `append`, wait for each other.
 Push several identifiers from one transaction in the same order everywhere, as with Java.
 
-**The topic** is registered if no node has registered it yet, so a producer can start before the
-first worker. Tasks wait until a node with a handler for the topic runs.
+**The topic** must be registered: by a node that runs it, by `pgtasks.create_trigger`, or with
+`SELECT pgtasks.create_topic('invoice.send')`. An unknown topic fails the push, as in Java, so a
+misspelt topic doesn't queue tasks that nobody runs.
 
 **What doesn't run:** the engine's push hooks, such as fan-in or a quota extension, the push
 metrics and tracing, and `maxPayloadLength` live in the JVM, so a SQL push skips them.
@@ -114,7 +115,7 @@ SELECT pgtasks.create_trigger('orders', 'order.paid',
 | `insertion` | `'append'` | As for `pgtasks.push`. |
 | `condition` | none | A trigger `WHEN` condition over `NEW` and `OLD`. |
 
-It makes one row-level `AFTER` trigger per table and topic, named `pgtasks_<topic>`, and returns
+It registers the topic and makes one row-level `AFTER` trigger per table and topic, named `pgtasks_<topic>`, and returns
 its name. Calling it again for the same table and topic replaces the trigger. To remove it:
 
 ```sql

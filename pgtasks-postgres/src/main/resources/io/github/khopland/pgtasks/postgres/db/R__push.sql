@@ -15,7 +15,8 @@
 -- Returns the task's id: the new task's, or for coalesce the waiting task that took the payload.
 -- NULL when the dedup key belongs to an unfinished task already (Pushed.Status.DUPLICATE).
 --
--- Registers the topic if no node has yet. Non-append insertions take the same advisory locks as
+-- Refuses a topic no node or create_topic has registered, as a JVM push does, so a misspelt topic
+-- fails instead of queueing tasks nobody runs. Non-append insertions take the same advisory locks as
 -- the Java store, so they serialize with JVM producers of the same identifiers. Push hooks of the
 -- engine's extensions, such as fan-in or a quota, don't run: they live in the JVM.
 --
@@ -101,7 +102,11 @@ BEGIN
         SELECT jsonb_object_agg(h.key, h.value #>> '{}') INTO v_headers FROM jsonb_each(push.headers) AS h;
     END IF;
 
-    v_topic := ${pgtasks_schema}.create_topic(push.topic);
+    SELECT tp.id INTO v_topic FROM ${pgtasks_schema}.topic tp WHERE tp.name = push.topic;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Unknown topic ''%''. Topics are created when the engine that processes them starts, or explicitly with %.create_topic(); a push never creates one.',
+            push.topic, '${pgtasks_schema}' USING ERRCODE = 'undefined_object';
+    END IF;
 
     IF coalesce(push.suspended, false) THEN
         v_state := 'suspended';

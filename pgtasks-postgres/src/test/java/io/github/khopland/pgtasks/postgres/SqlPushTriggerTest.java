@@ -51,6 +51,7 @@ class SqlPushTriggerTest {
     void an_insert_becomes_a_task_with_the_row_as_its_payload(PostgresDatabase database) {
         assertThat(database.rows(sql("SELECT pgtasks.create_trigger('orders', 'order.created')")))
             .containsExactly(List.of(schema + "_order.created"));
+        assertThat(database.rows(sql("SELECT name FROM pgtasks.topic"))).as("registered").containsExactly(List.of("order.created"));
 
         database.execute("INSERT INTO orders (id, status, customer) VALUES (1, 'new', 'ada'), (2, 'new', 'bob')");
 

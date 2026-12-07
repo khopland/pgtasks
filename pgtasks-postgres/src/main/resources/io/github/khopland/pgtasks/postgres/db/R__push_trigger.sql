@@ -11,11 +11,11 @@
 -- (the old row for a delete), with payload type "json", so a Jackson codec reads it as a record of
 -- the table's columns. The headers pgtasks-table and pgtasks-operation say where it came from.
 --
--- create_trigger makes or replaces one row-level AFTER trigger per table and topic, named after
--- the topic, so calling it again changes it. It runs with the caller's rights, since making a
--- trigger takes owning the table, and with the caller's search_path, which reads the condition.
--- The trigger pushes with the rights of whoever writes the row, so those roles need EXECUTE on
--- pgtasks.push. Repeatable: re-applied whenever this file changes.
+-- create_trigger registers the topic and makes or replaces one row-level AFTER trigger per table
+-- and topic, named after the topic, so calling it again changes it. It runs with the caller's
+-- rights, since making a trigger takes owning the table, and with the caller's search_path, which
+-- reads the condition. The trigger pushes with the rights of whoever writes the row, so those roles
+-- need EXECUTE on pgtasks.push. Repeatable: re-applied whenever this file changes.
 
 CREATE OR REPLACE FUNCTION ${pgtasks_schema}.push_row()
 RETURNS trigger
@@ -92,6 +92,7 @@ BEGIN
         RAISE EXCEPTION '% has no column %', create_trigger.table_name, v_identifier USING ERRCODE = 'undefined_column';
     END IF;
 
+    PERFORM ${pgtasks_schema}.create_topic(create_trigger.topic);
     v_name := ${pgtasks_schema}.trigger_name(create_trigger.topic);
     EXECUTE format('CREATE OR REPLACE TRIGGER %I AFTER %s ON %s FOR EACH ROW %s EXECUTE FUNCTION %I.push_row(%L, %L, %L)',
         v_name, array_to_string(v_events, ' OR '), create_trigger.table_name,
