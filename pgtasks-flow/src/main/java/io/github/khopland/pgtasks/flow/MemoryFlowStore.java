@@ -28,6 +28,8 @@ final class MemoryFlowStore implements FlowStore {
     private final Map<Long, TreeMap<String, EventView>> events = new HashMap<>();
     /** Each run's signals, oldest first. */
     private final Map<Long, List<StoredSignal>> signals = new HashMap<>();
+    /** Each run's published values by key. */
+    private final Map<Long, Map<String, Value>> states = new HashMap<>();
     private long lastId;
     private long lastSignalId;
 
@@ -65,7 +67,7 @@ final class MemoryFlowStore implements FlowStore {
         }
         long id = ++lastId;
         runs.put(id, new RunView(id, run.workflow(), run.key(), run.version(), RunStatus.PENDING, 0, run.input(), null, null, 0, null, null,
-            null, run.deadline(), now, now, null));
+            null, run.deadline(), run.parentRunId(), 0, now, now, null));
         byKey.put(key, id);
         transaction.onRollback(() -> {
             synchronized (this) {
@@ -73,6 +75,7 @@ final class MemoryFlowStore implements FlowStore {
                 byKey.remove(key);
                 events.remove(id);
                 signals.remove(id);
+                states.remove(id);
             }
         });
         return true;
@@ -106,7 +109,8 @@ final class MemoryFlowStore implements FlowStore {
         int journalLength, @Nullable String waitingFor, @Nullable Instant wakeAt, @Nullable String cancelRequested, Instant updatedAt,
         @Nullable Instant finishedAt) {
         return new RunView(run.runId(), run.workflow(), run.runKey(), run.version(), status, activation, run.input(), output, error,
-            journalLength, waitingFor, wakeAt, cancelRequested, run.deadline(), run.createdAt(), updatedAt, finishedAt);
+            journalLength, waitingFor, wakeAt, cancelRequested, run.deadline(), run.parentRunId(), run.generation(), run.createdAt(), updatedAt,
+            finishedAt);
     }
 
     private void replace(StoreTransaction transaction, RunView before, RunView after) {
@@ -242,6 +246,69 @@ final class MemoryFlowStore implements FlowStore {
                 run.waitingFor(), run.wakeAt(), Objects.requireNonNull(reason, "reason"), now, run.finishedAt()));
         }
         return true;
+    }
+
+    @Override
+    public synchronized boolean adopt(StoreTransaction transaction, long runId, long parentRunId) {
+        RunView run = runs.get(runId);
+        if (run == null) {
+            return false;
+        }
+        if (run.parentRunId() != null) {
+            return run.parentRunId() == parentRunId;
+        }
+        replace(transaction, run, new RunView(run.runId(), run.workflow(), run.runKey(), run.version(), run.status(), run.activation(), run.input(),
+            run.output(), run.error(), run.journalLength(), run.waitingFor(), run.wakeAt(), run.cancelRequested(), run.deadline(), parentRunId,
+            run.generation(), run.createdAt(), run.updatedAt(), run.finishedAt()));
+        return true;
+    }
+
+    @Override
+    public synchronized List<RunView> children(StoreTransaction transaction, long parentRunId) {
+        return runs.values().stream().filter(run -> Objects.equals(run.parentRunId(), parentRunId) && !run.status().finished())
+            .sorted(Comparator.comparingLong(RunView::runId)).toList();
+    }
+
+    @Override
+    public synchronized boolean restart(StoreTransaction transaction, long runId, long activation, String input, Instant now) {
+        RunView run = runs.get(runId);
+        if (run == null || run.activation() != activation) {
+            return false;
+        }
+        TreeMap<String, EventView> journal = events.remove(runId);
+        if (journal != null) {
+            transaction.onRollback(() -> {
+                synchronized (this) {
+                    events.put(runId, journal);
+                }
+            });
+        }
+        replace(transaction, run, new RunView(run.runId(), run.workflow(), run.runKey(), run.version(), RunStatus.PENDING, run.activation(), input,
+            null, null, 0, null, null, run.cancelRequested(), run.deadline(), run.parentRunId(), run.generation() + 1, run.createdAt(), now, null));
+        return true;
+    }
+
+    @Override
+    public synchronized void publish(StoreTransaction transaction, long runId, String key, Value value, Instant now) {
+        Map<String, Value> state = states.computeIfAbsent(runId, id -> new HashMap<>());
+        Value before = state.put(key, value);
+        transaction.onRollback(() -> {
+            synchronized (this) {
+                Map<String, Value> current = states.get(runId);
+                if (current != null) {
+                    if (before == null) {
+                        current.remove(key);
+                    } else {
+                        current.put(key, before);
+                    }
+                }
+            }
+        });
+    }
+
+    @Override
+    public synchronized Optional<Value> state(StoreTransaction transaction, long runId, String key) {
+        return Optional.ofNullable(states.getOrDefault(runId, Map.of()).get(key));
     }
 
     /** For tests: every run's events, so a test can check nothing was journaled twice. */

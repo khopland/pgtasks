@@ -89,6 +89,19 @@ public final class RunHandle<O> {
         return output == null ? null : runner.context().codec(workflow.output()).decode(output);
     }
 
+    /**
+     * The value the run last published under this key ({@link Flow#publish}), decoded as this type;
+     * empty if it published none, or there's no such run.
+     */
+    public <T> Optional<T> query(String key, Class<T> type) {
+        java.util.Objects.requireNonNull(key, "key");
+        java.util.Objects.requireNonNull(type, "type");
+        return runner.context().transact("Querying run " + this, transaction -> {
+            Optional<RunView> run = runner.store().find(transaction, workflow.name(), this.key);
+            return run.isEmpty() ? Optional.<FlowStore.Value>empty() : runner.store().state(transaction, run.get().runId(), key);
+        }).map(value -> runner.context().codec(type).decode(value.text()));
+    }
+
     @Override
     public String toString() {
         return "run " + workflow + "/" + key;

@@ -926,4 +926,12 @@ and none is left over. Signals are kept in `flow_signal` and consumed oldest fir
 transaction that journals them; a dedup key keeps a redelivered webhook from signalling twice.
 `cancel` (or a workflow's `deadline`) makes the next call that would do new work throw
 `CancelledException` and ends the run `CANCELLED`; a cancel that arrives during an activation is
-reported by its next checkpoint. Children, compensation and the operator views come next.
+reported by its next checkpoint.
+
+Workflows compose: `child` runs another workflow as a child run (started in the checkpoint's
+transaction; it signals its parent when it finishes), `all` and `any` run branches in parallel on
+virtual threads with journal seqs of their own (`<seq>.<branch>.<n>`, so replay doesn't depend on
+which finished first), `onFailure` registers compensations that run as steps, last first, when the
+workflow fails or is cancelled, `continueAsNew` starts a long-lived run over with an empty journal,
+`version` lets code change under runs in flight, and `publish` keeps a value for
+`RunHandle.query`. Operator views come next.

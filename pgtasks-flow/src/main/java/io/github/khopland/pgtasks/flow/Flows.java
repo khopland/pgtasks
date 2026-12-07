@@ -155,7 +155,7 @@ public final class Flows implements Extension, FlowWriter {
 
     @Override
     public void install(ExtensionContext context) {
-        FlowRunner runner = new FlowRunner(context);
+        FlowRunner runner = new FlowRunner(context, workflows);
         runner.channel(context.channel(CHANNEL, runner::reload));
         // A run is written in the transaction that pushes its first driver task: the caller's.
         context.pushHook(push -> {
@@ -171,7 +171,7 @@ public final class Flows implements Extension, FlowWriter {
                     Duration deadline = registration.options().deadline();
                     runner.store().insert(push.transaction(), new FlowStore.NewRun(workflow, creation.identifier(),
                         registration.options().version(), (String) creation.payload(), registration.ref().input().getName(),
-                        deadline == null ? null : now.plus(deadline)), now);
+                        deadline == null ? null : now.plus(deadline), null), now);
                 }
                 String signal = headers.get(SIGNAL);
                 if (signal != null) {

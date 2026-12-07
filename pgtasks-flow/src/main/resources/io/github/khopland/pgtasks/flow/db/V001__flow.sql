@@ -5,7 +5,9 @@
 -- checkpoint it writes afterwards matches on that number, so an activation that lost its claim
 -- (a node paused past its expiry while another node took the run over) writes nothing more.
 -- A waiting run says what for and when it wakes up next; a run asked to stop says why in
--- `cancel_requested`, and one started with a deadline is cancelled once it passes.
+-- `cancel_requested`, and one started with a deadline is cancelled once it passes. A child run
+-- points at its parent, which it signals when it finishes; `generation` counts the times the run
+-- continued as new, its journal cleared and its input replaced.
 CREATE TABLE ${pgtasks_schema}.flow_run (
     run_id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     workflow         text COLLATE "C" NOT NULL,
@@ -22,6 +24,8 @@ CREATE TABLE ${pgtasks_schema}.flow_run (
     wake_at          timestamptz,
     cancel_requested text,
     deadline_at      timestamptz,
+    parent_run_id    bigint REFERENCES ${pgtasks_schema}.flow_run ON DELETE SET NULL,
+    generation       integer NOT NULL DEFAULT 0,
     created_at       timestamptz NOT NULL,
     updated_at       timestamptz NOT NULL,
     finished_at      timestamptz,
@@ -29,6 +33,7 @@ CREATE TABLE ${pgtasks_schema}.flow_run (
 );
 
 CREATE INDEX flow_run_status_idx ON ${pgtasks_schema}.flow_run (workflow, status, run_id DESC);
+CREATE INDEX flow_run_parent_idx ON ${pgtasks_schema}.flow_run (parent_run_id) WHERE parent_run_id IS NOT NULL;
 
 -- The journal: what each Flow call of a run returned or threw, in the order the code made them.
 CREATE TABLE ${pgtasks_schema}.flow_event (
@@ -62,3 +67,13 @@ CREATE TABLE ${pgtasks_schema}.flow_signal (
 );
 
 CREATE INDEX flow_signal_pending_idx ON ${pgtasks_schema}.flow_signal (run_id, name, signal_id) WHERE consumed_seq IS NULL;
+
+-- Values a run published for queries (`Flow.publish`, `RunHandle.query`): the latest per key.
+CREATE TABLE ${pgtasks_schema}.flow_state (
+    run_id     bigint NOT NULL REFERENCES ${pgtasks_schema}.flow_run ON DELETE CASCADE,
+    key        text COLLATE "C" NOT NULL,
+    value      text NOT NULL,
+    value_type text NOT NULL,
+    updated_at timestamptz NOT NULL,
+    PRIMARY KEY (run_id, key)
+);

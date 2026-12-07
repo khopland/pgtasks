@@ -56,6 +56,10 @@ class FlowStoreTest {
         return context.transact("journaling", work);
     }
 
+    private static Optional<FlowStore.Value> value(ExtensionContext context, ExtensionContext.Work<Optional<FlowStore.Value>> work) {
+        return context.transact("reading a value", work);
+    }
+
     private static int count(ExtensionContext context, ExtensionContext.Work<Integer> work) {
         return context.transact("counting", work);
     }
@@ -67,10 +71,10 @@ class FlowStoreTest {
     @EveryStore
     void a_run_is_added_once_per_workflow_and_key(TaskStore store) throws Exception {
         with(store, (context, flows) -> {
-            FlowStore.NewRun run = new FlowStore.NewRun("wf", "k", 3, "in", "java.lang.String", null);
+            FlowStore.NewRun run = new FlowStore.NewRun("wf", "k", 3, "in", "java.lang.String", null, null);
             assertThat(bool(context, tx -> flows.insert(tx, run, T))).isTrue();
             assertThat(bool(context, tx -> flows.insert(tx, run, T))).isFalse();
-            assertThat(bool(context, tx -> flows.insert(tx, new FlowStore.NewRun("wf", "k2", 1, null, null, null), T))).isTrue();
+            assertThat(bool(context, tx -> flows.insert(tx, new FlowStore.NewRun("wf", "k2", 1, null, null, null, null), T))).isTrue();
 
             RunView found = run(context, tx -> flows.find(tx, "wf", "k")).orElseThrow();
             assertThat(found).extracting(RunView::status, RunView::version, RunView::activation, RunView::input, RunView::journalLength)
@@ -87,7 +91,7 @@ class FlowStoreTest {
     void a_rolled_back_transaction_leaves_nothing(TaskStore store) throws Exception {
         with(store, (context, flows) -> {
             assertThatThrownBy(() -> context.transact("insert and fail", tx -> {
-                flows.insert(tx, new FlowStore.NewRun("wf", "k", 1, null, null, null), T);
+                flows.insert(tx, new FlowStore.NewRun("wf", "k", 1, null, null, null, null), T);
                 long id = flows.find(tx, "wf", "k").orElseThrow().runId();
                 flows.activate(tx, "wf", "k", FlowRunner.ACTIVATABLE, T);
                 flows.append(tx, id, 1, event("1", 0), false, T);
@@ -95,7 +99,7 @@ class FlowStoreTest {
             })).hasMessage("roll back");
             assertThat(run(context, tx -> flows.find(tx, "wf", "k"))).isEmpty();
 
-            bool(context, tx -> flows.insert(tx, new FlowStore.NewRun("wf", "k", 1, null, null, null), T));
+            bool(context, tx -> flows.insert(tx, new FlowStore.NewRun("wf", "k", 1, null, null, null, null), T));
             long id = run(context, tx -> flows.find(tx, "wf", "k")).orElseThrow().runId();
             run(context, tx -> flows.activate(tx, "wf", "k", FlowRunner.ACTIVATABLE, T));
             assertThatThrownBy(() -> context.transact("append and fail", tx -> {
@@ -112,7 +116,7 @@ class FlowStoreTest {
     @EveryStore
     void each_activation_fences_out_the_ones_before_it(TaskStore store) throws Exception {
         with(store, (context, flows) -> {
-            bool(context, tx -> flows.insert(tx, new FlowStore.NewRun("wf", "k", 1, null, null, null), T));
+            bool(context, tx -> flows.insert(tx, new FlowStore.NewRun("wf", "k", 1, null, null, null, null), T));
             RunView first = run(context, tx -> flows.activate(tx, "wf", "k", FlowRunner.ACTIVATABLE, T)).orElseThrow();
             assertThat(first).extracting(RunView::activation, RunView::status).containsExactly(1L, RunStatus.RUNNING);
             assertThat(appended(context, tx -> flows.append(tx, first.runId(), 1, event("1", 0), false, T))).isEqualTo(FlowStore.Appended.WRITTEN);
@@ -139,7 +143,7 @@ class FlowStoreTest {
     @EveryStore
     void a_failed_step_is_journaled_with_its_error(TaskStore store) throws Exception {
         with(store, (context, flows) -> {
-            bool(context, tx -> flows.insert(tx, new FlowStore.NewRun("wf", "k", 1, null, null, null), T));
+            bool(context, tx -> flows.insert(tx, new FlowStore.NewRun("wf", "k", 1, null, null, null, null), T));
             RunView run = run(context, tx -> flows.activate(tx, "wf", "k", FlowRunner.ACTIVATABLE, T)).orElseThrow();
             EventView failed = new EventView("1", 0, "step", "charge", null, null, "java.lang.IllegalStateException", "declined", 3, T, T);
             appended(context, tx -> flows.append(tx, run.runId(), 1, failed, false, T));
@@ -152,7 +156,7 @@ class FlowStoreTest {
     void a_wait_is_journaled_in_place_and_the_run_says_what_it_waits_for(TaskStore store) throws Exception {
         with(store, (context, flows) -> {
             Instant deadline = T.plusSeconds(3600);
-            bool(context, tx -> flows.insert(tx, new FlowStore.NewRun("wf", "k", 1, null, null, deadline), T));
+            bool(context, tx -> flows.insert(tx, new FlowStore.NewRun("wf", "k", 1, null, null, deadline, null), T));
             RunView run = run(context, tx -> flows.activate(tx, "wf", "k", FlowRunner.ACTIVATABLE, T)).orElseThrow();
             assertThat(run.deadline()).isEqualTo(deadline);
             EventView waiting = new EventView("1", 0, "await", "approval", T.plusSeconds(60).toString(), null, null, null, 1, T, T);
@@ -178,7 +182,7 @@ class FlowStoreTest {
         with(store, (context, flows) -> {
             assertThat(bool(context, tx -> flows.signal(tx, "wf", "k", "approval", "early", "java.lang.String", null, T)))
                 .as("no such run").isFalse();
-            bool(context, tx -> flows.insert(tx, new FlowStore.NewRun("wf", "k", 1, null, null, null), T));
+            bool(context, tx -> flows.insert(tx, new FlowStore.NewRun("wf", "k", 1, null, null, null, null), T));
             long id = run(context, tx -> flows.find(tx, "wf", "k")).orElseThrow().runId();
             assertThat(bool(context, tx -> flows.signal(tx, "wf", "k", "approval", "first", "java.lang.String", "hook-1", T))).isTrue();
             assertThat(bool(context, tx -> flows.signal(tx, "wf", "k", "approval", "again", "java.lang.String", "hook-1", T))).isFalse();
@@ -208,7 +212,7 @@ class FlowStoreTest {
     void a_cancel_keeps_its_first_reason_and_skips_finished_runs(TaskStore store) throws Exception {
         with(store, (context, flows) -> {
             assertThat(bool(context, tx -> flows.cancel(tx, "wf", "k", "no run", T))).isFalse();
-            bool(context, tx -> flows.insert(tx, new FlowStore.NewRun("wf", "k", 1, null, null, null), T));
+            bool(context, tx -> flows.insert(tx, new FlowStore.NewRun("wf", "k", 1, null, null, null, null), T));
             assertThat(bool(context, tx -> flows.cancel(tx, "wf", "k", "customer asked", T))).isTrue();
             assertThat(bool(context, tx -> flows.cancel(tx, "wf", "k", "again", T))).isTrue();
             RunView run = run(context, tx -> flows.find(tx, "wf", "k")).orElseThrow();
@@ -218,6 +222,39 @@ class FlowStoreTest {
                 .as("a checkpoint tells the activation it was asked to stop").isEqualTo(FlowStore.Appended.CANCEL_REQUESTED);
             bool(context, tx -> flows.settle(tx, run.runId(), 1, RunStatus.CANCELLED, null, "cancelled", T));
             assertThat(bool(context, tx -> flows.cancel(tx, "wf", "k", "too late", T))).isFalse();
+        });
+    }
+
+    @EveryStore
+    void children_are_adopted_listed_and_a_restart_clears_the_journal_but_keeps_state(TaskStore store) throws Exception {
+        with(store, (context, flows) -> {
+            bool(context, tx -> flows.insert(tx, new FlowStore.NewRun("wf", "parent", 1, null, null, null, null), T));
+            long parent = run(context, tx -> flows.find(tx, "wf", "parent")).orElseThrow().runId();
+            bool(context, tx -> flows.insert(tx, new FlowStore.NewRun("wf", "child", 1, "in", null, null, parent), T));
+            bool(context, tx -> flows.insert(tx, new FlowStore.NewRun("wf", "orphan", 1, null, null, null, null), T));
+            long orphan = run(context, tx -> flows.find(tx, "wf", "orphan")).orElseThrow().runId();
+            assertThat(bool(context, tx -> flows.adopt(tx, orphan, parent))).isTrue();
+            assertThat(bool(context, tx -> flows.adopt(tx, orphan, parent))).as("already ours").isTrue();
+            assertThat(bool(context, tx -> flows.adopt(tx, orphan, orphan))).as("another's").isFalse();
+            assertThat(runs(context, tx -> flows.children(tx, parent))).extracting(RunView::runKey).containsExactly("child", "orphan");
+
+            RunView child = run(context, tx -> flows.activate(tx, "wf", "child", FlowRunner.ACTIVATABLE, T)).orElseThrow();
+            assertThat(child.parentRunId()).isEqualTo(parent);
+            appended(context, tx -> flows.append(tx, child.runId(), 1, event("1", 0), false, T));
+            context.transact("publish", tx -> {
+                flows.publish(tx, child.runId(), "progress", new FlowStore.Value("1", "java.lang.Integer"), T);
+                flows.publish(tx, child.runId(), "progress", new FlowStore.Value("2", "java.lang.Integer"), T);
+                return null;
+            });
+            assertThat(bool(context, tx -> flows.restart(tx, child.runId(), 0, "next", T))).as("fenced").isFalse();
+            assertThat(bool(context, tx -> flows.restart(tx, child.runId(), 1, "next", T))).isTrue();
+            RunView restarted = run(context, tx -> flows.find(tx, child.runId())).orElseThrow();
+            assertThat(restarted).extracting(RunView::status, RunView::input, RunView::journalLength, RunView::generation)
+                .containsExactly(RunStatus.PENDING, "next", 0, 1);
+            assertThat(events(context, tx -> flows.journal(tx, child.runId()))).isEmpty();
+            assertThat(value(context, tx -> flows.state(tx, child.runId(), "progress")))
+                .contains(new FlowStore.Value("2", "java.lang.Integer"));
+            assertThat(value(context, tx -> flows.state(tx, child.runId(), "nothing"))).isEmpty();
         });
     }
 }

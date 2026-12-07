@@ -3,6 +3,7 @@ package io.github.khopland.pgtasks.flow;
 import java.sql.Connection;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.Random;
 import java.util.UUID;
@@ -38,6 +39,13 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>Once the run is cancelled ({@link Flows#cancel}) or past its deadline, the first call that
  * would do new work throws {@link CancelledException}, and so does every call after it.
+ *
+ * <p>Composition: {@link #child} runs another workflow as a child run and waits for it;
+ * {@link #all} and {@link #any} run branches in parallel, each on a virtual thread of its own with
+ * its own part of the journal; {@link #onFailure} registers a compensation that runs, as a step, if
+ * the workflow fails or is cancelled after it; {@link #continueAsNew} starts the run over with a
+ * new input and an empty journal; {@link #version} lets code change under runs in flight; and
+ * {@link #publish} keeps a value for {@link RunHandle#query}.
  */
 public interface Flow {
 
@@ -108,6 +116,95 @@ public interface Flow {
      * call is made: empty then.
      */
     <T> Optional<T> await(SignalRef<T> signal, Duration timeout);
+
+    /**
+     * Starts a run of another workflow as this run's child, with this key, and returns a handle to
+     * await it with. The child starts in the checkpoint's transaction, so once; a key that has a
+     * run already gives that run, which becomes the child if it has no parent. When this run ends
+     * failed or cancelled, its unfinished children are cancelled.
+     *
+     * @throws IllegalArgumentException if the workflow isn't registered on this node
+     */
+    <I, O> ChildHandle<O> startChild(WorkflowRef<I, O> workflow, String key, I input);
+
+    /**
+     * Runs another workflow as a child and waits for its output: {@link #startChild} and
+     * {@link ChildHandle#result()}.
+     *
+     * @throws ChildFailedException if the child ended without completing
+     */
+    default <I, O> @Nullable O child(WorkflowRef<I, O> workflow, String key, I input) {
+        return startChild(workflow, key, input).result();
+    }
+
+    /**
+     * Runs the branches in parallel and returns their results, in the order of the branches. Each
+     * branch runs on a virtual thread of its own and may use this {@code Flow} there; its calls are
+     * journaled under the branch, so replay doesn't depend on which finished first. If a branch
+     * throws, the first by order is thrown once all have ended; if one waits, the run waits.
+     */
+    <R extends @Nullable Object> List<R> all(List<Branch<R>> branches) throws Exception;
+
+    /**
+     * Runs the branches in parallel and returns the result of the first to return: journaled, so
+     * the same on replay. The others are stopped at their next call. If every branch throws, the
+     * first by order is thrown; if none returned and one waits, the run waits.
+     */
+    <R extends @Nullable Object> R any(List<Branch<R>> branches) throws Exception;
+
+    /**
+     * Registers a compensation, to run if the workflow later throws or the run is cancelled:
+     * compensations run as steps named {@code undo <name>}, last registered first, then the run
+     * ends {@link RunStatus#FAILED} or {@link RunStatus#CANCELLED}. One that fails after its
+     * retries leaves the run {@link RunStatus#COMPENSATION_FAILED}.
+     */
+    void onFailure(String name, Step<?> compensation);
+
+    /** Like {@link #onFailure(String, Step)}, with these options for the compensation's step. */
+    void onFailure(String name, StepOptions options, Step<?> compensation);
+
+    /**
+     * Ends this run's journal and starts the run over with a new input, keeping its key, signals
+     * and published values: for a run that would otherwise journal without end, such as one that
+     * loops on a schedule. Never returns. Runs are limited to {@value #MAX_JOURNAL} journal events.
+     */
+    void continueAsNew(Object input);
+
+    /**
+     * Which version of a change this run takes, for changing code under runs in flight: a run
+     * that reaches the call for the first time journals {@code current}; one that journaled a
+     * version returns it; one that started before the call existed returns
+     * {@link #DEFAULT_VERSION}.
+     *
+     * <pre>{@code
+     * if (flow.version("fraud-check", Flow.DEFAULT_VERSION, 1) >= 1) {
+     *     flow.step("fraud check", () -> fraud.check(order));
+     * }
+     * }</pre>
+     *
+     * @throws NonDeterminismException if the run's version is below {@code minSupported}: this code
+     *                                 dropped the branch it took
+     */
+    int version(String changeId, int minSupported, int current);
+
+    /**
+     * Keeps a value under a key for {@link RunHandle#query}, in place of the one before:
+     * journaled, so written once.
+     */
+    void publish(String key, Object value);
+
+    /** What {@link #version} returns for a run that started before the call existed. */
+    int DEFAULT_VERSION = 0;
+
+    /** How many events a run's journal may hold; past 80 % a warning is logged. */
+    int MAX_JOURNAL = 10_000;
+
+    /** A branch of {@link #all} or {@link #any}. */
+    @FunctionalInterface
+    interface Branch<R extends @Nullable Object> {
+        /** Runs the branch, using the workflow's {@code Flow}. */
+        R run() throws Exception;
+    }
 
     /** Work run by {@link #step}. */
     @FunctionalInterface
