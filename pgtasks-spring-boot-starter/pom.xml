@@ -58,6 +58,12 @@
       <artifactId>pgtasks-feed</artifactId>
       <optional>true</optional>
     </dependency>
+    <!-- Workflows from WorkflowRegistration beans, and their metrics, when the app adds it. -->
+    <dependency>
+      <groupId>io.github.khopland.pgtasks</groupId>
+      <artifactId>pgtasks-flow</artifactId>
+      <optional>true</optional>
+    </dependency>
     <!-- pgtasks.store=memory, for local runs and tests; the app adds it. -->
     <dependency>
       <groupId>io.github.khopland.pgtasks</groupId>

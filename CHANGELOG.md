@@ -64,6 +64,24 @@ applies itself.
   `WorkflowRegistration.Options.minRunVersion` let code change under runs in flight.
   `Flow.publish(key, value)` keeps a value (new table `flow_state`) that `RunHandle.query(key,
   type)` reads.
+- Operating workflows: the operator views `flows` (runs by status per workflow, and a topic status
+  for stuck runs), `flow-runs` (stuck, failed and unfinished runs, with Signal, Cancel, Terminate,
+  Retry and Skip compensation) and `flow-journal` (a run's journal as a timeline).
+  `Flows.terminate(runId, reason)` ends a run `TERMINATED` without compensating; `retry(runId)`
+  runs a `STUCK` run again (its dead-lettered driver task discarded) or a `FAILED` /
+  `COMPENSATION_FAILED` one from the step that failed; `skipCompensation(runId)` goes on as if the
+  failed compensation succeeded; `counts()` counts runs by workflow and status. The leader's job
+  `flow-retention` deletes finished runs after the per-topic setting `flow.retention` (30 days;
+  `flows.retention-interval`, hourly). `Flows.listener(FlowListener)` is told of activations, steps
+  and status changes. `FlowTester.replay(workflow, run, journal)` replays an exported journal
+  through the code without doing new work, throwing if it no longer matches.
+- `pgtasks-micrometer`: `FlowMetrics`, with `pgtasks.flow.runs`, `pgtasks.flow.run.duration`,
+  `pgtasks.flow.step.duration`, `pgtasks.flow.step.failures`, `pgtasks.flow.replay.events`, and the
+  gauges `pgtasks.flow.waiting` and `pgtasks.flow.needs.operator`. The alert rules add
+  `PgtasksFlowNeedsOperator` and `PgtasksFlowStepsFailing`.
+- Spring Boot starter: `TaskFlowsAutoConfiguration` makes a `Flows` bean of every
+  `WorkflowRegistration` bean, and `FlowMetrics` with a meter registry; flow settings are topic
+  properties, as `pgtasks.topics.flow.<name>.flow.retention`.
 - `ExtensionContext.codec(type)`: the engine's codec for a type outside any topic.
 
 ## [0.4.0] - 2026-12-07

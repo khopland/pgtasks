@@ -257,4 +257,52 @@ class FlowStoreTest {
             assertThat(value(context, tx -> flows.state(tx, child.runId(), "nothing"))).isEmpty();
         });
     }
+
+    @EveryStore
+    void operators_terminate_and_reopen_runs_and_finished_runs_are_counted_and_purged(TaskStore store) throws Exception {
+        with(store, (context, flows) -> {
+            for (String key : List.of("a", "b", "c")) {
+                bool(context, tx -> flows.insert(tx, new FlowStore.NewRun("wf", key, 1, null, null, null, null), T));
+            }
+            RunView a = run(context, tx -> flows.activate(tx, "wf", "a", FlowRunner.ACTIVATABLE, T)).orElseThrow();
+            appended(context, tx -> flows.append(tx, a.runId(), 1, event("1", 0), false, T));
+            EventView failed = new EventView("2", 1, "step", "charge", null, null, "java.lang.IllegalStateException", "declined", 3, T, T);
+            appended(context, tx -> flows.append(tx, a.runId(), 1, failed, false, T));
+            bool(context, tx -> flows.settle(tx, a.runId(), 1, RunStatus.FAILED, null, "declined", T));
+
+            Instant later = T.plusSeconds(60);
+            assertThat(run(context, tx -> flows.reopen(tx, a.runId(), Set.of(RunStatus.STUCK), Set.of("2"), null, later)))
+                .as("not in that status").isEmpty();
+            RunView before = run(context, tx -> flows.reopen(tx, a.runId(), Set.of(RunStatus.FAILED), Set.of("2"), null, later)).orElseThrow();
+            assertThat(before.status()).isEqualTo(RunStatus.FAILED);
+            RunView reopened = run(context, tx -> flows.find(tx, a.runId())).orElseThrow();
+            assertThat(reopened).extracting(RunView::status, RunView::activation, RunView::error, RunView::finishedAt, RunView::journalLength)
+                .containsExactly(RunStatus.PENDING, 2L, null, null, 1);
+            assertThat(bool(context, tx -> flows.fence(tx, a.runId(), 1))).as("the activation before is fenced out").isFalse();
+            assertThat(events(context, tx -> flows.journal(tx, a.runId()))).containsExactly(event("1", 0));
+
+            EventView skipped = new EventView("1", 0, "step", "s1", null, null, null, null, 1, T, later);
+            run(context, tx -> flows.reopen(tx, a.runId(), Set.of(RunStatus.PENDING), Set.of(), skipped, later));
+            assertThat(events(context, tx -> flows.journal(tx, a.runId()))).as("replaced in place").containsExactly(skipped);
+
+            RunView b = run(context, tx -> flows.find(tx, "wf", "b")).orElseThrow();
+            assertThat(run(context, tx -> flows.terminate(tx, b.runId(), "by hand", later))).isPresent();
+            assertThat(run(context, tx -> flows.terminate(tx, b.runId(), "again", later))).as("finished").isEmpty();
+            assertThat(run(context, tx -> flows.find(tx, b.runId())).orElseThrow())
+                .extracting(RunView::status, RunView::error, RunView::finishedAt, RunView::activation)
+                .containsExactly(RunStatus.TERMINATED, "by hand", later, 1L);
+
+            List<FlowStore.StatusCount> counts = context.transact("counting", tx -> flows.counts(tx));
+            assertThat(counts).extracting(FlowStore.StatusCount::status, FlowStore.StatusCount::runs)
+                .containsExactlyInAnyOrder(org.assertj.core.groups.Tuple.tuple(RunStatus.PENDING, 2L),
+                    org.assertj.core.groups.Tuple.tuple(RunStatus.TERMINATED, 1L));
+
+            assertThat(count(context, tx -> flows.purge(tx, "wf", later, 10))).as("not before").isZero();
+            assertThat(count(context, tx -> flows.purge(tx, "other", later.plusSeconds(1), 10))).isZero();
+            assertThat(count(context, tx -> flows.purge(tx, "wf", later.plusSeconds(1), 10))).isEqualTo(1);
+            assertThat(run(context, tx -> flows.find(tx, b.runId()))).isEmpty();
+            assertThat(run(context, tx -> flows.find(tx, "wf", "b"))).isEmpty();
+            assertThat(run(context, tx -> flows.find(tx, a.runId()))).as("unfinished runs are kept").isPresent();
+        });
+    }
 }

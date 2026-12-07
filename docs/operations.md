@@ -458,6 +458,9 @@ which can close it, and as the warning each node logs when one opens.
 With [`pgtasks-feed`](extensions.md#feeds), each feed has gauges, a health indicator and views of
 its own; see [Feeds](#feeds).
 
+With [`pgtasks-flow`](extensions.md#durable-workflows-incubating), workflows have metrics and views
+of their own; see [Workflows](#workflows).
+
 With [`pgtasks-rate-limit`](extensions.md#shipped-extensions), `ClusterRateLimit` exposes the
 `rate-limit` view in the endpoint (`GET /actuator/tasks/extensions/rate-limit`) and dashboard,
 listing every limited or overridden topic with its mode (`sliding` or `strict`), effective limit,
@@ -739,6 +742,64 @@ pgtasks:
     feed.orders: { feed.page-size: 500, feed.poll-interval: 200ms, concurrency: 8 }
   extensions:
     feeds.keeper-interval: 30s
+```
+
+## Workflows
+
+A workflow ([`pgtasks-flow`](extensions.md#durable-workflows-incubating)) is driven through a topic
+of its own, `flow.<name>`, one driver task per run, so its activations show on the dashboard like
+any topic's tasks: a store failure during one is a failing task, a run whose code no longer
+matches its journal is a dead letter. Runs themselves are in three views:
+
+- `flows`: each workflow's runs by status (completed ones aside), and on the topic of a workflow
+  with runs stuck or whose compensation failed, "N stuck" or "N compensation failed".
+- `flow-runs`: stuck, failed, compensating, running, waiting and pending runs, the newest 25 of
+  each, with what they wait for and their error. Signal sends a run a signal, its payload as the
+  signal's codec reads it (JSON with Jackson); Cancel ends it cancelled, compensated; Terminate
+  ends it at once, without compensating; Retry runs a stuck run again once its code is fixed (its
+  dead letter is discarded) or a failed one from the step that failed, which runs again with
+  everything after it, compensations included; Skip compensation goes on as if the failed
+  compensation succeeded, once you've undone by hand what it was to undo. Journal shows the run in:
+- `flow-journal`: the run's journal, call by call: what each step returned or threw, how many
+  attempts, when.
+
+The same actions are `Flows.terminate`, `retry` and `skipCompensation`, for a runbook in code.
+
+```bash
+# Retry run 4711 after deploying the fix
+curl -u ops:ops -H 'Content-Type: application/json' localhost:8080/actuator/tasks/extensions/flow-runs/retry -d '{"key": "4711"}'
+```
+
+Before deploying a change to a workflow, replay runs in flight through it: export them with
+`Flows.run(id)` and `Flows.journal(id)` (records, to keep as JSON), and `FlowTester.replay` them in
+a test. It throws if the code no longer matches a journal, where the run would get stuck.
+
+With a meter registry, `FlowMetrics` (from `pgtasks-micrometer`; the starter binds it) adds:
+
+| Metric | In Prometheus | What |
+|---|---|---|
+| `pgtasks.flow.runs{workflow,status}` | `pgtasks_flow_runs_total` | Runs that ended, or need an operator |
+| `pgtasks.flow.run.duration{workflow,status}` | `pgtasks_flow_run_duration_seconds` | From a run's start to its end |
+| `pgtasks.flow.step.duration{workflow,step,outcome}` | `pgtasks_flow_step_duration_seconds` | From a step's first attempt to its journaling |
+| `pgtasks.flow.step.failures{workflow,step}` | `pgtasks_flow_step_failures_total` | Steps that failed after their last attempt |
+| `pgtasks.flow.replay.events{workflow}` | `pgtasks_flow_replay_events` | Journal events each activation replayed |
+| `pgtasks.flow.waiting{workflow}` | `pgtasks_flow_waiting` | Runs waiting for a time, a signal or a child |
+| `pgtasks.flow.needs.operator{workflow}` | `pgtasks_flow_needs_operator` | Runs stuck or whose compensation failed |
+
+The two gauges are read from the store at most every 10 seconds, the same on every node; the rest
+are each node's own. [`pgtasks-alerts.yml`](monitoring/pgtasks-alerts.yml) alerts on runs that
+need an operator for 5 minutes, and on a step that keeps failing.
+
+Finished runs are kept 30 days, then the leader's `flow-retention` job deletes them with their
+journals; stuck runs and failed compensations aren't finished, and stay until someone acts. Both
+are settings:
+
+```yaml
+pgtasks:
+  topics:
+    flow.order: { flow.retention: 7d, concurrency: 16 }
+  extensions:
+    flows.retention-interval: 15m
 ```
 
 ## Retention, ephemeral topics, and partitioned history

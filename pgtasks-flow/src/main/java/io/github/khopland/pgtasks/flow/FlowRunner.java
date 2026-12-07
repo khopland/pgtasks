@@ -17,6 +17,7 @@ import io.github.khopland.pgtasks.Decision;
 import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.TopicRef;
 import io.github.khopland.pgtasks.Work;
+import io.github.khopland.pgtasks.admin.TaskQuery;
 import io.github.khopland.pgtasks.engine.extension.ExtensionContext;
 import io.github.khopland.pgtasks.spi.StoreTransaction;
 
@@ -42,10 +43,23 @@ final class FlowRunner {
     private final Map<String, Integer> crashes = new ConcurrentHashMap<>();
 
     private final Map<String, WorkflowRegistration<?, ?>> workflows;
+    private final List<FlowListener> listeners;
 
-    FlowRunner(ExtensionContext context, Map<String, WorkflowRegistration<?, ?>> workflows) {
+    FlowRunner(ExtensionContext context, Map<String, WorkflowRegistration<?, ?>> workflows, List<FlowListener> listeners) {
         this.context = context;
         this.workflows = workflows;
+        this.listeners = listeners;
+    }
+
+    /** Tells each listener, logging what one throws. */
+    void tell(java.util.function.Consumer<FlowListener> what) {
+        for (FlowListener listener : listeners) {
+            try {
+                what.accept(listener);
+            } catch (RuntimeException e) {
+                LOGGER.warn("Flow listener {} threw", listener, e);
+            }
+        }
     }
 
     ExtensionContext context() {
@@ -100,8 +114,14 @@ final class FlowRunner {
             return waits(run, "a node that runs version " + run.version() + " of " + ref.name(), now().plus(VERSION_RECHECK));
         }
         int crashAfter = run.activation() == 1 ? crashes.getOrDefault(id(ref.name(), key), 0) : 0;
+        tell(listener -> listener.activated(run, loaded.journal().size()));
         Activation flow = new Activation(this, run, loaded.journal(), registration.workflow().getClass().getClassLoader(), crashAfter,
             cancelReason(run));
+        return activate(registration, flow, run);
+    }
+
+    private <I, O> Decision activate(WorkflowRegistration<I, O> registration, Activation flow, RunView run) {
+        WorkflowRef<I, O> ref = registration.ref();
         @Nullable String encoded;
         try {
             I decoded = context.codec(ref.input()).decode(Objects.requireNonNull(run.input(), "the run's input"));
@@ -244,13 +264,26 @@ final class FlowRunner {
      * parent; a run that ends without completing cancels its unfinished children.
      */
     private boolean settle(RunView run, RunStatus status, @Nullable String output, @Nullable String error) {
-        return context.transact("Settling run " + run.runId() + " as " + status.stored(), transaction -> {
-            if (!store().settle(transaction, run.runId(), run.activation(), status, output, error, now())) {
+        Instant now = now();
+        boolean ours = context.transact("Settling run " + run.runId() + " as " + status.stored(), transaction -> {
+            if (!store().settle(transaction, run.runId(), run.activation(), status, output, error, now)) {
                 return false;
             }
-            if (!status.finished()) {
-                return true;
+            if (status.finished()) {
+                ended(transaction, run, status, output, error);
             }
+            return true;
+        });
+        if (ours) {
+            tell(listener -> listener.settled(run, status, now));
+        }
+        return ours;
+    }
+
+    /** What a run's end sets off, in its transaction: its parent told, its children cancelled, its awaiters told. */
+    private void ended(StoreTransaction transaction, RunView run, RunStatus status, @Nullable String output, @Nullable String error)
+        throws Exception {
+        {
             Long parent = run.parentRunId();
             if (parent != null) {
                 toParent(transaction, run.workflow(), run.runKey(), parent, status, output, error, true);
@@ -267,8 +300,135 @@ final class FlowRunner {
                 String id = id(run.workflow(), run.runKey());
                 finished.send(transaction, id.length() > 4_000 ? "" : id);
             }
-            return true;
+        }
+    }
+
+    // --- what operators do
+
+    /** Sends a run a signal an operator typed: its payload as the signal's codec reads it, such as JSON. */
+    void signal(RunView run, String name, String payload, @Nullable String dedupKey) {
+        SignalRef.of(name, String.class);
+        context.transact("Signalling run " + run.runId(), transaction -> {
+            store().signal(transaction, run.workflow(), run.runKey(), name, payload, "operator", dedupKey, now());
+            wake(transaction, run.workflow(), run.runKey());
+            return null;
         });
+    }
+
+    /** Cancels a run for an operator, as {@link FlowWriter#cancel} does. */
+    void cancel(RunView run, String reason) {
+        context.transact("Cancelling run " + run.runId(), transaction -> {
+            store().cancel(transaction, run.workflow(), run.runKey(), Errors.cut(reason), now());
+            wake(transaction, run.workflow(), run.runKey());
+            return null;
+        });
+    }
+
+    /** Deletes the runs of a workflow that finished before this time, a batch at a time: how many. */
+    int purge(String workflow, Instant before) {
+        int purged = 0;
+        while (true) {
+            int batch = context.transact("Purging finished runs of " + workflow, transaction -> store().purge(transaction, workflow, before, PURGE_BATCH));
+            purged += batch;
+            if (batch < PURGE_BATCH) {
+                return purged;
+            }
+        }
+    }
+
+    private static final int PURGE_BATCH = 500;
+
+    /**
+     * Ends an unfinished run {@link RunStatus#TERMINATED} at once, without compensating: an
+     * activation running it is fenced out and writes nothing more, a step running now finishes
+     * but isn't journaled. Its parent is told, its children are cancelled.
+     *
+     * @return the run as it was, or empty if there's no unfinished run with this id
+     */
+    Optional<RunView> terminate(long runId, String reason) {
+        Instant now = now();
+        String error = Errors.cut("Terminated by an operator: " + reason);
+        Optional<RunView> before = context.transact("Terminating run " + runId, transaction -> {
+            Optional<RunView> run = store().terminate(transaction, runId, error, now);
+            if (run.isPresent()) {
+                ended(transaction, run.get(), RunStatus.TERMINATED, null, error);
+            }
+            return run;
+        });
+        before.ifPresent(run -> tell(listener -> listener.settled(run, RunStatus.TERMINATED, now)));
+        return before;
+    }
+
+    /**
+     * Runs a run again from its journal: a {@link RunStatus#STUCK} run once its code is fixed, a
+     * {@link RunStatus#FAILED} or {@link RunStatus#COMPENSATION_FAILED} one from the step that
+     * failed, which is forgotten with everything journaled after it.
+     *
+     * @return the run as it was
+     * @throws IllegalStateException if the run isn't in one of these statuses, or failed without a failed step
+     */
+    RunView retry(long runId) {
+        return reopen(runId, "Retrying", Set.of(RunStatus.STUCK, RunStatus.FAILED, RunStatus.COMPENSATION_FAILED), (run, journal) -> {
+            if (run.status() == RunStatus.STUCK) {
+                return new Reopening(Set.of(), null);
+            }
+            EventView failed = lastFailed(run, journal);
+            Set<String> forget = new java.util.HashSet<>();
+            journal.stream().filter(event -> event.ordinal() >= failed.ordinal()).forEach(event -> forget.add(event.seq()));
+            return new Reopening(forget, null);
+        });
+    }
+
+    /**
+     * Goes on with a {@link RunStatus#COMPENSATION_FAILED} run's other compensations as if the one
+     * that failed had succeeded: the operator undid by hand what it was to undo.
+     *
+     * @return the run as it was
+     * @throws IllegalStateException if the run isn't {@link RunStatus#COMPENSATION_FAILED}, or no compensation step failed
+     */
+    RunView skipCompensation(long runId) {
+        return reopen(runId, "Skipping the failed compensation of", Set.of(RunStatus.COMPENSATION_FAILED), (run, journal) -> {
+            EventView failed = lastFailed(run, journal);
+            if (failed.name() == null || !failed.name().startsWith("undo ")) {
+                throw new IllegalStateException("Run " + runId + " failed at step '" + failed.name() + "', not a compensation");
+            }
+            return new Reopening(Set.of(), new EventView(failed.seq(), failed.ordinal(), failed.kind(), failed.name(), null, null, null, null,
+                failed.attempts(), failed.startedAt(), now()));
+        });
+    }
+
+    private record Reopening(Set<String> forget, @Nullable EventView replacing) {
+    }
+
+    private interface Reopen {
+        Reopening plan(RunView run, List<EventView> journal);
+    }
+
+    private static EventView lastFailed(RunView run, List<EventView> journal) {
+        return journal.stream().filter(EventView::failed).max(java.util.Comparator.comparingInt(EventView::ordinal))
+            .orElseThrow(() -> new IllegalStateException("Run " + run.runId() + " ended " + run.status() + " without a step that failed: "
+                + "nothing to run again"));
+    }
+
+    private RunView reopen(long runId, String what, Set<RunStatus> from, Reopen plan) {
+        Instant now = now();
+        RunView before = context.transact(what + " run " + runId, transaction -> {
+            RunView run = store().find(transaction, runId).orElseThrow(() -> new IllegalArgumentException("No run " + runId));
+            if (!from.contains(run.status())) {
+                throw new IllegalStateException("Run " + runId + " is " + run.status() + ", not " + from);
+            }
+            Reopening reopening = plan.plan(run, store().journal(transaction, runId));
+            RunView reopened = store().reopen(transaction, runId, from, reopening.forget(), reopening.replacing(), now)
+                .orElseThrow(() -> new IllegalStateException("Run " + runId + " changed while it was being reopened; try again"));
+            context.tasks(transaction).push(TopicRef.of("flow." + run.workflow(), String.class), Insertion.APPEND, Creation.of(run.runKey(), ""));
+            return reopened;
+        });
+        if (before.status() == RunStatus.STUCK) {
+            // Its dead-lettered driver task is replaced by the one just pushed.
+            context.admin().discard("flow." + before.workflow(), TaskQuery.ALL.withIdentifier(before.runKey()));
+        }
+        tell(listener -> listener.settled(before, RunStatus.PENDING, now));
+        return before;
     }
 
     /** Tells a parent run its child finished: a signal its {@link ChildHandle#result()} awaits, and, with {@code wake}, a driver task. */
@@ -319,8 +479,10 @@ final class FlowRunner {
             return fenced(run);
         }
         if (wake == null) {
+            tell(listener -> listener.settled(run, RunStatus.WAITING, now()));
             return Decision.success();
         }
+        tell(listener -> listener.settled(run, RunStatus.WAITING, now()));
         Duration delay = Duration.between(now(), wake);
         return Decision.later(delay.isNegative() ? Duration.ZERO : delay);
     }

@@ -934,4 +934,15 @@ virtual threads with journal seqs of their own (`<seq>.<branch>.<n>`, so replay 
 which finished first), `onFailure` registers compensations that run as steps, last first, when the
 workflow fails or is cancelled, `continueAsNew` starts a long-lived run over with an empty journal,
 `version` lets code change under runs in flight, and `publish` keeps a value for
-`RunHandle.query`. Operator views come next.
+`RunHandle.query`.
+
+Operators get three views in the `tasks` endpoint and the dashboard: `flows` (each workflow's runs
+by status, and "N stuck" on the topic of a workflow with runs waiting for an operator), `flow-runs`
+(stuck, failed and unfinished runs, with Signal, Cancel, Terminate, Retry and Skip compensation),
+and `flow-journal` (the journal of the run chosen with Journal, as a timeline). The same actions are
+`Flows.terminate`, `retry` (a stuck run once its code is fixed, a failed run from the step that
+failed) and `skipCompensation`. The leader's `flow-retention` job deletes finished runs after
+`flow.retention` (30 days, per workflow topic). A `FlowListener` is told of activations, steps and
+statuses; `pgtasks-micrometer`'s `FlowMetrics` turns them into metrics, and the starter makes a
+`Flows` bean of every `WorkflowRegistration` bean. `FlowTester.replay` replays a journal exported
+from production through changed code, to show it still matches the runs in flight.
