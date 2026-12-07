@@ -15,10 +15,12 @@ import io.github.khopland.pgtasks.feed.Feeds;
 import io.github.khopland.pgtasks.feed.source.CursorSource;
 import io.github.khopland.pgtasks.feed.web.FeedItem;
 import io.github.khopland.pgtasks.feed.web.WebFeedSource;
+import io.github.khopland.pgtasks.flow.Flows;
 
 import com.example.orders.ShippingTasks.OrderStates;
 import com.example.orders.Topics.Delivered;
 import com.example.orders.Topics.Notice;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -81,7 +83,12 @@ class DeliveryTasks {
     }
 
     @Bean
-    TaskConfigurer deliveries(StagedWrites writes, OrderStates orders) {
+    TaskConfigurer deliveries(StagedWrites writes, OrderStates orders, ObjectProvider<Flows> flows) {
+        return deliveryHandler(writes, orders, flows.getIfAvailable());
+    }
+
+    /** With flows, each delivery is also a signal to its order's run, which waits for it. */
+    static TaskConfigurer deliveryHandler(StagedWrites writes, OrderStates orders, Flows flows) {
         return tasks -> tasks.topic(DELIVERED, batch -> {
             StagedWrites.Staged staged = batch.resource(writes);
             return batch.decideConcurrently(16, work -> {
@@ -95,6 +102,11 @@ class DeliveryTasks {
                     OffsetDateTime.ofInstant(delivered.at(), ZoneOffset.UTC), id);
                 work.push(NOTIFY, Insertion.APPEND, Creation.of(customer, new Notice(id, customer, "delivered"))
                     .withDedupKey("notify:" + id + ":delivered"));
+                if (flows != null) {
+                    // Not in the task's completion: a handler has no way to signal in it. Sent before the
+                    // completion commits, once per order by its dedup key, so a task run twice signals once.
+                    flows.independently().signal(OrderWorkflow.ORDER, id, OrderWorkflow.DELIVERED, delivered, "delivered:" + id);
+                }
                 return Decision.success();
             });
         }, options -> options

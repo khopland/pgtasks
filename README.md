@@ -75,6 +75,7 @@ Import the BOM, then add modules without versions:
 | `pgtasks-feed-kafka` | A Kafka topic as a feed: each partition read by one node at a time from an offset pgtasks keeps, so it can be moved, sought by time and replayed. |
 | `pgtasks-feed-sqs` | An Amazon SQS queue as a feed: received on lanes across the cluster, each message deleted once the tasks made from it have committed. |
 | `pgtasks-feed-web` | Feeds from the web: Atom, RSS and JSON Feed documents (walking back through older pages, reporting gaps), Server-Sent Events resumed by `Last-Event-ID`, and JSON Text Sequence, NDJSON or length-prefixed logs read from a file or by HTTP range. |
+| `pgtasks-flow` | Durable workflows (incubating) written as plain Java: steps, waits for timers and signals, child workflows, parallel branches and compensation, journaled in Postgres so a run resumes where it stopped on any node. Starts in your transaction; `transact` steps commit with your data. |
 | `pgtasks-http` | Standalone operator REST API and web dashboard over `jdk.httpserver`, for non-Spring applications (and sharing the dashboard assets with `pgtasks-spring-boot-starter`). |
 | `pgtasks-micrometer` | Metrics and tracing through Micrometer Observation, and gauges of each feed partition's lag, cursor age and failing reads. |
 | `pgtasks-jackson` | JSON payloads with Jackson 3, for payload types without a codec of their own. |
@@ -160,12 +161,13 @@ engine.close();                                // drains running batches, then s
 - [Pushing and working from SQL](docs/sql.md): `pgtasks.push` from any language, psql or `pg_cron`; `pgtasks.create_trigger`, which turns a table's inserts into tasks in the same commit; and `claim`, `complete` and `fail` for workers in other languages.
 - [Integrations and SPI cookbook](docs/integrations.md): batch HTTP prefetchers, atomic feed ingestion, MDC and header propagation, and thin organization starters.
 - [Testing](docs/testing.md): the JUnit extension, `TaskTester` (draining one step alone, delivering tasks twice), and Spring tests.
+- [Durable workflows](docs/flows.md): workflows as plain Java with `pgtasks-flow`: what each call guarantees, the rules for replay-safe code, changing code under runs in flight, sagas, children, testing with `FlowTester`.
 - [Writing an extension](docs/extensions.md): adding a feature through the engine's hooks: claim gates, push and completion hooks, batch listeners, jobs, channels, settings, its own data in the store, and operator views.
 - [Writing a feed source](docs/feed-sources.md): reading a feed pgtasks has no module for: cursor, ack and live sources, composite cursors, and testing one with the TCKs.
 - [Operations](docs/operations.md): schema, endpoint, dashboard, health, metrics and alerts, dead letters, retention, pool sizing and deploys.
 - [Migrating from 1.x](docs/migrating-from-1.x.md): mapping the concepts and running beside 1.x.
 - [Changelog](CHANGELOG.md) and [how releases are made](RELEASING.md).
-- Benchmarks: [the schema](docs/benchmarks/2026-11-20-schema.md), and [wake-ups, throughput ceiling and latency](docs/benchmarks/2026-11-22-notify-and-throughput.md).
+- Benchmarks: [the schema](docs/benchmarks/2026-11-20-schema.md), [wake-ups, throughput ceiling and latency](docs/benchmarks/2026-11-22-notify-and-throughput.md), and [workflows](docs/benchmarks/2026-12-07-flows.md).
 
 ## Contributing
 

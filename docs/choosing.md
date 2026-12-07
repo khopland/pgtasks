@@ -62,6 +62,24 @@ before deciding.
 | Rate limits | Per node and cluster-wide (`pgtasks-rate-limit`) | Not built in | Pro edition | Not built in | Product-specific |
 | License | Apache 2.0 | Apache 2.0 | LGPL core; commercial Pro | Apache 2.0 | Varies |
 
+For workflows (multi-step processes that wait, branch and compensate), `pgtasks-flow` compares
+with durable execution engines:
+
+| | pgtasks-flow | Temporal | DBOS Transact | Restate |
+|---|---|---|---|---|
+| What it is | Library: workflows journaled in your Postgres | Server cluster with SDKs | Library: workflows checkpointed in Postgres | Server in front of your services |
+| Runs on | Your app's nodes and Postgres 17+ | Its own cluster and database (Cassandra, MySQL, Postgres) | Your app and Postgres | Its own server and log |
+| Start a run in the app's transaction | Yes | No | Yes | No |
+| A step's database writes commit with its checkpoint | Yes (`transact`), fenced | No | Yes (transaction steps) | No |
+| Languages | Java | Many | Python, TypeScript, Java, Go | Many |
+| Timers, signals, children, sagas | Yes | Yes, and much more (schedules, updates, search) | Yes | Yes |
+| Operator UI | The pgtasks dashboard | Temporal UI | DBOS Console | Restate UI |
+| Maturity | Incubating | Mature, widely used | Young | Young |
+
+Choose Temporal for polyglot systems, very large scale, or its richer feature set. Choose
+`pgtasks-flow` for a Java application on Postgres that wants workflows without another system,
+with runs that start and steps that commit in its own transactions. See [Durable workflows](flows.md).
+
 In short:
 
 - **db-scheduler** is the closest relative: a Java library that keeps its work in your database.

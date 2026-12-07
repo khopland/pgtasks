@@ -32,6 +32,34 @@ Every write to our own tables from a handler goes through `StagedWrites`, a `Bat
 runs the SQL on the completion's connection, so it commits exactly when the task's decision does.
 Calls to partners carry `task.idempotencyKey()` as `Idempotency-Key`.
 
+### The profile `flow`: the order as a workflow
+
+With `--spring.profiles.active=flow`, an order is one workflow run (`pgtasks-flow`,
+[`OrderWorkflow`](src/main/java/com/example/orders/OrderWorkflow.java)) instead of the payment,
+stock and ship tasks that wait for each other with `later()`:
+
+```
+POST /orders (one tx: the order and its run) ─► reserve (transact) ─► charge (call) ─┬─ declined ─► cancel (transact)
+                                                                                    └─ paid (transact) ─► ship (call) ─► shipped (transact)
+                                                                                                          ─► await "delivered" (signalled from orders.delivered)
+```
+
+The same tables, partners and notifications, so `scripts/verify.sh` checks both the same way.
+Each write to our tables is a `transact` step, committed exactly once with its checkpoint, and
+the notification tasks it pushes (`tasks.on(connection)`) commit with it. Partner calls are
+`call` steps, whose idempotency key is the same on every attempt; one that is down or throttles
+is tried again, a refusal is final. A carrier that rejects a shipment fails the run: fix the
+cause, then Retry it in the dashboard's Workflow runs, and it goes on from the shipment. The
+dashboard's Workflow runs and Workflow journal views show where each order is, and the
+`flow.order` topic its activations.
+
+The flow tables are migrated by a Flyway instance of their own (`flyway_flow_history`, see
+`PgtasksConfig`), like the pgtasks schema.
+
+```bash
+for n in 1 2 3; do scripts/cluster.sh start $n --spring.profiles.active=flow; done
+```
+
 ### The carrier's tracking feed
 
 The carrier doesn't call us back: it publishes deliveries as a JSON Feed (`/tracking/feed.json`,

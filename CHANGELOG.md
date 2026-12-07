@@ -83,6 +83,10 @@ applies itself.
   `WorkflowRegistration` bean, and `FlowMetrics` with a meter registry; flow settings are topic
   properties, as `pgtasks.topics.flow.<name>.flow.retention`.
 - `ExtensionContext.codec(type)`: the engine's codec for a type outside any topic.
+- Docs: [Workflows](docs/flows.md), a guide to `pgtasks-flow` with its guarantees, determinism
+  rules and a comparison with Temporal, DBOS and Restate; [the workflow benchmark](docs/benchmarks/2026-12-07-flows.md)
+  (`FlowSoakBenchmark`: a soak under node kills, freezes and restarts, throughput, replay and
+  100,000 sleeping runs); and the order service's profile `flow`, the order as a workflow.
 
 ## [0.4.0] - 2026-12-07
 

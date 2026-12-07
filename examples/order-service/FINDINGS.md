@@ -249,6 +249,42 @@ against a `DataSource` the test gives it.
 Tests at `89fd677`: pgtasks-postgres 371, pgtasks-memory 135, pgtasks-engine 152, starter 52, pgtasks-test 2, all
 passing. The long run used `4d5e8d4`. Fixes 2 and 3 are covered by their tests only, not by another long run.
 
+## The profile `flow` (2026-12-07)
+
+The same order as a workflow (`OrderWorkflow`, `pgtasks-flow`, incubating): reserve, charge, ship and
+tell the customer as steps of one run, then wait up to 14 days for the carrier's `delivered` signal.
+`OrderWorkflowPostgresTest` runs it on Postgres through the endpoint as an operator would: a rejected
+shipment fails the run, Retry on `flow-runs` runs it again from the failed step once the carrier
+accepts, and a Signal from the endpoint completes it. It has not had a load-and-chaos run of its own;
+`FlowSoakBenchmark` covers that for the library (see
+[the benchmark](../../docs/benchmarks/2026-12-07-flows.md)).
+
+What it found:
+
+1. **The flow tables need a Flyway instance of their own.** `pgtasks-flow`'s migrations start at
+   `V001`, like the core's, so they can't share the core's history table. The app runs a second
+   Flyway with table `flyway_flow_history`, `baselineOnMigrate(true)` and `baselineVersion("0")`
+   (the schema already exists). operations.md now says so.
+2. **A task handler can't signal a run in its own completion.** The delivery handler sends the
+   `delivered` signal with `flows.independently()` and the dedup key `delivered:<order>`, so a handler
+   that runs again sends it once. Sending it in the handler's own transaction would need a signal call
+   that takes the completion's connection.
+3. **`StepOptions` has no retries that don't count, and no Retry-After.** Tasks have
+   `Decision.later` for a partner that is down or throttling; a step only has attempts and backoff.
+   The app gives partner calls 40 attempts with backoff from 2 s to 1 min, which covers about half an
+   hour of outage and then fails the run.
+4. **A step's failure is matched by its type's name.** On replay a failed step has no exception, only
+   its `errorType` and message, so the code checks for a declined payment by comparing `errorType`
+   with the class name.
+5. A `@Configuration` class `OrderWorkflow` with a `@Bean` method `orderWorkflow` fails at start with
+   `BeanDefinitionOverrideException`: the two have the same bean name. Spring's rule, but easy to hit
+   when a workflow's class and its registration are named after the workflow.
+
+What worked: pushing the notify tasks from the `shipped` step's `transact` with
+`tasks.on(connection)`, so they commit with the checkpoint; the starter making `Flows` from the
+`WorkflowRegistration` bean; and Retry and Signal through the endpoint with the same CSRF handoff
+as the core's actions.
+
 ## Appendix: problems that were the app's own
 
 - **Every basic-auth request ran bcrypt.** `InMemoryUserDetailsManager` upgrades `{noop}` passwords to bcrypt

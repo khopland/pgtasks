@@ -41,6 +41,11 @@
       <groupId>io.github.khopland.pgtasks</groupId>
       <artifactId>pgtasks-feed-web</artifactId>
     </dependency>
+    <!-- The order as a workflow, with the profile flow (OrderWorkflow). -->
+    <dependency>
+      <groupId>io.github.khopland.pgtasks</groupId>
+      <artifactId>pgtasks-flow</artifactId>
+    </dependency>
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-webmvc</artifactId>
