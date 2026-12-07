@@ -288,33 +288,44 @@ management:
   endpoints.web.exposure.include: health,tasks
 ```
 
-Then open `http://<host>/pgtasks/`. It shows:
+Then open `http://<host>/pgtasks/`. It has:
 
-- **Overview**: topics grouped by module, with their counts per state, the age of the oldest ready
-  task, failing tasks and dead letters, and whether this node runs it.
-  Every registered node with its heartbeat (marked late after the lease term) and what it leads.
-- **Topic**: counts, a paged list of dead letters to revive or discard by id (or all of them), the topic's effective settings
-  and where each came from, pause or resume, purge and delete.
-- **Unfinished tasks** (on the topic page): search by identifier, reference, state, a header and
-  when they were pushed. A search runs when you ask and on a page change or after a change, not on every refresh, since
-  one without an identifier or reference reads the topic's backlog. A task in the results that
-  isn't running has a Cancel button, a suspended one a Release button too, a delayed or retrying
-  one a Run now button, and a topic with suspended tasks has "Release all suspended…".
-- **Finished tasks** (on the topic page): search finished history by identifier, reference, outcome,
-  a header, error, and when tasks were pushed or completed. Shown newest completed first by default
-  (with a toggle for oldest first), paged by keyset cursor, with a "List recent" shortcut.
-- **Find tasks in every topic** (on the overview): by reference or identifier, finished or not,
-  newest first, paged. Runs when you ask, not on every refresh.
-- **Task**: look one up by id in the header, with its error. Run it now if it is delayed or
-  retrying, and cancel it if it hasn't finished and isn't running. A dead letter has
-  "Edit & revive…", which opens its payload in an editor and shows the server's error there if the
-  topic's codec refuses it; it is hidden when payloads are hidden from you. A finished task or a
-  dead letter has "Replay…".
+- **Overview**: what needs a look first (dead letters, topics whose tasks are failing, feeds that
+  fail to read, paused and held topics, failing leader jobs, late nodes, extension views that
+  failed), or "All clear"; the cluster's counts per state; every topic with its health, counts,
+  oldest ready task and today's outcomes; and summaries of the feeds and the nodes.
+- **Topics**: every topic, sortable and filterable. Topics an extension registered for itself,
+  such as a feed's `feed.<name>` or a workflow's `flow.<name>`, are hidden unless you ask for
+  them; their page says which feed or workflow they belong to.
+- **Topic**: its counts and today's outcomes, pause and resume, purge and delete, and four tabs.
+  *Recent* lists finished tasks, newest first, with a count per outcome, filtered by outcome, by
+  identifier, reference, header or error, and by when they finished. *Queue* lists unfinished
+  tasks by state, to cancel, release or run now; it reads the topic's backlog, so it refreshes when
+  you ask. *Dead letters* revives or discards them by selection, by error or all at once, and
+  *Settings* shows the topic's effective settings and where each came from.
+- **Feeds**: each feed as what it reads, the topic it reads through and the topics it pushes
+  into; whether it is reading, behind, failing or paused; each partition's cursor, lag and next
+  read; and its pause, resume, read now, seek, reset and replay, as far as its source allows.
+  Running replays and the operators' last changes are listed below.
+- **Workflows**: each workflow's runs by status, the stuck, failed and unfinished runs with retry
+  and terminate, and a run's journal.
+- **Task**: what happened to it (pushed, failed, finished), its error and stack trace, payload,
+  output and headers, and the flow it is part of. Run it now if it is delayed or retrying, and
+  cancel it if it hasn't finished and isn't running. A dead letter has "Edit payload and
+  revive…", which opens its payload in an editor and shows the server's error there if the topic's
+  codec refuses it; it is hidden when payloads are hidden from you. A finished task or a dead
+  letter has "Replay as a new task…".
+- **Search** (in the header, `/` to focus): a task id opens the task; other text finds tasks by
+  reference or identifier in every topic, finished or not, newest first.
+- **Nodes** and **Settings**: every registered node with its heartbeat (late after the lease
+  term), what it leads and its leases, and the engine's and topics' effective settings. Each
+  extension's other views have a page of their own.
 
 Cancels, discards, replays, purges and deletes ask for confirmation, and the ones that can't be undone at scale
 (discarding every dead letter, purging, deleting a topic) ask you to type the topic's name; an edited
 payload asks you to type the task's id.
-"Live" refreshes the page every 10 seconds.
+"Live" refreshes the page every 10 seconds. The page follows the system's light or dark theme,
+or the one you pick.
 
 **Security.** The page holds no data and has no server logic of its own: it reads and changes
 everything through `/actuator/tasks`, so it has exactly the endpoint's security, and shows

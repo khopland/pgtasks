@@ -116,7 +116,7 @@ class TaskDashboardTest {
         Response page = get("/app/ops/tasks/");
         assertThat(page.status()).isEqualTo(200);
         assertThat(page.header("Content-Type")).startsWith("text/html");
-        assertThat(page.body()).contains("<script src=\"app.js\" defer></script>");
+        assertThat(page.body()).contains("<script type=\"module\" crossorigin src=\"./app.js\"></script>");
         assertThat(page.header("Content-Security-Policy")).contains("script-src 'self'").contains("frame-ancestors 'none'");
         assertThat(page.header("X-Content-Type-Options")).isEqualTo("nosniff");
 
@@ -140,19 +140,25 @@ class TaskDashboardTest {
         assertThat(body.path("csrf").isNull()).as("no Spring Security in front of it").isTrue();
     }
 
+    /**
+     * The page is built from src/main/dashboard in pgtasks-http, whose build checks its source:
+     * no HTML from strings, and the endpoint called only through its routes. What the build makes
+     * must still work behind the policy: one script and one stylesheet, the files served here, and
+     * no code made from strings.
+     */
     @Test
-    void the_script_never_writes_html_and_calls_the_endpoint_only_through_its_routes() throws Exception {
-        String script = DashboardRoutes.script();
+    void the_built_page_loads_only_the_files_served_with_it() throws Exception {
+        String page = DashboardRoutes.file("index.html");
+        String script = DashboardRoutes.file("app.js");
 
-        assertThat(script).doesNotContain("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function",
-            "setHTML", "srcdoc", ".style.");
-        // config.json, and the one call that every route goes through.
-        assertThat(Pattern.compile("\\bfetch\\(").matcher(script).results().count()).isEqualTo(2);
-        assertThat(script).contains("fetch(\"config.json\"").contains("const response = await fetch(target,");
+        assertThat(Pattern.compile("(?:src|href)=\"([^\"]*)\"").matcher(page).results().map(link -> link.group(1)))
+            .containsExactlyInAnyOrder("./favicon.svg", "./app.js", "./app.css");
+        assertThat(script).as("one bundle, without chunks to load").doesNotContain("import(").doesNotContainPattern("from\\s*[\"'`]\\.");
+        assertThat(script).as("runs without 'unsafe-eval'").doesNotContain("eval(", "new Function");
         assertThat(DashboardRoutes.routes()).hasSizeGreaterThanOrEqualTo(9);
     }
 
-    /** Every route in the script's table, called against the endpoint the page is pointed at. */
+    /** Every route in the page's table, called against the endpoint the page is pointed at. */
     @Test
     void every_route_the_page_calls_exists() throws Exception {
         long taskId = tasks.independently().push(WORK, "a", "payload").id();

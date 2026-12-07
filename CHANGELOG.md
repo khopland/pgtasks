@@ -87,6 +87,24 @@ applies itself.
   rules and a comparison with Temporal, DBOS and Restate; [the workflow benchmark](docs/benchmarks/2026-12-07-flows.md)
   (`FlowSoakBenchmark`: a soak under node kills, freezes and restarts, throughput, replay and
   100,000 sleeping runs); and the order service's profile `flow`, the order as a workflow.
+- The operator API: each topic in the overview and in `topics` has an `owner`, the extension that
+  registered it on this node (`feeds` for `feed.<name>`, `flows` for `flow.<name>`), or `null` for
+  the application's own. The `feeds` view has the columns `source` (the source's class) and `into`
+  (the topics the feed pushes into). A view's value may be a list, such as the topics of a `topic`
+  column.
+
+### Changed
+
+- A new dashboard, built with React and Vite from `pgtasks-http/src/main/dashboard` into the same
+  four files under the same Content-Security-Policy. The overview opens on what needs a look, or
+  "All clear". Topics that extensions registered for themselves (a feed's `feed.<name>`, a
+  workflow's `flow.<name>`) are hidden from the topic lists unless asked for, and their pages say
+  which feed or workflow they belong to. A topic opens on its recently finished tasks, with a count
+  per outcome and filters, beside tabs for the queue, dead letters and settings. Feeds have a page
+  showing what each reads, through which topic, into which topics, and its partitions' lag and
+  health; workflows have one with their runs by status. Global search in the header, a dark theme,
+  and a layout for narrow screens. The Maven build downloads Node (into the local Maven repository)
+  to build it.
 
 ## [0.4.0] - 2026-12-07
 
