@@ -7,6 +7,7 @@ import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -147,13 +148,14 @@ public final class OperatorApi {
         Map<String, Object> body = new LinkedHashMap<>();
         Map<String, List<String>> modules = new TreeMap<>();
         List<TopicStatus> statuses = engine.admin().topics();
+        Set<String> owners = Set.copyOf(engine.extensions());
         Map<String, String> viewErrors = new LinkedHashMap<>();
         Map<String, Map<String, Object>> states = extensionStates(
             statuses.stream().map(TopicStatus::name).collect(Collectors.toCollection(LinkedHashSet::new)), viewErrors);
         List<Map<String, Object>> topics = statuses.stream().map(status -> {
             modules.computeIfAbsent(status.module() == null ? "(other nodes)" : status.module(), ignored -> new ArrayList<>())
                 .add(status.name());
-            return topic(status, states.getOrDefault(status.name(), Map.of()));
+            return topic(status, states.getOrDefault(status.name(), Map.of()), owners);
         }).toList();
         body.put("modules", modules);
         body.put("topics", topics);
@@ -243,7 +245,8 @@ public final class OperatorApi {
                 }
                 yield engine.admin().topic(name).map(status -> {
                     Map<String, String> viewErrors = new LinkedHashMap<>();
-                    Map<String, Object> body = topic(status, extensionStates(Set.of(name), viewErrors).getOrDefault(name, Map.of()));
+                    Map<String, Object> body = topic(status, extensionStates(Set.of(name), viewErrors).getOrDefault(name, Map.of()),
+                        Set.copyOf(engine.extensions()));
                     if (!viewErrors.isEmpty()) {
                         body.put("extensionErrors", viewErrors);
                     }
@@ -1005,10 +1008,17 @@ public final class OperatorApi {
         return node;
     }
 
-    private static Map<String, Object> topic(TopicStatus status, Map<String, Object> extensions) {
+    /**
+     * A topic as the overview and the topic page show it. Its owner is the extension that
+     * registered it on this node, one of the installed extensions' names, such as {@code feeds}
+     * for a feed's poll topic: its tasks are that extension's machinery, which the dashboard shows
+     * on the extension's own page.
+     */
+    private static Map<String, Object> topic(TopicStatus status, Map<String, Object> extensions, Set<String> owners) {
         Map<String, Object> topic = new LinkedHashMap<>();
         topic.put("name", status.name());
         topic.put("module", status.module());
+        topic.put("owner", status.module() != null && owners.contains(status.module()) ? status.module() : null);
         topic.put("processing", status.processing());
         topic.put("pausedAt", text(status.pausedAt()));
         topic.put("extensions", extensions);
@@ -1110,6 +1120,9 @@ public final class OperatorApi {
     }
 
     private static @Nullable Object jsonValue(@Nullable Object value) {
+        if (value instanceof Collection<?> values) {
+            return values.stream().map(OperatorApi::jsonValue).toList();
+        }
         return value == null || value instanceof String || value instanceof Number || value instanceof Boolean ? value : value.toString();
     }
 

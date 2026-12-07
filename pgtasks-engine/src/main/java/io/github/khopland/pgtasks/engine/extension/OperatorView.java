@@ -247,8 +247,9 @@ public interface OperatorView {
          * @param key     what an action on the row is given, such as a topic's or a schedule's name;
          *                unique within the view
          * @param values  by column key: text, a number, a boolean, an {@link java.time.Instant} or
-         *                {@link java.time.Duration}; anything else is shown as text, and a column the
-         *                row has no value for shows nothing
+         *                {@link java.time.Duration}, or a list of these, such as the topics of a
+         *                {@link Column.Kind#TOPIC} column; anything else is shown as text, and a
+         *                column the row has no value for shows nothing
          * @param actions the names of the {@linkplain #actions() actions} this row offers now
          */
         public Row(String key, Map<String, Object> values, Set<String> actions) {
