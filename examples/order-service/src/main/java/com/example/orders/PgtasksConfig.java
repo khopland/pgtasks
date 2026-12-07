@@ -29,6 +29,17 @@ class PgtasksConfig {
                 .table("flyway_pgtasks_history")
                 .load()
                 .migrate();
+            // pgtasks-flow's tables, for the profile flow: an instance and a history table of their own too.
+            Flyway.configure()
+                .dataSource(application.getConfiguration().getDataSource())
+                .locations("classpath:io/github/khopland/pgtasks/flow/db")
+                .schemas(schema)
+                .placeholders(Map.of("pgtasks_schema", schema))
+                .table("flyway_flow_history")
+                .baselineOnMigrate(true)
+                .baselineVersion("0")
+                .load()
+                .migrate();
             application.migrate();
         };
     }

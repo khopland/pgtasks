@@ -64,7 +64,7 @@ class OrderFlowTest {
             .configure("stock", new StockTasks().stock(WRITES))
             .configure("shipping", new ShippingTasks().shipping(PARTNERS, WRITES, WRITES))
             .configure("notification", new NotificationTasks().notifications(PARTNERS, WRITES))
-            .configure("delivery", new DeliveryTasks().deliveries(WRITES, WRITES))
+            .configure("delivery", DeliveryTasks.deliveryHandler(WRITES, WRITES, null))
             .extension(Feeds.of(DeliveryTasks.carrier(carrier)));
     });
 

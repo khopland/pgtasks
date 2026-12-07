@@ -130,7 +130,8 @@ silent in one is cut off after a minute.
 ### Tables an extension owns
 
 An extension that needs real SQL, such as queries its data can't answer by key or prefix, can keep
-tables beside the engine's without changing these files; none of the shipped ones does. `ExtensionSchema`
+tables beside the engine's without changing these files, as `pgtasks-flow` does (`flow_run`, `flow_event`,
+`flow_signal`, `flow_state`, in `io/github/khopland/pgtasks/flow/db`). `ExtensionSchema`
 points at versioned and repeatable SQL files in the extension's own jar and gives the extension a
 name; the built-in runner applies them under a lock on `<schema>.<name>_schema_history`, a different
 lock and a different history table from the engine's and from every other extension's, with the
@@ -143,7 +144,9 @@ A database that ran the 0.1.0 cluster rate limit still has its `rate_limit_windo
 The extension's files use the same `${pgtasks_schema}` placeholder and the same freeze rules as the
 engine's. With `migrate`, the module's runner applies them for you. With `validate`, point Flyway
 at the extension's classpath directory in its own instance (a separate history table keeps its
-version numbers apart), add its changelog to Liquibase, or run its files from your DBA pipeline,
+version numbers apart; since the schema already has the engine's tables, that instance needs
+`baselineOnMigrate(true)` with `baselineVersion("0")`, as
+[the order service](../examples/order-service/src/main/java/com/example/orders/PgtasksConfig.java) has), add its changelog to Liquibase, or run its files from your DBA pipeline,
 then let the extension check the tables are there before it first uses them. In `none`, nothing is
 applied or checked. [Writing an extension](extensions.md#store-capabilities) shows the API.
 
