@@ -5,7 +5,7 @@
   <groupId>io.github.khopland.pgtasks</groupId>
   <artifactId>pgtasks-parent</artifactId>
   <name>pgtasks parent</name>
-  <version>0.4.0-SNAPSHOT</version>
+  <version>0.5.0-SNAPSHOT</version>
   <packaging>pom</packaging>
 
   <description>A task queue in the Postgres database you already run.</description>
@@ -72,7 +72,7 @@
       below. A break made on purpose is added there as an exclude, with a line in CHANGELOG.md,
       so it is a decision and not an accident.
     -->
-    <pgtasks.api.baseline>0.3.0</pgtasks.api.baseline>
+    <pgtasks.api.baseline>0.4.0</pgtasks.api.baseline>
     <japicmp.skip>false</japicmp.skip>
   </properties>
 
@@ -490,27 +490,6 @@
               (<exclude>io.github.khopland.pgtasks.Foo#bar(java.lang.String)</exclude>).
             -->
             <excludes>
-              <exclude>io.github.khopland.pgtasks.spi.TaskStore#reviveWithPayload(io.github.khopland.pgtasks.spi.StoreTransaction,int,long,java.lang.String,java.lang.String)</exclude>
-              <exclude>io.github.khopland.pgtasks.spi.TaskStore#search(io.github.khopland.pgtasks.spi.StoreTransaction,io.github.khopland.pgtasks.admin.TaskSearch,int)</exclude>
-              <exclude>io.github.khopland.pgtasks.spring.TaskEndpoint#act(java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.util.Map,org.springframework.boot.actuate.endpoint.SecurityContext)</exclude>
-              <exclude>io.github.khopland.pgtasks.Decision$Failed#Decision$Failed(java.lang.String,java.lang.Throwable)</exclude>
-              <exclude>io.github.khopland.pgtasks.engine.Retry#deadLetterAt()</exclude>
-              <exclude>io.github.khopland.pgtasks.engine.Retry#notCounting()</exclude>
-              <!-- A store must expire task deadlines; see CHANGELOG [Unreleased]. -->
-              <exclude>io.github.khopland.pgtasks.spi.TaskStore#expireTasks(io.github.khopland.pgtasks.spi.StoreTransaction,int)</exclude>
-              <!-- Fan-in failure policies: join options replace the barrierKeyOf overload, and a barrier counts succeeded and unsuccessful children; see CHANGELOG [Unreleased]. -->
-              <exclude>io.github.khopland.pgtasks.fanin.FanIn$Builder#join(java.lang.String,io.github.khopland.pgtasks.TopicRef,io.github.khopland.pgtasks.TopicRef,java.util.function.Function,java.util.function.Function)</exclude>
-              <exclude>io.github.khopland.pgtasks.fanin.BarrierStatus#completed()</exclude>
-              <!-- Completions are fenced by a claim number, not the attempt; see CHANGELOG [Unreleased]. -->
-              <exclude>io.github.khopland.pgtasks.spi.TaskStore$ActiveClaim#TaskStore$ActiveClaim(int,long,int,java.time.Instant)</exclude>
-              <exclude>io.github.khopland.pgtasks.spi.TaskStore$ClaimedTask#builder(long,java.lang.String,int,java.time.Instant,java.time.Instant)</exclude>
-              <exclude>io.github.khopland.pgtasks.spi.TaskStore$Completion#of(long,int,io.github.khopland.pgtasks.spi.TaskStore$Resolution)</exclude>
-              <!-- Fairness groups: a task's group is matched after its reference, and stores claim fairly and cap groups; see CHANGELOG [Unreleased]. -->
-              <exclude>io.github.khopland.pgtasks.admin.TaskQuery#matches(long,java.lang.String,java.lang.String,io.github.khopland.pgtasks.admin.QueueState,java.util.Map,java.time.Instant,java.lang.String,java.time.Instant)</exclude>
-              <exclude>io.github.khopland.pgtasks.admin.FinishedQuery#matches(long,java.lang.String,java.lang.String,io.github.khopland.pgtasks.Outcome,java.util.Map,java.time.Instant,java.lang.String,java.time.Instant)</exclude>
-              <exclude>io.github.khopland.pgtasks.spring.TaskEndpoint#readPart(java.lang.String,java.lang.String,java.lang.String,java.lang.Long,java.lang.Integer,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,org.springframework.boot.actuate.endpoint.SecurityContext)</exclude>
-              <!-- The in-memory store fails a claim by a forgotten node, as Postgres does; see CHANGELOG [Unreleased]. -->
-              <exclude>io.github.khopland.pgtasks.memory.InMemoryTaskStore#claim(io.github.khopland.pgtasks.spi.StoreTransaction,io.github.khopland.pgtasks.spi.TaskStore$ClaimRequest)</exclude>
             </excludes>
             <!-- Methods added to interfaces only the engine implements aren't breaks; see the script. -->
             <postAnalysisScript>${maven.multiModuleProjectDirectory}/pgtasks-parent/japicmp-engine-implemented.groovy</postAnalysisScript>
