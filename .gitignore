@@ -12,3 +12,4 @@ target/
 # OS and JVM
 .DS_Store
 .attach_pid*
+__pycache__/
