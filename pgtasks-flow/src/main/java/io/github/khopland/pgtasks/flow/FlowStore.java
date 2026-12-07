@@ -48,17 +48,62 @@ interface FlowStore {
      */
     boolean fence(StoreTransaction transaction, long runId, long activation) throws SQLException;
 
-    /** Journals an event, if the run is still at this activation: false, writing nothing, if not. */
-    boolean append(StoreTransaction transaction, long runId, long activation, EventView event, Instant now) throws SQLException;
+    /**
+     * Journals an event, if the run is still at this activation: {@link Appended#FENCED}, writing
+     * nothing, if not. With {@code replace}, it takes the place of the event at its seq, one that
+     * marked a wait there (a pending await, a step's next attempt); otherwise the seq is new.
+     */
+    Appended append(StoreTransaction transaction, long runId, long activation, EventView event, boolean replace, Instant now)
+        throws SQLException;
+
+    /** What {@link #append} did. */
+    enum Appended {
+        /** Journaled. */
+        WRITTEN,
+        /** Journaled, and the run has been asked to stop: its next call throws. */
+        CANCEL_REQUESTED,
+        /** Not journaled: a later activation has the run. */
+        FENCED
+    }
+
+    /**
+     * Makes the run {@link RunStatus#WAITING} for this, until this time if any, if it is still at
+     * this activation: false, writing nothing, if not.
+     */
+    boolean waiting(StoreTransaction transaction, long runId, long activation, String waitingFor, @Nullable Instant wakeAt, Instant now)
+        throws SQLException;
+
+    /**
+     * Keeps a signal for the unfinished run with this workflow and key: false if there's no such
+     * run, or it has a signal with this dedup key already.
+     */
+    boolean signal(StoreTransaction transaction, String workflow, String key, String name, String payload, String payloadType,
+        @Nullable String dedupKey, Instant now) throws SQLException;
+
+    /** Consumes the run's oldest signal of this name not yet consumed, for the await at this seq. */
+    Optional<Signal> take(StoreTransaction transaction, long runId, String name, String seq) throws SQLException;
+
+    /** How many signals the run has that no await consumed yet. */
+    int pendingSignals(StoreTransaction transaction, long runId) throws SQLException;
+
+    /**
+     * Asks the unfinished run with this workflow and key to stop, unless it was asked already:
+     * false if there's no such run.
+     */
+    boolean cancel(StoreTransaction transaction, String workflow, String key, String reason, Instant now) throws SQLException;
 
     /**
      * Moves the run to a status, with its output or error, if it is still at this activation: false,
-     * writing nothing, if not. A finished status sets when it finished.
+     * writing nothing, if not. A finished status sets when it finished. It waits for nothing then.
      */
     boolean settle(StoreTransaction transaction, long runId, long activation, RunStatus status, @Nullable String output,
         @Nullable String error, Instant now) throws SQLException;
 
     /** What {@link #insert} adds. */
-    record NewRun(String workflow, String key, int version, @Nullable String input, @Nullable String inputType) {
+    record NewRun(String workflow, String key, int version, @Nullable String input, @Nullable String inputType, @Nullable Instant deadline) {
+    }
+
+    /** A signal as an await consumes it: its payload, encoded, and the class it was encoded from. */
+    record Signal(String payload, String payloadType) {
     }
 }

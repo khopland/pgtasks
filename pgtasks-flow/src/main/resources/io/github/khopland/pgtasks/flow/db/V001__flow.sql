@@ -4,6 +4,8 @@
 -- activation, one execution of the workflow's code on a node, raises `activation` first; every
 -- checkpoint it writes afterwards matches on that number, so an activation that lost its claim
 -- (a node paused past its expiry while another node took the run over) writes nothing more.
+-- A waiting run says what for and when it wakes up next; a run asked to stop says why in
+-- `cancel_requested`, and one started with a deadline is cancelled once it passes.
 CREATE TABLE ${pgtasks_schema}.flow_run (
     run_id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     workflow         text COLLATE "C" NOT NULL,
@@ -16,6 +18,10 @@ CREATE TABLE ${pgtasks_schema}.flow_run (
     output           text,
     error            text,
     journal_len      integer NOT NULL DEFAULT 0,
+    waiting_for      text,
+    wake_at          timestamptz,
+    cancel_requested text,
+    deadline_at      timestamptz,
     created_at       timestamptz NOT NULL,
     updated_at       timestamptz NOT NULL,
     finished_at      timestamptz,
@@ -40,3 +46,19 @@ CREATE TABLE ${pgtasks_schema}.flow_event (
     finished_at timestamptz NOT NULL,
     PRIMARY KEY (run_id, seq)
 );
+
+-- Signals sent to runs, consumed oldest first by the run's awaits of their name. A signal with a
+-- dedup key is kept once per run, so a webhook delivered twice signals once.
+CREATE TABLE ${pgtasks_schema}.flow_signal (
+    signal_id    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    run_id       bigint NOT NULL REFERENCES ${pgtasks_schema}.flow_run ON DELETE CASCADE,
+    name         text COLLATE "C" NOT NULL,
+    payload      text,
+    payload_type text,
+    dedup_key    text COLLATE "C",
+    consumed_seq text,
+    sent_at      timestamptz NOT NULL,
+    UNIQUE (run_id, dedup_key)
+);
+
+CREATE INDEX flow_signal_pending_idx ON ${pgtasks_schema}.flow_signal (run_id, name, signal_id) WHERE consumed_seq IS NULL;

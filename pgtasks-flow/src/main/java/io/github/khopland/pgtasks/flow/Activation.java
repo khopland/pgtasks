@@ -6,9 +6,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Random;
+import java.util.Set;
 import java.util.UUID;
 
+import io.github.khopland.pgtasks.engine.extension.ExtensionContext;
 import io.github.khopland.pgtasks.spi.StoreTransaction;
 
 import org.jspecify.annotations.Nullable;
@@ -22,6 +25,17 @@ import org.jspecify.annotations.Nullable;
 final class Activation implements Flow {
 
     private static final String STEP = "step";
+    /** A step that failed and waits for its next attempt: replaced by the step once it ends. */
+    private static final String STEP_RETRY = "step_retry";
+    private static final String SLEEP = "sleep";
+    /** An await that found no signal and waits: replaced by its signal or its timeout. */
+    private static final String AWAIT = "await";
+    private static final String SIGNAL = "signal";
+    private static final String TIMEOUT = "timeout";
+    private static final Set<String> STEP_KINDS = Set.of(STEP, STEP_RETRY);
+    private static final Set<String> AWAIT_KINDS = Set.of(AWAIT, SIGNAL, TIMEOUT);
+    /** A step's next attempt waits on the activation's thread up to this long; longer, the run waits. */
+    static final Duration INLINE_RETRY_MAX = Duration.ofSeconds(5);
     private static final String NOW = "now";
     private static final String UUID_KIND = "uuid";
     private static final String RANDOM = "random";
@@ -38,12 +52,16 @@ final class Activation implements Flow {
     private int written;
     private @Nullable FlowInterrupt interrupt;
     private @Nullable NonDeterminismException nonDeterminism;
+    /** Why the run is to stop, if it is: the first call that does new work throws. */
+    private @Nullable String cancelReason;
+    private @Nullable CancelledException cancellation;
 
-    Activation(FlowRunner runner, RunView run, List<EventView> events, ClassLoader loader, int crashAfter) {
+    Activation(FlowRunner runner, RunView run, List<EventView> events, ClassLoader loader, int crashAfter, @Nullable String cancelReason) {
         this.runner = runner;
         this.run = run;
         this.loader = loader;
         this.crashAfter = crashAfter;
+        this.cancelReason = cancelReason;
         for (EventView event : events) {
             journal.put(event.seq(), event);
             ordinal = Math.max(ordinal, event.ordinal() + 1);
@@ -73,6 +91,11 @@ final class Activation implements Flow {
     /** What ended the activation from inside a call, if anything did, swallowed or not. */
     @Nullable FlowInterrupt interrupt() {
         return interrupt;
+    }
+
+    /** The cancellation thrown into the workflow, if one was, caught or not. */
+    @Nullable CancelledException cancellation() {
+        return cancellation;
     }
 
     /** The mismatch with the journal, if the code made one, caught or not. */
@@ -140,43 +163,65 @@ final class Activation implements Flow {
         Objects.requireNonNull(options, "options");
         guard();
         String at = String.valueOf(++seq);
-        EventView done = replayed(at, STEP, name);
-        if (done != null) {
+        EventView done = replayed(at, STEP_KINDS, name);
+        if (done != null && done.kind().equals(STEP)) {
             return (R) result(done);
         }
+        cancellable();
+        int first = 1;
         Instant started = runner.now();
+        if (done != null) {
+            // Failed before and waits for its next attempt: due yet?
+            Instant due = Instant.parse(Objects.requireNonNull(done.result()));
+            if (runner.now().isBefore(due)) {
+                throw waitFor("attempt " + (done.attempts() + 1) + " of step '" + name + "'", due);
+            }
+            first = done.attempts() + 1;
+            started = done.startedAt() == null ? started : done.startedAt();
+        }
+        boolean replace = done != null;
         String key = run.workflow() + "/" + run.runKey() + "/" + at;
         Encoded encoded;
-        for (int attempt = 1; ; attempt++) {
+        for (int attempt = first; ; attempt++) {
             try {
-                encoded = inside != null ? inTransaction(at, name, attempt, started, inside) : outside(at, name, attempt, started, key, Objects.requireNonNull(outside));
+                encoded = inside != null ? inTransaction(at, name, attempt, started, replace, inside)
+                    : outside(at, name, attempt, started, replace, key, Objects.requireNonNull(outside));
                 break;
             } catch (FlowInterrupt stop) {
                 throw stop;
             } catch (Exception failure) {
                 Exception cause = failure instanceof StepThrew threw ? (Exception) Objects.requireNonNull(threw.getCause()) : failure;
+                String type = cause.getClass().getName();
+                String message = cause.getMessage() == null ? null : Errors.cut(cause.getMessage());
                 if (attempt >= options.attempts() || !options.retryOn().test(cause)) {
-                    String type = cause.getClass().getName();
-                    String message = cause.getMessage() == null ? null : Errors.cut(cause.getMessage());
-                    checkpoint(new EventView(at, ordinal, STEP, name, null, null, type, message, attempt, started, runner.now()));
+                    checkpoint(new EventView(at, ordinal, STEP, name, null, null, type, message, attempt, started, runner.now()), replace);
                     throw new StepFailedException(name, type, message, attempt, cause);
                 }
-                pause(options.delayAfter(attempt));
+                Duration delay = options.delayAfter(attempt);
+                if (delay.compareTo(INLINE_RETRY_MAX) > 0) {
+                    // Too long to hold a thread for: the run waits, and an activation then makes the next attempt.
+                    Instant due = runner.now().plus(delay);
+                    checkpoint(new EventView(at, ordinal, STEP_RETRY, name, due.toString(), null, type, message, attempt, started, runner.now()),
+                        replace);
+                    throw waitFor("attempt " + (attempt + 1) + " of step '" + name + "'", due);
+                }
+                pause(delay);
             }
         }
         // What a step returns the first time is what it will return on replay: decoded from what was journaled.
         return (R) decode(encoded.text(), encoded.type());
     }
 
-    private <R extends @Nullable Object> Encoded outside(String at, String name, int attempt, Instant started, String key, Call<R> work)
-        throws Exception {
+    private <R extends @Nullable Object> Encoded outside(String at, String name, int attempt, Instant started, boolean replace, String key,
+        Call<R> work) throws Exception {
         Encoded encoded = encode(work.run(key));
-        checkpoint(new EventView(at, ordinal, STEP, name, encoded.text(), encoded.type(), null, null, attempt, started, runner.now()));
+        checkpoint(new EventView(at, ordinal, STEP, name, encoded.text(), encoded.type(), null, null, attempt, started, runner.now()), replace);
         return encoded;
     }
 
     /** Runs the work and journals it in one transaction, fenced first, so both commit or neither does. */
-    private <R extends @Nullable Object> Encoded inTransaction(String at, String name, int attempt, Instant started, Transactional<R> work) {
+    private <R extends @Nullable Object> Encoded inTransaction(String at, String name, int attempt, Instant started, boolean replace,
+        Transactional<R> work) {
         return checkpointed(name, transaction -> {
             if (!runner.store().fence(transaction, run.runId(), run.activation())) {
                 throw fenced();
@@ -187,7 +232,8 @@ final class Activation implements Flow {
             } catch (Exception threw) {
                 throw new StepThrew(threw);
             }
-            append(transaction, new EventView(at, ordinal, STEP, name, result.text(), result.type(), null, null, attempt, started, runner.now()));
+            append(transaction, new EventView(at, ordinal, STEP, name, result.text(), result.type(), null, null, attempt, started, runner.now()),
+                replace);
             return result;
         });
     }
@@ -215,12 +261,13 @@ final class Activation implements Flow {
     public Instant now() {
         guard();
         String at = String.valueOf(++seq);
-        EventView done = replayed(at, NOW, null);
+        EventView done = replayed(at, Set.of(NOW), null);
         if (done != null) {
             return Instant.parse(Objects.requireNonNull(done.result()));
         }
+        cancellable();
         Instant now = runner.now();
-        checkpoint(new EventView(at, ordinal, NOW, null, now.toString(), null, null, null, 1, null, now));
+        checkpoint(new EventView(at, ordinal, NOW, null, now.toString(), null, null, null, 1, null, now), false);
         return now;
     }
 
@@ -228,12 +275,13 @@ final class Activation implements Flow {
     public UUID uuid() {
         guard();
         String at = String.valueOf(++seq);
-        EventView done = replayed(at, UUID_KIND, null);
+        EventView done = replayed(at, Set.of(UUID_KIND), null);
         if (done != null) {
             return UUID.fromString(Objects.requireNonNull(done.result()));
         }
+        cancellable();
         UUID uuid = UUID.randomUUID();
-        checkpoint(new EventView(at, ordinal, UUID_KIND, null, uuid.toString(), null, null, null, 1, null, runner.now()));
+        checkpoint(new EventView(at, ordinal, UUID_KIND, null, uuid.toString(), null, null, null, 1, null, runner.now()), false);
         return uuid;
     }
 
@@ -241,13 +289,132 @@ final class Activation implements Flow {
     public Random random() {
         guard();
         String at = String.valueOf(++seq);
-        EventView done = replayed(at, RANDOM, null);
+        EventView done = replayed(at, Set.of(RANDOM), null);
         if (done != null) {
             return new Random(Long.parseLong(Objects.requireNonNull(done.result())));
         }
+        cancellable();
         long seed = new java.security.SecureRandom().nextLong();
-        checkpoint(new EventView(at, ordinal, RANDOM, null, Long.toString(seed), null, null, null, 1, null, runner.now()));
+        checkpoint(new EventView(at, ordinal, RANDOM, null, Long.toString(seed), null, null, null, 1, null, runner.now()), false);
         return new Random(seed);
+    }
+
+    // --- waiting
+
+    @Override
+    public void sleep(Duration duration) {
+        Objects.requireNonNull(duration, "duration");
+        if (duration.isNegative()) {
+            throw new IllegalArgumentException("A sleep can't be negative: " + duration);
+        }
+        sleep(duration, null);
+    }
+
+    @Override
+    public void sleepUntil(Instant time) {
+        sleep(null, Objects.requireNonNull(time, "time"));
+    }
+
+    private void sleep(@Nullable Duration duration, @Nullable Instant time) {
+        guard();
+        String at = String.valueOf(++seq);
+        EventView done = replayed(at, Set.of(SLEEP), null);
+        Instant due;
+        if (done == null) {
+            cancellable();
+            Instant now = runner.now();
+            due = time != null ? time : now.plus(Objects.requireNonNull(duration));
+            checkpoint(new EventView(at, ordinal, SLEEP, null, due.toString(), null, null, null, 1, now, now), false);
+        } else {
+            due = Instant.parse(Objects.requireNonNull(done.result()));
+        }
+        // Over once it is due, or once the code went on past it: the journal has what came next.
+        if (journal.containsKey(String.valueOf(seq + 1)) || !runner.now().isBefore(due)) {
+            return;
+        }
+        cancellable();
+        throw waitFor("a timer", due);
+    }
+
+    @Override
+    public <T> T await(SignalRef<T> signal) {
+        Objects.requireNonNull(signal, "signal");
+        return awaitSignal(signal, null).orElseThrow();
+    }
+
+    @Override
+    public <T> Optional<T> await(SignalRef<T> signal, Duration timeout) {
+        Objects.requireNonNull(signal, "signal");
+        Objects.requireNonNull(timeout, "timeout");
+        if (timeout.isNegative()) {
+            throw new IllegalArgumentException("A timeout can't be negative: " + timeout);
+        }
+        return awaitSignal(signal, timeout);
+    }
+
+    private <T> Optional<T> awaitSignal(SignalRef<T> signal, @Nullable Duration timeout) {
+        guard();
+        String at = String.valueOf(++seq);
+        EventView done = replayed(at, AWAIT_KINDS, signal.name());
+        if (done != null && done.kind().equals(SIGNAL)) {
+            return Optional.of(payload(signal, Objects.requireNonNull(done.result())));
+        }
+        if (done != null && done.kind().equals(TIMEOUT)) {
+            if (timeout == null) {
+                throw nonDeterministic("Journal seq " + at + " is an await of signal '" + signal.name() + "' that timed out, but the code now "
+                    + "awaits it without a timeout: the code changed since the run started");
+            }
+            return Optional.empty();
+        }
+        cancellable();
+        Instant now = runner.now();
+        @Nullable Instant due = done != null ? (done.result() == null ? null : Instant.parse(done.result()))
+            : timeout == null ? null : now.plus(timeout);
+        boolean replace = done != null;
+        // The oldest signal of the name, consumed in the transaction that journals it.
+        Optional<FlowStore.Signal> taken = inCheckpoint("signal '" + signal.name() + "'", transaction -> {
+            Optional<FlowStore.Signal> found = runner.store().take(transaction, run.runId(), signal.name(), at);
+            if (found.isPresent()) {
+                append(transaction, new EventView(at, ordinal, SIGNAL, signal.name(), found.get().payload(), found.get().payloadType(), null, null,
+                    1, done == null ? now : done.startedAt(), runner.now()), replace);
+            }
+            return found;
+        });
+        if (taken.isPresent()) {
+            wrote();
+            return Optional.of(payload(signal, taken.get().payload()));
+        }
+        if (due != null && !now.isBefore(due)) {
+            checkpoint(new EventView(at, ordinal, TIMEOUT, signal.name(), null, null, null, null, 1, done == null ? now : done.startedAt(), now),
+                replace);
+            return Optional.empty();
+        }
+        if (done == null) {
+            checkpoint(new EventView(at, ordinal, AWAIT, signal.name(), due == null ? null : due.toString(), null, null, null, 1, now, now), false);
+        }
+        cancellable();
+        throw waitFor("signal '" + signal.name() + "'", due);
+    }
+
+    private <T> T payload(SignalRef<T> signal, String payload) {
+        return runner.context().codec(signal.type()).decode(payload);
+    }
+
+    /** Ends the activation: the run waits for this, until this time if any. */
+    private FlowInterrupt waitFor(String what, @Nullable Instant until) {
+        FlowInterrupt wait = FlowInterrupt.waiting(what, until);
+        interrupt = wait;
+        return wait;
+    }
+
+    /** Throws into the workflow if the run is to stop, before it does new work. */
+    private void cancellable() {
+        String reason = cancelReason;
+        if (reason != null) {
+            CancelledException cancelled = new CancelledException(reason);
+            cancellation = cancelled;
+            throw cancelled;
+        }
     }
 
     // --- the journal
@@ -265,15 +432,20 @@ final class Activation implements Flow {
         if (mismatch != null) {
             throw mismatch;
         }
+        CancelledException cancelled = cancellation;
+        if (cancelled != null) {
+            throw cancelled;
+        }
     }
 
     /** What the journal has at this seq, checked against the call the code makes now; null if nothing. */
-    private @Nullable EventView replayed(String at, String kind, @Nullable String name) {
+    private @Nullable EventView replayed(String at, Set<String> kinds, @Nullable String name) {
         EventView event = journal.get(at);
         if (event == null) {
             return null;
         }
-        if (!event.kind().equals(kind) || !Objects.equals(event.name(), name)) {
+        if (!kinds.contains(event.kind()) || !Objects.equals(event.name(), name)) {
+            String kind = kinds.contains(STEP) ? STEP : kinds.contains(AWAIT) ? AWAIT : kinds.iterator().next();
             throw nonDeterministic("Journal seq " + at + " is " + describe(event.kind(), event.name()) + ", but the code now calls "
                 + describe(kind, name) + ": the code changed since the run started");
         }
@@ -290,17 +462,25 @@ final class Activation implements Flow {
         return mismatch;
     }
 
-    /** Journals an event in a transaction of its own. */
-    private void checkpoint(EventView event) {
+    /** Journals an event in a transaction of its own; with {@code replace}, in place of the wait at its seq. */
+    private void checkpoint(EventView event, boolean replace) {
         checkpointed(describe(event.kind(), event.name()), transaction -> {
-            append(transaction, event);
+            append(transaction, event, replace);
             return null;
         });
     }
 
-    private void append(StoreTransaction transaction, EventView event) throws Exception {
-        if (!runner.store().append(transaction, run.runId(), run.activation(), event, event.finishedAt())) {
-            throw fenced();
+    private void append(StoreTransaction transaction, EventView event, boolean replace) throws Exception {
+        switch (runner.store().append(transaction, run.runId(), run.activation(), event, replace, event.finishedAt())) {
+            case WRITTEN -> {
+            }
+            case CANCEL_REQUESTED -> {
+                // Cancelled while this activation ran: its next call throws.
+                if (cancelReason == null) {
+                    cancelReason = runner.store().find(transaction, run.runId()).map(RunView::cancelRequested).orElse("cancelled");
+                }
+            }
+            case FENCED -> throw fenced();
         }
     }
 
@@ -308,20 +488,29 @@ final class Activation implements Flow {
      * Runs a checkpoint's transaction: what it journals counts once it commits. A failure of the
      * store ends the activation; one a step threw comes out as it was, to be tried again.
      */
-    private <T extends @Nullable Object> T checkpointed(String what, io.github.khopland.pgtasks.engine.extension.ExtensionContext.Work<T> work) {
-        T result;
+    private <T extends @Nullable Object> T checkpointed(String what, ExtensionContext.Work<T> work) {
+        T result = inCheckpoint(what, work);
+        wrote();
+        return result;
+    }
+
+    /** Runs a checkpoint's transaction; {@link #wrote()} counts it once it journaled something. */
+    private <T extends @Nullable Object> T inCheckpoint(String what, ExtensionContext.Work<T> work) {
         try {
-            result = runner.context().transact("Journaling " + what + " of run " + run.runId(), work);
+            return runner.context().transact("Journaling " + what + " of run " + run.runId(), work);
         } catch (FlowInterrupt | StepThrew passed) {
             throw passed;
         } catch (RuntimeException failure) {
             throw stopped(FlowInterrupt.Reason.INFRASTRUCTURE, "A checkpoint of run " + run.runId() + " failed: " + failure.getMessage(), failure);
         }
+    }
+
+    /** A checkpoint committed: the next event's ordinal, and a crash here if a test asked for one. */
+    private void wrote() {
         ordinal++;
         if (++written == crashAfter) {
             throw stopped(FlowInterrupt.Reason.CRASH, "Crashed after checkpoint " + written + ", as the test asked", null);
         }
-        return result;
     }
 
     private FlowInterrupt fenced() {

@@ -48,6 +48,18 @@ class FlowStoreTest {
         return context.transact("reading a journal", work);
     }
 
+    private static Optional<FlowStore.Signal> taken(ExtensionContext context, ExtensionContext.Work<Optional<FlowStore.Signal>> work) {
+        return context.transact("taking a signal", work);
+    }
+
+    private static FlowStore.Appended appended(ExtensionContext context, ExtensionContext.Work<FlowStore.Appended> work) {
+        return context.transact("journaling", work);
+    }
+
+    private static int count(ExtensionContext context, ExtensionContext.Work<Integer> work) {
+        return context.transact("counting", work);
+    }
+
     private static EventView event(String seq, int ordinal) {
         return new EventView(seq, ordinal, "step", "s" + seq, "r" + seq, String.class.getName(), null, null, 1, T, T);
     }
@@ -55,10 +67,10 @@ class FlowStoreTest {
     @EveryStore
     void a_run_is_added_once_per_workflow_and_key(TaskStore store) throws Exception {
         with(store, (context, flows) -> {
-            FlowStore.NewRun run = new FlowStore.NewRun("wf", "k", 3, "in", "java.lang.String");
+            FlowStore.NewRun run = new FlowStore.NewRun("wf", "k", 3, "in", "java.lang.String", null);
             assertThat(bool(context, tx -> flows.insert(tx, run, T))).isTrue();
             assertThat(bool(context, tx -> flows.insert(tx, run, T))).isFalse();
-            assertThat(bool(context, tx -> flows.insert(tx, new FlowStore.NewRun("wf", "k2", 1, null, null), T))).isTrue();
+            assertThat(bool(context, tx -> flows.insert(tx, new FlowStore.NewRun("wf", "k2", 1, null, null, null), T))).isTrue();
 
             RunView found = run(context, tx -> flows.find(tx, "wf", "k")).orElseThrow();
             assertThat(found).extracting(RunView::status, RunView::version, RunView::activation, RunView::input, RunView::journalLength)
@@ -75,19 +87,19 @@ class FlowStoreTest {
     void a_rolled_back_transaction_leaves_nothing(TaskStore store) throws Exception {
         with(store, (context, flows) -> {
             assertThatThrownBy(() -> context.transact("insert and fail", tx -> {
-                flows.insert(tx, new FlowStore.NewRun("wf", "k", 1, null, null), T);
+                flows.insert(tx, new FlowStore.NewRun("wf", "k", 1, null, null, null), T);
                 long id = flows.find(tx, "wf", "k").orElseThrow().runId();
                 flows.activate(tx, "wf", "k", FlowRunner.ACTIVATABLE, T);
-                flows.append(tx, id, 1, event("1", 0), T);
+                flows.append(tx, id, 1, event("1", 0), false, T);
                 throw new IllegalStateException("roll back");
             })).hasMessage("roll back");
             assertThat(run(context, tx -> flows.find(tx, "wf", "k"))).isEmpty();
 
-            bool(context, tx -> flows.insert(tx, new FlowStore.NewRun("wf", "k", 1, null, null), T));
+            bool(context, tx -> flows.insert(tx, new FlowStore.NewRun("wf", "k", 1, null, null, null), T));
             long id = run(context, tx -> flows.find(tx, "wf", "k")).orElseThrow().runId();
             run(context, tx -> flows.activate(tx, "wf", "k", FlowRunner.ACTIVATABLE, T));
             assertThatThrownBy(() -> context.transact("append and fail", tx -> {
-                flows.append(tx, id, 1, event("1", 0), T);
+                flows.append(tx, id, 1, event("1", 0), false, T);
                 flows.settle(tx, id, 1, RunStatus.COMPLETED, "out", null, T);
                 throw new IllegalStateException("roll back");
             })).hasMessage("roll back");
@@ -100,18 +112,18 @@ class FlowStoreTest {
     @EveryStore
     void each_activation_fences_out_the_ones_before_it(TaskStore store) throws Exception {
         with(store, (context, flows) -> {
-            bool(context, tx -> flows.insert(tx, new FlowStore.NewRun("wf", "k", 1, null, null), T));
+            bool(context, tx -> flows.insert(tx, new FlowStore.NewRun("wf", "k", 1, null, null, null), T));
             RunView first = run(context, tx -> flows.activate(tx, "wf", "k", FlowRunner.ACTIVATABLE, T)).orElseThrow();
             assertThat(first).extracting(RunView::activation, RunView::status).containsExactly(1L, RunStatus.RUNNING);
-            assertThat(bool(context, tx -> flows.append(tx, first.runId(), 1, event("1", 0), T))).isTrue();
+            assertThat(appended(context, tx -> flows.append(tx, first.runId(), 1, event("1", 0), false, T))).isEqualTo(FlowStore.Appended.WRITTEN);
 
             RunView second = run(context, tx -> flows.activate(tx, "wf", "k", FlowRunner.ACTIVATABLE, T)).orElseThrow();
             assertThat(second.activation()).isEqualTo(2);
             assertThat(bool(context, tx -> flows.fence(tx, first.runId(), 1))).isFalse();
-            assertThat(bool(context, tx -> flows.append(tx, first.runId(), 1, event("2", 1), T))).isFalse();
+            assertThat(appended(context, tx -> flows.append(tx, first.runId(), 1, event("2", 1), false, T))).isEqualTo(FlowStore.Appended.FENCED);
             assertThat(bool(context, tx -> flows.settle(tx, first.runId(), 1, RunStatus.COMPLETED, "x", null, T))).isFalse();
             assertThat(bool(context, tx -> flows.fence(tx, first.runId(), 2))).isTrue();
-            assertThat(bool(context, tx -> flows.append(tx, first.runId(), 2, event("2", 1), T))).isTrue();
+            assertThat(appended(context, tx -> flows.append(tx, first.runId(), 2, event("2", 1), false, T))).isEqualTo(FlowStore.Appended.WRITTEN);
             assertThat(bool(context, tx -> flows.settle(tx, first.runId(), 2, RunStatus.COMPLETED, "out", null, T))).isTrue();
 
             RunView finished = run(context, tx -> flows.find(tx, first.runId())).orElseThrow();
@@ -127,12 +139,85 @@ class FlowStoreTest {
     @EveryStore
     void a_failed_step_is_journaled_with_its_error(TaskStore store) throws Exception {
         with(store, (context, flows) -> {
-            bool(context, tx -> flows.insert(tx, new FlowStore.NewRun("wf", "k", 1, null, null), T));
+            bool(context, tx -> flows.insert(tx, new FlowStore.NewRun("wf", "k", 1, null, null, null), T));
             RunView run = run(context, tx -> flows.activate(tx, "wf", "k", FlowRunner.ACTIVATABLE, T)).orElseThrow();
             EventView failed = new EventView("1", 0, "step", "charge", null, null, "java.lang.IllegalStateException", "declined", 3, T, T);
-            bool(context, tx -> flows.append(tx, run.runId(), 1, failed, T));
+            appended(context, tx -> flows.append(tx, run.runId(), 1, failed, false, T));
             assertThat(events(context, tx -> flows.journal(tx, run.runId()))).containsExactly(failed);
             assertThat(List.of(failed.failed())).containsExactly(true);
+        });
+    }
+
+    @EveryStore
+    void a_wait_is_journaled_in_place_and_the_run_says_what_it_waits_for(TaskStore store) throws Exception {
+        with(store, (context, flows) -> {
+            Instant deadline = T.plusSeconds(3600);
+            bool(context, tx -> flows.insert(tx, new FlowStore.NewRun("wf", "k", 1, null, null, deadline), T));
+            RunView run = run(context, tx -> flows.activate(tx, "wf", "k", FlowRunner.ACTIVATABLE, T)).orElseThrow();
+            assertThat(run.deadline()).isEqualTo(deadline);
+            EventView waiting = new EventView("1", 0, "await", "approval", T.plusSeconds(60).toString(), null, null, null, 1, T, T);
+            assertThat(appended(context, tx -> flows.append(tx, run.runId(), 1, waiting, false, T))).isEqualTo(FlowStore.Appended.WRITTEN);
+            assertThat(bool(context, tx -> flows.waiting(tx, run.runId(), 1, "signal 'approval'", T.plusSeconds(60), T))).isTrue();
+            assertThat(run(context, tx -> flows.find(tx, run.runId())).orElseThrow())
+                .extracting(RunView::status, RunView::waitingFor, RunView::wakeAt)
+                .containsExactly(RunStatus.WAITING, "signal 'approval'", T.plusSeconds(60));
+
+            RunView again = run(context, tx -> flows.activate(tx, "wf", "k", FlowRunner.ACTIVATABLE, T)).orElseThrow();
+            assertThat(bool(context, tx -> flows.waiting(tx, run.runId(), 1, "stale", null, T))).isFalse();
+            EventView received = new EventView("1", 1, "signal", "approval", "yes", String.class.getName(), null, null, 1, T, T);
+            assertThat(appended(context, tx -> flows.append(tx, run.runId(), 2, received, true, T))).isEqualTo(FlowStore.Appended.WRITTEN);
+            assertThat(events(context, tx -> flows.journal(tx, run.runId()))).containsExactly(received);
+            assertThat(bool(context, tx -> flows.settle(tx, run.runId(), again.activation(), RunStatus.COMPLETED, null, null, T))).isTrue();
+            assertThat(run(context, tx -> flows.find(tx, run.runId())).orElseThrow())
+                .extracting(RunView::journalLength, RunView::waitingFor, RunView::wakeAt).containsExactly(1, null, null);
+        });
+    }
+
+    @EveryStore
+    void signals_are_kept_per_run_once_per_dedup_key_and_taken_oldest_first(TaskStore store) throws Exception {
+        with(store, (context, flows) -> {
+            assertThat(bool(context, tx -> flows.signal(tx, "wf", "k", "approval", "early", "java.lang.String", null, T)))
+                .as("no such run").isFalse();
+            bool(context, tx -> flows.insert(tx, new FlowStore.NewRun("wf", "k", 1, null, null, null), T));
+            long id = run(context, tx -> flows.find(tx, "wf", "k")).orElseThrow().runId();
+            assertThat(bool(context, tx -> flows.signal(tx, "wf", "k", "approval", "first", "java.lang.String", "hook-1", T))).isTrue();
+            assertThat(bool(context, tx -> flows.signal(tx, "wf", "k", "approval", "again", "java.lang.String", "hook-1", T))).isFalse();
+            assertThat(bool(context, tx -> flows.signal(tx, "wf", "k", "other", "x", "java.lang.String", null, T))).isTrue();
+            assertThat(bool(context, tx -> flows.signal(tx, "wf", "k", "approval", "second", "java.lang.String", null, T))).isTrue();
+            assertThat(count(context, tx -> flows.pendingSignals(tx, id))).isEqualTo(3);
+
+            assertThatThrownBy(() -> context.transact("take and fail", tx -> {
+                flows.take(tx, id, "approval", "1");
+                throw new IllegalStateException("roll back");
+            })).hasMessage("roll back");
+            assertThat(taken(context, tx -> flows.take(tx, id, "approval", "1")))
+                .contains(new FlowStore.Signal("first", "java.lang.String"));
+            assertThat(taken(context, tx -> flows.take(tx, id, "approval", "2")))
+                .contains(new FlowStore.Signal("second", "java.lang.String"));
+            assertThat(taken(context, tx -> flows.take(tx, id, "approval", "3"))).isEmpty();
+            assertThat(count(context, tx -> flows.pendingSignals(tx, id))).isEqualTo(1);
+
+            run(context, tx -> flows.activate(tx, "wf", "k", FlowRunner.ACTIVATABLE, T));
+            bool(context, tx -> flows.settle(tx, id, 1, RunStatus.COMPLETED, null, null, T));
+            assertThat(bool(context, tx -> flows.signal(tx, "wf", "k", "approval", "late", "java.lang.String", null, T)))
+                .as("a finished run gets no signals").isFalse();
+        });
+    }
+
+    @EveryStore
+    void a_cancel_keeps_its_first_reason_and_skips_finished_runs(TaskStore store) throws Exception {
+        with(store, (context, flows) -> {
+            assertThat(bool(context, tx -> flows.cancel(tx, "wf", "k", "no run", T))).isFalse();
+            bool(context, tx -> flows.insert(tx, new FlowStore.NewRun("wf", "k", 1, null, null, null), T));
+            assertThat(bool(context, tx -> flows.cancel(tx, "wf", "k", "customer asked", T))).isTrue();
+            assertThat(bool(context, tx -> flows.cancel(tx, "wf", "k", "again", T))).isTrue();
+            RunView run = run(context, tx -> flows.find(tx, "wf", "k")).orElseThrow();
+            assertThat(run.cancelRequested()).isEqualTo("customer asked");
+            run(context, tx -> flows.activate(tx, "wf", "k", FlowRunner.ACTIVATABLE, T));
+            assertThat(appended(context, tx -> flows.append(tx, run.runId(), 1, event("1", 0), false, T)))
+                .as("a checkpoint tells the activation it was asked to stop").isEqualTo(FlowStore.Appended.CANCEL_REQUESTED);
+            bool(context, tx -> flows.settle(tx, run.runId(), 1, RunStatus.CANCELLED, null, "cancelled", T));
+            assertThat(bool(context, tx -> flows.cancel(tx, "wf", "k", "too late", T))).isFalse();
         });
     }
 }

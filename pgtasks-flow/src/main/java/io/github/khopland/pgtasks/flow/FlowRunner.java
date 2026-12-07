@@ -1,5 +1,6 @@
 package io.github.khopland.pgtasks.flow;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -87,7 +88,8 @@ final class FlowRunner {
         }
         RunView run = loaded.run();
         int crashAfter = run.activation() == 1 ? crashes.getOrDefault(id(ref.name(), key), 0) : 0;
-        Activation flow = new Activation(this, run, loaded.journal(), registration.workflow().getClass().getClassLoader(), crashAfter);
+        Activation flow = new Activation(this, run, loaded.journal(), registration.workflow().getClass().getClassLoader(), crashAfter,
+            cancelReason(run));
         @Nullable String encoded;
         try {
             I decoded = context.codec(ref.input()).decode(Objects.requireNonNull(run.input(), "the run's input"));
@@ -97,12 +99,29 @@ final class FlowRunner {
         } catch (Throwable thrown) {
             return ended(flow, run, thrown);
         }
+        CancelledException cancelled = flow.cancellation();
+        if (cancelled != null) {
+            // The workflow caught it and returned: cancelled all the same.
+            return settle(run, RunStatus.CANCELLED, null, cancelled.getMessage()) ? Decision.success() : fenced(run);
+        }
         return settle(run, RunStatus.COMPLETED, encoded, null) ? Decision.success() : fenced(run);
+    }
+
+    /** Why the run is to stop: asked to, or past its deadline; null if it isn't. */
+    private @Nullable String cancelReason(RunView run) {
+        if (run.cancelRequested() != null) {
+            return run.cancelRequested();
+        }
+        Instant deadline = run.deadline();
+        return deadline != null && !now().isBefore(deadline) ? "its deadline passed at " + deadline : null;
     }
 
     /** The workflow threw, or an activation ended from inside it: what becomes of the run and its driver task. */
     private Decision ended(Activation flow, RunView run, Throwable thrown) {
         FlowInterrupt stop = flow.interrupt();
+        if (stop != null && stop.reason() == FlowInterrupt.Reason.WAIT) {
+            return waits(run, Objects.requireNonNull(stop.waitingFor()), stop.wakeAt());
+        }
         if (stop != null) {
             // Ended from inside a call, whatever the workflow made of it: tried again from the journal.
             if (stop.reason() != FlowInterrupt.Reason.CRASH) {
@@ -112,6 +131,15 @@ final class FlowRunner {
             return Decision.failed(stop);
         }
         NonDeterminismException mismatch = flow.nonDeterminism();
+        String cancelReason = cancelReason(run);
+        if (mismatch != null && cancelReason != null) {
+            // Stuck, or as good as: cancelling it ends it, without its code having to get anywhere.
+            return settle(run, RunStatus.CANCELLED, null, "The run was cancelled: " + cancelReason) ? Decision.success() : fenced(run);
+        }
+        CancelledException cancelled = flow.cancellation();
+        if (cancelled != null) {
+            return settle(run, RunStatus.CANCELLED, null, cancelled.getMessage()) ? Decision.success() : fenced(run);
+        }
         if (mismatch != null) {
             if (!settle(run, RunStatus.STUCK, null, Errors.describe(mismatch))) {
                 return fenced(run);
@@ -141,6 +169,25 @@ final class FlowRunner {
             }
             return true;
         });
+    }
+
+    /**
+     * The run waits: for a time, it is woken by its driver task coming due; for a signal alone, the
+     * driver task is done, and sending the signal pushes a new one. Its deadline wakes it either way.
+     */
+    private Decision waits(RunView run, String waitingFor, @Nullable Instant wakeAt) {
+        Instant deadline = run.deadline();
+        Instant wake = deadline != null && (wakeAt == null || deadline.isBefore(wakeAt)) ? deadline : wakeAt;
+        boolean ours = context.transact("Run " + run.runId() + " waits for " + waitingFor,
+            transaction -> store().waiting(transaction, run.runId(), run.activation(), waitingFor, wake, now()));
+        if (!ours) {
+            return fenced(run);
+        }
+        if (wake == null) {
+            return Decision.success();
+        }
+        Duration delay = Duration.between(now(), wake);
+        return Decision.later(delay.isNegative() ? Duration.ZERO : delay);
     }
 
     private static Decision fenced(RunView run) {

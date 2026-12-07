@@ -895,22 +895,35 @@ pgtasks and tested with `CursorSourceTck`.
 
 `pgtasks-flow` runs workflows written as plain Java: each `Flow` call is journaled, so a run
 survives crashes and deploys and resumes where it stopped, on any node. It is the first shipped
-extension with tables of its own (`flow_run`, `flow_event`, applied through `ExtensionSchema` as
-`flow`), and is built only on the hooks above: a driver topic per workflow (`flow.<name>`), a push
-hook that writes a run in the transaction that starts it, a channel that tells awaiters on every
-node, and `codec(type)` for step results.
+extension with tables of its own (`flow_run`, `flow_event`, `flow_signal`, applied through
+`ExtensionSchema` as `flow`), and is built only on the hooks above: a driver topic per workflow
+(`flow.<name>`), a push hook that writes a run, a signal or a cancel in the caller's transaction, a
+channel that tells awaiters on every node, and `codec(type)` for step results.
 
 ```java
 Flows flows = Flows.of(Flows.register(ORDER, (flow, order) -> {
     Reservation stock = flow.transact("reserve", tx -> inventory.reserve(tx, order)); // commits with its checkpoint
     Payment payment = flow.call("charge", key -> payments.charge(order, key));        // the same key on every attempt
-    return new Receipt(stock.id(), payment.id());
+    Optional<Approval> approval = flow.await(APPROVAL, Duration.ofDays(3));           // no thread waits
+    return new Receipt(stock.id(), payment.id(), approval.isPresent());
 }));
 flows.start(ORDER, order.id(), order);                                                // in the caller's transaction
+flows.signal(ORDER, order.id(), APPROVAL, new Approval("ana"));                       // from a controller or webhook
 ```
 
 Each activation raises the run's fence first, and every checkpoint after it is written only while
 the fence is still its own, so a node that lost its claim writes nothing more. Code that no longer
 matches a run's journal gets the run `STUCK` and its driver task dead-lettered. `FlowTester` runs
 workflows in memory, and `crashAfterEachStep` shows a workflow resumes the same after a crash
-anywhere. Waits (sleep, signals, children), compensation and the operator views come next.
+anywhere.
+
+A run waits without holding a thread: `sleep`, `sleepUntil`, `await(signal[, timeout])`, and a step
+whose next attempt is more than 5 s off end the activation with the run `WAITING`. A wait for a
+time leaves the driver task scheduled for it (`Decision.later`); a wait for a signal alone ends it,
+and `signal` pushes a new one with `Insertion.SUPERSEDE`. Under `SINGULAR_BY_IDENTIFIER` that one
+waits behind an activation that is running, so a signal that activation missed is seen by the next,
+and none is left over. Signals are kept in `flow_signal` and consumed oldest first, in the
+transaction that journals them; a dedup key keeps a redelivered webhook from signalling twice.
+`cancel` (or a workflow's `deadline`) makes the next call that would do new work throw
+`CancelledException` and ends the run `CANCELLED`; a cancel that arrives during an activation is
+reported by its next checkpoint. Children, compensation and the operator views come next.

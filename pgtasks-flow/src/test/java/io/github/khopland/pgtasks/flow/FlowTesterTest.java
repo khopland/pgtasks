@@ -1,5 +1,7 @@
 package io.github.khopland.pgtasks.flow;
 
+import java.time.Duration;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.khopland.pgtasks.jackson.JacksonPayloadCodecs;
@@ -65,6 +67,118 @@ class FlowTesterTest {
                 .isInstanceOf(AssertionError.class)
                 .hasMessageContaining("is STUCK, not COMPLETED")
                 .hasMessageContaining("Journal seq 1 is step 'slow path', but the code now calls step 'fast path'");
+        }
+    }
+
+    record Approval(String by) {
+    }
+
+    static final SignalRef<Approval> APPROVAL = SignalRef.of("approval", Approval.class);
+
+    /** Charges, then waits up to 3 days for an approval. */
+    private static Workflow<Request, String> approvalFlow() {
+        return (flow, request) -> {
+            flow.step("reserve", () -> request.customer());
+            Optional<Approval> approval = flow.await(APPROVAL, Duration.ofDays(3));
+            return approval.map(by -> "approved by " + by.by()).orElse("expired");
+        };
+    }
+
+    @Test
+    void a_run_waiting_three_days_for_approval_takes_no_time() {
+        try (FlowTester flows = tester(approvalFlow())) {
+            long started = System.nanoTime();
+            RunView waiting = flows.run(CHECKOUT, "c-1", new Request("ada", 3));
+            assertThat(waiting.status()).isEqualTo(RunStatus.WAITING);
+            assertThat(waiting.waitingFor()).isEqualTo("signal 'approval'");
+            assertThat(waiting.wakeAt()).isEqualTo(flows.clock().instant().plus(Duration.ofDays(3)));
+
+            flows.advance(Duration.ofDays(2));
+            assertThat(flows.flows().handle(CHECKOUT, "c-1").status()).isEqualTo(RunStatus.WAITING);
+            flows.advance(Duration.ofDays(1));
+            RunView expired = flows.flows().handle(CHECKOUT, "c-1").view().orElseThrow();
+            Duration took = Duration.ofNanos(System.nanoTime() - started);
+
+            assertThat(expired.status()).isEqualTo(RunStatus.COMPLETED);
+            assertThat(expired.output()).isEqualTo("expired");
+            assertThat(took).as("three days in the run's time").isLessThan(Duration.ofSeconds(2));
+        }
+    }
+
+    @Test
+    void a_signal_completes_a_waiting_run() {
+        try (FlowTester flows = tester(approvalFlow())) {
+            RunHandle<String> run = flows.start(CHECKOUT, "c-1", new Request("ada", 3));
+            flows.runUntilIdle();
+            flows.advance(Duration.ofHours(5));
+            flows.signal(CHECKOUT, "c-1", APPROVAL, new Approval("ana"));
+
+            RunView done = flows.view(run);
+            assertThat(done.status()).isEqualTo(RunStatus.COMPLETED);
+            assertThat(done.output()).isEqualTo("approved by ana");
+            assertThat(flows.pendingSignals(done)).isZero();
+            assertThat(flows.journal(done)).extracting(EventView::kind).containsExactly("step", "signal");
+        }
+    }
+
+    @Test
+    void a_step_whose_next_attempt_is_minutes_off_waits_without_a_thread() {
+        AtomicInteger attempts = new AtomicInteger();
+        StepOptions slowRetries = StepOptions.DEFAULT.attempts(3).backoff(Duration.ofMinutes(1), Duration.ofMinutes(10));
+        try (FlowTester flows = tester((flow, request) -> flow.call("charge", slowRetries, key -> {
+            if (attempts.incrementAndGet() < 3) {
+                throw new IllegalStateException("gateway down");
+            }
+            return "charged on attempt " + attempts.get();
+        }))) {
+            RunView first = flows.run(CHECKOUT, "c-1", new Request("ada", 3));
+            assertThat(first.status()).isEqualTo(RunStatus.WAITING);
+            assertThat(first.waitingFor()).isEqualTo("attempt 2 of step 'charge'");
+            assertThat(flows.journal(first)).extracting(EventView::kind, EventView::attempts, EventView::error)
+                .containsExactly(org.assertj.core.groups.Tuple.tuple("step_retry", 1, "gateway down"));
+
+            flows.advance(Duration.ofMinutes(1));
+            RunView second = flows.flows().handle(CHECKOUT, "c-1").view().orElseThrow();
+            assertThat(second.waitingFor()).isEqualTo("attempt 3 of step 'charge'");
+            flows.advance(Duration.ofMinutes(2));
+
+            RunView done = flows.flows().handle(CHECKOUT, "c-1").view().orElseThrow();
+            assertThat(done.status()).isEqualTo(RunStatus.COMPLETED);
+            assertThat(done.output()).isEqualTo("charged on attempt 3");
+            assertThat(flows.journal(done)).extracting(EventView::kind, EventView::attempts)
+                .containsExactly(org.assertj.core.groups.Tuple.tuple("step", 3));
+        }
+    }
+
+    @Test
+    void a_workflow_that_sleeps_survives_a_crash_after_each_step() {
+        try (FlowTester flows = tester((flow, request) -> {
+            int price = flow.step("price", () -> request.amount() * 10);
+            flow.sleep(Duration.ofHours(1));
+            return flow.step("receipt", () -> request.customer() + " " + price);
+        })) {
+            assertThat(flows.crashAfterEachStep(CHECKOUT, new Request("ada", 3))).isEqualTo(3);
+        }
+    }
+
+    @Test
+    void a_stuck_run_is_cancelled_without_running_its_code() {
+        AtomicInteger activations = new AtomicInteger();
+        try (FlowTester flows = tester((flow, request) -> {
+            if (activations.incrementAndGet() == 1) {
+                flow.step("old", () -> "x");
+                flow.sleep(Duration.ofMinutes(1));
+            }
+            return flow.step("new", () -> "y");
+        })) {
+            flows.run(CHECKOUT, "c-1", new Request("ada", 3));
+            flows.runToEnd();
+            assertThat(flows.flows().handle(CHECKOUT, "c-1").status()).isEqualTo(RunStatus.STUCK);
+
+            flows.cancel(CHECKOUT, "c-1", "abandoned");
+            RunView cancelled = flows.flows().handle(CHECKOUT, "c-1").view().orElseThrow();
+            assertThat(cancelled.status()).isEqualTo(RunStatus.CANCELLED);
+            assertThat(cancelled.error()).isEqualTo("The run was cancelled: abandoned");
         }
     }
 }

@@ -39,8 +39,19 @@ applies itself.
   with `StepOptions` retries and `StepFailedException`; `now`, `uuid` and `random` replay the same.
   A run whose code no longer matches its journal is `STUCK` (`NonDeterminismException`, driver task
   dead-lettered). `RunHandle.await` and `result()` are told of finished runs on every node.
-  `FlowTester` runs workflows in memory and checks `crashAfterEachStep`. Waits, signals, children,
-  compensation and operator views follow.
+  `FlowTester` runs workflows in memory and checks `crashAfterEachStep`. Children, compensation and
+  operator views follow.
+- Workflows wait without holding a thread: `Flow.sleep`, `sleepUntil`, `await(SignalRef)` and
+  `await(SignalRef, timeout)` end the activation with the run `WAITING` (`RunView.waitingFor`,
+  `wakeAt`), and a step whose next attempt is more than 5 s off waits the same way (`step_retry`
+  in the journal). `Flows.signal(workflow, key, signal, payload[, dedupKey])` keeps a signal in the
+  new table `flow_signal` and wakes the run, in the caller's transaction (also on `on(connection)`
+  and `independently()`); awaits consume signals oldest first, including ones sent before the run
+  waited. `Flows.cancel(workflow, key, reason)` and `WorkflowRegistration.Options.deadline` end a
+  run `CANCELLED`: the next call that does new work throws `CancelledException`; a `STUCK` run is
+  cancelled without running its code. `FlowTester` adds `signal`, `cancel`, `pendingSignals` and
+  `runToEnd()`; `run` and `runUntilIdle` now stop at waits instead of jumping the clock, and
+  `advance` runs what came due.
 - `ExtensionContext.codec(type)`: the engine's codec for a type outside any topic.
 
 ## [0.4.0] - 2026-12-07

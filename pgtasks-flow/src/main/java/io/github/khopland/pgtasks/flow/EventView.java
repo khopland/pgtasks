@@ -9,7 +9,9 @@ import org.jspecify.annotations.Nullable;
  *
  * @param seq        where the call came in the code's order of calls
  * @param ordinal    the order it was written in
- * @param kind       what kind of call: {@code step}, {@code now}, {@code uuid}, {@code random}
+ * @param kind       what kind of call: {@code step}, {@code step_retry} (a step waiting for its next attempt),
+ *                   {@code sleep}, {@code await} (waiting for a signal), {@code signal}, {@code timeout},
+ *                   {@code now}, {@code uuid}, {@code random}
  * @param name       the step's name, for a step
  * @param result     what it returned, encoded; null for null
  * @param resultType the class it returned, to decode the result with

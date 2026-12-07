@@ -23,20 +23,22 @@ final class PostgresFlowStore implements FlowStore {
 
     /** The flow tables' SQL files, applied with the engine's schema mode at each start. */
     static final ExtensionSchema SCHEMA = ExtensionSchema.of("flow", PostgresFlowStore.class, "io/github/khopland/pgtasks/flow/db",
-        List.of("V001__flow.sql"), List.of("flow_run", "flow_event"));
+        List.of("V001__flow.sql"), List.of("flow_run", "flow_event", "flow_signal"));
 
     private static final String RUN_COLUMNS = "run_id, workflow, run_key, workflow_version, status, activation, input, output, error, "
-        + "journal_len, created_at, updated_at, finished_at";
+        + "journal_len, waiting_for, wake_at, cancel_requested, deadline_at, created_at, updated_at, finished_at";
     private static final String EVENT_COLUMNS = "seq, ordinal, kind, name, result, result_type, error_type, error, attempts, started_at, finished_at";
 
     private final PostgresTaskStore store;
     private final String run;
     private final String event;
+    private final String signal;
 
     PostgresFlowStore(PostgresTaskStore store) {
         this.store = store;
         this.run = store.schema() + ".flow_run";
         this.event = store.schema() + ".flow_event";
+        this.signal = store.schema() + ".flow_signal";
     }
 
     @Override
@@ -47,7 +49,7 @@ final class PostgresFlowStore implements FlowStore {
     @Override
     public boolean insert(StoreTransaction transaction, NewRun added, Instant now) throws SQLException {
         try (PreparedStatement statement = transaction.connection().prepareStatement("INSERT INTO " + run
-            + " (workflow, run_key, workflow_version, status, input, input_type, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+            + " (workflow, run_key, workflow_version, status, input, input_type, deadline_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
             + " ON CONFLICT (workflow, run_key) DO NOTHING")) {
             statement.setString(1, added.workflow());
             statement.setString(2, added.key());
@@ -55,8 +57,9 @@ final class PostgresFlowStore implements FlowStore {
             statement.setString(4, RunStatus.PENDING.stored());
             statement.setString(5, added.input());
             statement.setString(6, added.inputType());
-            statement.setTimestamp(7, Timestamp.from(now));
+            setInstant(statement, 7, added.deadline());
             statement.setTimestamp(8, Timestamp.from(now));
+            statement.setTimestamp(9, Timestamp.from(now));
             return statement.executeUpdate() == 1;
         }
     }
@@ -151,29 +154,111 @@ final class PostgresFlowStore implements FlowStore {
     }
 
     @Override
-    public boolean append(StoreTransaction transaction, long runId, long activation, EventView added, Instant now) throws SQLException {
-        // One round trip: the fenced update finds the run, and the event is written only if it did.
+    public Appended append(StoreTransaction transaction, long runId, long activation, EventView added, boolean replace, Instant now)
+        throws SQLException {
+        // One round trip: the fenced update finds the run, the event is written only if it did, and
+        // the run's cancel request comes back with it.
+        String write = replace
+            ? "UPDATE " + event + " SET (" + EVENT_COLUMNS + ") = (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) FROM fenced WHERE " + event
+                + ".run_id = fenced.run_id AND " + event + ".seq = ? RETURNING 1"
+            : "INSERT INTO " + event + " (run_id, " + EVENT_COLUMNS + ") SELECT run_id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM fenced RETURNING 1";
         try (PreparedStatement statement = transaction.connection().prepareStatement("WITH fenced AS (UPDATE " + run
-            + " SET journal_len = journal_len + 1, updated_at = ? WHERE run_id = ? AND activation = ? RETURNING run_id)"
-            + " INSERT INTO " + event + " (run_id, " + EVENT_COLUMNS + ") SELECT run_id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM fenced")) {
-            statement.setTimestamp(1, Timestamp.from(now));
-            statement.setLong(2, runId);
-            statement.setLong(3, activation);
-            statement.setString(4, added.seq());
-            statement.setInt(5, added.ordinal());
-            statement.setString(6, added.kind());
-            statement.setString(7, added.name());
-            statement.setString(8, added.result());
-            statement.setString(9, added.resultType());
-            statement.setString(10, added.errorType());
-            statement.setString(11, added.error());
-            statement.setInt(12, added.attempts());
-            if (added.startedAt() == null) {
-                statement.setNull(13, Types.TIMESTAMP_WITH_TIMEZONE);
-            } else {
-                statement.setTimestamp(13, Timestamp.from(added.startedAt()));
+            + " SET journal_len = journal_len + ?, updated_at = ? WHERE run_id = ? AND activation = ? RETURNING run_id, cancel_requested),"
+            + " written AS (" + write + ") SELECT (SELECT count(*) FROM written), (SELECT cancel_requested FROM fenced)")) {
+            statement.setInt(1, replace ? 0 : 1);
+            statement.setTimestamp(2, Timestamp.from(now));
+            statement.setLong(3, runId);
+            statement.setLong(4, activation);
+            statement.setString(5, added.seq());
+            statement.setInt(6, added.ordinal());
+            statement.setString(7, added.kind());
+            statement.setString(8, added.name());
+            statement.setString(9, added.result());
+            statement.setString(10, added.resultType());
+            statement.setString(11, added.errorType());
+            statement.setString(12, added.error());
+            statement.setInt(13, added.attempts());
+            setInstant(statement, 14, added.startedAt());
+            statement.setTimestamp(15, Timestamp.from(added.finishedAt()));
+            if (replace) {
+                statement.setString(16, added.seq());
             }
-            statement.setTimestamp(14, Timestamp.from(added.finishedAt()));
+            try (ResultSet rows = statement.executeQuery()) {
+                rows.next();
+                if (rows.getLong(1) != 1) {
+                    return Appended.FENCED;
+                }
+                return rows.getString(2) == null ? Appended.WRITTEN : Appended.CANCEL_REQUESTED;
+            }
+        }
+    }
+
+    @Override
+    public boolean waiting(StoreTransaction transaction, long runId, long activation, String waitingFor, @Nullable Instant wakeAt, Instant now)
+        throws SQLException {
+        try (PreparedStatement statement = transaction.connection().prepareStatement("UPDATE " + run
+            + " SET status = ?, waiting_for = ?, wake_at = ?, updated_at = ? WHERE run_id = ? AND activation = ?")) {
+            statement.setString(1, RunStatus.WAITING.stored());
+            statement.setString(2, waitingFor);
+            setInstant(statement, 3, wakeAt);
+            statement.setTimestamp(4, Timestamp.from(now));
+            statement.setLong(5, runId);
+            statement.setLong(6, activation);
+            return statement.executeUpdate() == 1;
+        }
+    }
+
+    @Override
+    public boolean signal(StoreTransaction transaction, String workflow, String key, String name, String payload, String payloadType,
+        @Nullable String dedupKey, Instant now) throws SQLException {
+        try (PreparedStatement statement = transaction.connection().prepareStatement("INSERT INTO " + signal
+            + " (run_id, name, payload, payload_type, dedup_key, sent_at) SELECT run_id, ?, ?, ?, ?, ? FROM " + run
+            + " WHERE workflow = ? AND run_key = ? AND finished_at IS NULL ON CONFLICT (run_id, dedup_key) DO NOTHING")) {
+            statement.setString(1, name);
+            statement.setString(2, payload);
+            statement.setString(3, payloadType);
+            statement.setString(4, dedupKey);
+            statement.setTimestamp(5, Timestamp.from(now));
+            statement.setString(6, workflow);
+            statement.setString(7, key);
+            return statement.executeUpdate() == 1;
+        }
+    }
+
+    @Override
+    public Optional<Signal> take(StoreTransaction transaction, long runId, String name, String seq) throws SQLException {
+        try (PreparedStatement statement = transaction.connection().prepareStatement("UPDATE " + signal + " SET consumed_seq = ?"
+            + " WHERE signal_id = (SELECT signal_id FROM " + signal + " WHERE run_id = ? AND name = ? AND consumed_seq IS NULL"
+            + " ORDER BY signal_id LIMIT 1 FOR UPDATE) RETURNING payload, payload_type")) {
+            statement.setString(1, seq);
+            statement.setLong(2, runId);
+            statement.setString(3, name);
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next() ? Optional.of(new Signal(rows.getString(1), rows.getString(2))) : Optional.empty();
+            }
+        }
+    }
+
+    @Override
+    public int pendingSignals(StoreTransaction transaction, long runId) throws SQLException {
+        try (PreparedStatement statement = transaction.connection().prepareStatement("SELECT count(*) FROM " + signal
+            + " WHERE run_id = ? AND consumed_seq IS NULL")) {
+            statement.setLong(1, runId);
+            try (ResultSet rows = statement.executeQuery()) {
+                rows.next();
+                return rows.getInt(1);
+            }
+        }
+    }
+
+    @Override
+    public boolean cancel(StoreTransaction transaction, String workflow, String key, String reason, Instant now) throws SQLException {
+        try (PreparedStatement statement = transaction.connection().prepareStatement("UPDATE " + run
+            + " SET cancel_requested = coalesce(cancel_requested, ?), updated_at = ? WHERE workflow = ? AND run_key = ? AND finished_at IS NULL")) {
+            statement.setString(1, reason);
+            statement.setTimestamp(2, Timestamp.from(now));
+            statement.setString(3, workflow);
+            statement.setString(4, key);
             return statement.executeUpdate() == 1;
         }
     }
@@ -182,7 +267,8 @@ final class PostgresFlowStore implements FlowStore {
     public boolean settle(StoreTransaction transaction, long runId, long activation, RunStatus status, @Nullable String output,
         @Nullable String error, Instant now) throws SQLException {
         try (PreparedStatement statement = transaction.connection().prepareStatement("UPDATE " + run
-            + " SET status = ?, output = ?, error = ?, updated_at = ?, finished_at = ? WHERE run_id = ? AND activation = ?")) {
+            + " SET status = ?, output = ?, error = ?, updated_at = ?, finished_at = ?, waiting_for = NULL, wake_at = NULL"
+            + " WHERE run_id = ? AND activation = ?")) {
             statement.setString(1, status.stored());
             statement.setString(2, output);
             statement.setString(3, error);
@@ -208,11 +294,20 @@ final class PostgresFlowStore implements FlowStore {
         try (ResultSet rows = statement.executeQuery()) {
             while (rows.next()) {
                 runs.add(new RunView(rows.getLong(1), rows.getString(2), rows.getString(3), rows.getInt(4), RunStatus.ofStored(rows.getString(5)),
-                    rows.getLong(6), rows.getString(7), rows.getString(8), rows.getString(9), rows.getInt(10), rows.getTimestamp(11).toInstant(),
-                    rows.getTimestamp(12).toInstant(), instant(rows.getTimestamp(13))));
+                    rows.getLong(6), rows.getString(7), rows.getString(8), rows.getString(9), rows.getInt(10), rows.getString(11), instant(rows.getTimestamp(12)),
+                    rows.getString(13), instant(rows.getTimestamp(14)), rows.getTimestamp(15).toInstant(), rows.getTimestamp(16).toInstant(),
+                    instant(rows.getTimestamp(17))));
             }
         }
         return runs;
+    }
+
+    private static void setInstant(PreparedStatement statement, int index, @Nullable Instant instant) throws SQLException {
+        if (instant == null) {
+            statement.setNull(index, Types.TIMESTAMP_WITH_TIMEZONE);
+        } else {
+            statement.setTimestamp(index, Timestamp.from(instant));
+        }
     }
 
     private static @Nullable Instant instant(@Nullable Timestamp timestamp) {
