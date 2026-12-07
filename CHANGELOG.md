@@ -7,7 +7,7 @@ applies itself.
 
 ## [Unreleased]
 
-## [0.4.0]
+## [0.4.0] - 2026-12-07
 
 > **Upgrading from 0.3.x:** the schema moves from version 1 to 4 (`V002__task_ttl.sql`,
 > `V003__fencing.sql` and `V004__fairness_groups.sql`), and each records `compatible_from` at its
@@ -769,7 +769,8 @@ The first release: a rewrite of [Skatteetaten's task library](https://github.com
   which lets any extension ship its own SQL files.
 - `pgtasks-bom` to import every module at one version.
 
-[Unreleased]: https://github.com/khopland/pgtasks/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/khopland/pgtasks/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/khopland/pgtasks/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/khopland/pgtasks/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/khopland/pgtasks/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/khopland/pgtasks/releases/tag/v0.1.0
