@@ -51,6 +51,14 @@
         <sqlFile path="R__notify_topic.sql" relativeToChangelogFile="true" splitStatements="false"/>
     </changeSet>
 
+    <changeSet id="${pgtasks_schema}-R__push" author="pgtasks" runOnChange="true">
+        <sqlFile path="R__push.sql" relativeToChangelogFile="true" splitStatements="false"/>
+    </changeSet>
+
+    <changeSet id="${pgtasks_schema}-R__push_trigger" author="pgtasks" runOnChange="true">
+        <sqlFile path="R__push_trigger.sql" relativeToChangelogFile="true" splitStatements="false"/>
+    </changeSet>
+
     <changeSet id="${pgtasks_schema}-R__task_view" author="pgtasks" runOnChange="true">
         <sqlFile path="R__task_view.sql" relativeToChangelogFile="true" splitStatements="false"/>
     </changeSet>
