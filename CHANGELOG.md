@@ -19,7 +19,14 @@ applies itself.
   tasks in the same commit, and registers the topic: identifier from the primary key or a named column, the row as a JSON
   payload, the headers `pgtasks-table` and `pgtasks-operation`, an optional `WHEN` condition.
   `pgtasks.drop_trigger(table, topic)` removes it.
-- Repeatable schema files `R__push.sql` and `R__push_trigger.sql`; the schema version stays 4.
+- Workers in any language ([docs/sql.md](docs/sql.md#workers-in-any-language)):
+  `pgtasks.register_worker`, `claim`, `complete`, `fail`, `heartbeat` and `unregister_worker`. A
+  worker is a node; completions are fenced by the claim number; a claim requeues the tasks of
+  workers past their expiry and promotes due tasks itself, so workers need no JVM node. Claims are
+  FIFO by priority, without SINGULAR orderings or fairness groups. A Python worker in
+  `examples/python-worker`.
+- Repeatable schema files `R__push.sql`, `R__push_trigger.sql` and `R__worker.sql`; the schema
+  version stays 4.
 
 ## [0.4.0] - 2026-12-07
 

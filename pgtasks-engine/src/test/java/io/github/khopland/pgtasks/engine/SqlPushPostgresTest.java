@@ -70,4 +70,24 @@ class SqlPushPostgresTest {
         assertThat(database.rows("SELECT topic, state FROM pgtasks.task_view ORDER BY id"))
             .containsExactly(List.of("order.created", "succeeded"), List.of("invoice.send", "succeeded"));
     }
+
+    @Test
+    void a_sql_worker_runs_what_a_jvm_producer_pushes(PostgresDatabase database) throws Exception {
+        fixture = new EngineFixture(database);
+        TopicRef<String> mail = TopicRef.of("mail", String.class);
+        TaskEngine producer = fixture.start("producer", List.of());
+        database.execute("SELECT pgtasks.register_worker('python', topics => ARRAY['mail'])");
+        long id = producer.tasks().independently().push(mail, "m-1", "hello").id();
+
+        List<List<Object>> claimed = database.rows("""
+            SELECT w.id, c.task_id, c.claim, c.payload FROM pgtasks.node w, pgtasks.claim(w.id, 'mail', 10) c WHERE w.name = 'python'
+
+            """);
+        assertThat(claimed).hasSize(1);
+        assertThat(claimed.getFirst().subList(1, 4)).containsExactly(id, 1, "hello");
+        database.rows("SELECT pgtasks.complete(?, ?, ?, 'done')", claimed.getFirst().get(0), id, 1);
+
+        assertThat(TaskTester.of(producer).task(id).state()).isEqualTo("succeeded");
+        assertThat(producer.admin().nodes()).extracting(node -> node.name()).contains("python");
+    }
 }

@@ -31,7 +31,8 @@ class SchemaFreezeTest {
         "R__task_view.sql@1", "1991beb0c4a5308baf6f88c379a893ba49bd5dbcd1e5dd8c51eb12421f19cc4a",
         "R__task_view.sql@2", "4eb7065d29d66cd94509c68ab2d3e428304e62f165b4bfb96e9a8556b159c9c3",
         "R__task_view.sql@3", "9e361cd6f1128608c9f7be44dde37fad9367e81439f03da7d5b4eb3c101c38c7",
-        "R__task_view.sql@4", "6b2d003b3e269ee11ae2e2a15068a9ba6ae8073c2759875945fe755ab8d9f0a7"
+        "R__task_view.sql@4", "6b2d003b3e269ee11ae2e2a15068a9ba6ae8073c2759875945fe755ab8d9f0a7",
+        "R__worker.sql@1", "0bb0ca7f75ba23063d016333ca92737972f72bd9d6edee417035e629e036405b"
     );
 
     @Test

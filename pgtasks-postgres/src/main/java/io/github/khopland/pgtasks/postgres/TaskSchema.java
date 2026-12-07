@@ -98,7 +98,8 @@ public final class TaskSchema {
         "R__notify_topic.sql",
         "R__push.sql",
         "R__push_trigger.sql",
-        "R__task_view.sql"
+        "R__task_view.sql",
+        "R__worker.sql"
     );
 
     /** The schema version this library is built for. */
