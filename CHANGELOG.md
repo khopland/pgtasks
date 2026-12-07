@@ -27,6 +27,21 @@ applies itself.
   `examples/python-worker`.
 - Repeatable schema files `R__push.sql`, `R__push_trigger.sql` and `R__worker.sql`; the schema
   version stays 4.
+- Durable workflows (incubating): new module `pgtasks-flow`. A `Workflow<I, O>` is plain Java run
+  with a `Flow`, whose calls are journaled in Postgres (`flow_run`, `flow_event`, applied as the
+  extension schema `flow`) or in memory, so a run survives crashes and restarts and resumes from its
+  journal on any node. `Flows.of(Flows.register(ref, workflow))` registers workflows under a
+  `WorkflowRef`; `flows.start(ref, key, input)` starts a run in the caller's transaction
+  (`on(connection)`, `independently()`), once per key. Each workflow is driven through the topic
+  `flow.<name>`, one driver task per run; each activation raises the run's fence, and every
+  checkpoint is written only while it holds. Steps: `step` (at least once, journaled once), `call`
+  (with an idempotency key), `transact` (JDBC writes committed with the checkpoint, exactly once),
+  with `StepOptions` retries and `StepFailedException`; `now`, `uuid` and `random` replay the same.
+  A run whose code no longer matches its journal is `STUCK` (`NonDeterminismException`, driver task
+  dead-lettered). `RunHandle.await` and `result()` are told of finished runs on every node.
+  `FlowTester` runs workflows in memory and checks `crashAfterEachStep`. Waits, signals, children,
+  compensation and operator views follow.
+- `ExtensionContext.codec(type)`: the engine's codec for a type outside any topic.
 
 ## [0.4.0] - 2026-12-07
 

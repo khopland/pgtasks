@@ -7,6 +7,7 @@ import java.util.Optional;
 import java.util.Set;
 
 import io.github.khopland.pgtasks.TaskWriter;
+import io.github.khopland.pgtasks.PayloadCodec;
 import io.github.khopland.pgtasks.Tasks;
 import io.github.khopland.pgtasks.TopicRef;
 import io.github.khopland.pgtasks.engine.TaskAdmin;
@@ -62,6 +63,16 @@ public interface ExtensionContext {
      * pushed from a {@link CompletionHook} (such as a fan-in join) back to the originating workflow.
      */
     TaskWriter tasks(StoreTransaction transaction, @Nullable Long parentId, @Nullable Long rootId);
+
+    /**
+     * The engine's codec for values of a type, for an extension that stores values it didn't get
+     * as a topic's payload, such as a workflow's step results: the one given for the type with
+     * {@code TaskEngineBuilder.codec}, the string codec for {@code String}, or the builder's
+     * {@code codecs} (JSON with pgtasks-jackson).
+     *
+     * @throws IllegalArgumentException if the engine has no codec for the type
+     */
+    <T> PayloadCodec<T> codec(Class<T> type);
 
     /** The operator's side, across the cluster: topics, tasks, dead letters and retention. */
     TaskAdmin admin();

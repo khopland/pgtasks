@@ -42,6 +42,7 @@
     <dependency><groupId>${project.groupId}</groupId><artifactId>pgtasks-feed-web</artifactId></dependency>
     <dependency><groupId>${project.groupId}</groupId><artifactId>pgtasks-feed-sqs</artifactId></dependency>
     <dependency><groupId>${project.groupId}</groupId><artifactId>pgtasks-feed-kafka</artifactId></dependency>
+    <dependency><groupId>${project.groupId}</groupId><artifactId>pgtasks-flow</artifactId></dependency>
     <dependency><groupId>${project.groupId}</groupId><artifactId>pgtasks-http</artifactId></dependency>
     <dependency><groupId>${project.groupId}</groupId><artifactId>pgtasks-micrometer</artifactId></dependency>
     <dependency><groupId>${project.groupId}</groupId><artifactId>pgtasks-jackson</artifactId></dependency>

@@ -1,0 +1,261 @@
+package io.github.khopland.pgtasks.flow;
+
+import java.sql.Connection;
+import java.time.Duration;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+
+import io.github.khopland.pgtasks.Creation;
+import io.github.khopland.pgtasks.Insertion;
+import io.github.khopland.pgtasks.Ordering;
+import io.github.khopland.pgtasks.TaskWriter;
+import io.github.khopland.pgtasks.TopicRef;
+import io.github.khopland.pgtasks.engine.Retry;
+import io.github.khopland.pgtasks.engine.TaskRegistry;
+import io.github.khopland.pgtasks.engine.extension.Extension;
+import io.github.khopland.pgtasks.engine.extension.ExtensionContext;
+
+/**
+ * Durable workflows, as an engine extension: registers workflows, starts their runs in the
+ * caller's transaction, and drives each run through activations that replay its journal. A run
+ * survives crashes, deploys and restarts, and goes on where it stopped, on any node.
+ *
+ * <pre>{@code
+ * Flows flows = Flows.of(Flows.register(ORDER_FLOW, new OrderFlow()));
+ * TaskEngine engine = TaskEngine.builder().dataSource(dataSource).codecs(new JacksonPayloadCodecs()).extension(flows).build().start();
+ *
+ * // In the transaction that saves the order: the run exists if and only if the order commits.
+ * flows.start(ORDER_FLOW, order.id(), new OrderRequest(order));
+ * }</pre>
+ *
+ * <p>Each workflow is driven through a topic of its own, {@code flow.<name>}, holding one driver
+ * task per run with the run's key as identifier, claimed one at a time per run. So the engine's
+ * claiming spreads runs over the nodes, and its groups, rate limits, breaker, metrics and
+ * dashboard cover them. An activation first raises the run's activation number; each checkpoint
+ * after it is written only while the number is still its own, so a node that lost its claim (paused
+ * past its expiry while another took the run over) writes nothing more.
+ *
+ * <p>A run whose workflow throws is {@link RunStatus#FAILED}, and its driver task succeeds: runs are
+ * what operators look at. A run whose code no longer matches its journal is {@link RunStatus#STUCK},
+ * and its driver task is dead-lettered. A failure of the store itself fails the driver task, which
+ * is tried again, and the journal makes the next activation resume, not restart.
+ *
+ * <p>Values (inputs, outputs, step results) are encoded with the engine's codecs, so the engine
+ * needs a codec for each type, usually JSON for all of them ({@code codecs(new JacksonPayloadCodecs())}).
+ * On Postgres the flow tables are applied at each start with the store's schema mode
+ * ({@code io/github/khopland/pgtasks/flow/db}, history in {@code flow_schema_history}).
+ *
+ * <p><b>Incubating.</b>
+ */
+public final class Flows implements Extension, FlowWriter {
+
+    /** The header a driver task that starts a run carries. */
+    static final String START = "pgtasks-flow-start";
+    /** The channel finished runs are announced on, for awaiters on every node. */
+    static final String CHANNEL = "flow";
+    /**
+     * How a driver task whose activation failed is retried: forever, since the journal makes it
+     * resume; a run whose code no longer matches its journal is dead-lettered at once.
+     */
+    static final Retry DRIVER_RETRY = Retry.exponential(Duration.ofSeconds(1), Duration.ofMinutes(5)).forever()
+        .deadLetterAt(NonDeterminismException.class);
+
+    private final Map<String, WorkflowRegistration<?, ?>> workflows;
+    private final Map<String, WorkflowRegistration<?, ?>> byTopic;
+    /** One per engine this is installed in: one instance may be installed in many, as in tests. */
+    private final List<FlowRunner> runners = new CopyOnWriteArrayList<>();
+
+    private Flows(Map<String, WorkflowRegistration<?, ?>> workflows) {
+        this.workflows = workflows;
+        Map<String, WorkflowRegistration<?, ?>> topics = new LinkedHashMap<>();
+        workflows.values().forEach(registration -> topics.put(registration.ref().topicName(), registration));
+        this.byTopic = Map.copyOf(topics);
+    }
+
+    /** A workflow with its code, for {@link #of}. */
+    public static <I, O> WorkflowRegistration<I, O> register(WorkflowRef<I, O> workflow, Workflow<I, O> code) {
+        return WorkflowRegistration.of(workflow, code);
+    }
+
+    /** A workflow with its code and options, for {@link #of}: {@code register(ORDER, new OrderFlow(), o -> o.concurrency(16))}. */
+    public static <I, O> WorkflowRegistration<I, O> register(WorkflowRef<I, O> workflow, Workflow<I, O> code,
+        Consumer<WorkflowRegistration.Options.Builder> options) {
+        return WorkflowRegistration.of(workflow, code, options);
+    }
+
+    /** The extension, running these workflows; see {@link #of(Collection)}. */
+    public static Flows of(WorkflowRegistration<?, ?>... workflows) {
+        return of(List.of(workflows));
+    }
+
+    /**
+     * The extension, running these workflows on every node it is installed on.
+     *
+     * @throws IllegalArgumentException if two have the same name
+     */
+    public static Flows of(Collection<? extends WorkflowRegistration<?, ?>> workflows) {
+        Map<String, WorkflowRegistration<?, ?>> byName = new LinkedHashMap<>();
+        for (WorkflowRegistration<?, ?> registration : workflows) {
+            Objects.requireNonNull(registration, "registration");
+            if (byName.putIfAbsent(registration.ref().name(), registration) != null) {
+                throw new IllegalArgumentException("Two workflows are named '" + registration.ref().name() + "'");
+            }
+        }
+        return new Flows(Collections.unmodifiableMap(byName));
+    }
+
+    /** The workflows this node runs. */
+    public List<WorkflowRegistration<?, ?>> workflows() {
+        return List.copyOf(workflows.values());
+    }
+
+    @Override
+    public String name() {
+        return "flows";
+    }
+
+    /** The topic that drives a workflow's runs. */
+    static TopicRef<String> topic(WorkflowRef<?, ?> workflow) {
+        return TopicRef.of(workflow.topicName(), String.class);
+    }
+
+    /** Registers each workflow's driver topic, whose handler runs one activation per task. */
+    @Override
+    public void topics(TaskRegistry tasks, Supplier<ExtensionContext> context) {
+        for (WorkflowRegistration<?, ?> registration : workflows.values()) {
+            tasks.topic(topic(registration.ref()), batch -> {
+                FlowRunner runner = runner(context.get());
+                return batch.decide(work -> runner.drive(registration, work));
+            }, options -> options
+                .batchSize(1)
+                .concurrency(registration.options().concurrency())
+                .ordering(Ordering.SINGULAR_BY_IDENTIFIER)
+                .retry(DRIVER_RETRY));
+        }
+    }
+
+    @Override
+    public void install(ExtensionContext context) {
+        FlowRunner runner = new FlowRunner(context);
+        runner.channel(context.channel(CHANNEL, runner::reload));
+        // A run is written in the transaction that pushes its first driver task: the caller's.
+        context.pushHook(push -> {
+            WorkflowRegistration<?, ?> registration = byTopic.get(push.topic().name());
+            if (registration == null) {
+                return;
+            }
+            for (Creation<?> creation : push.tasks()) {
+                if (creation.headers().containsKey(START)) {
+                    runner.store().insert(push.transaction(), new FlowStore.NewRun(registration.ref().name(), creation.identifier(),
+                        registration.options().version(), (String) creation.payload(), registration.ref().input().getName()), runner.now());
+                }
+            }
+        });
+        context.onStart(() -> runner.store().prepare());
+        runners.add(runner);
+    }
+
+    /** The runner of the engine the context belongs to. */
+    @SuppressWarnings("ReferenceEquality") // this engine's context, not an equal one
+    private FlowRunner runner(ExtensionContext context) {
+        for (FlowRunner runner : runners) {
+            if (runner.context() == context) {
+                return runner;
+            }
+        }
+        throw new IllegalStateException("Flows isn't installed in this engine");
+    }
+
+    /** The runner of the engine this was installed in, for the API: the first, if several. */
+    FlowRunner runner() {
+        if (runners.isEmpty()) {
+            throw new IllegalStateException("Flows isn't installed in an engine: add it with TaskEngineBuilder.extension");
+        }
+        return runners.getFirst();
+    }
+
+    // --- starting runs
+
+    /**
+     * Starts a run in the caller's transaction, as {@link io.github.khopland.pgtasks.Tasks#push}
+     * joins it; see {@link FlowWriter#start}.
+     */
+    @Override
+    public <I, O> RunHandle<O> start(WorkflowRef<I, O> workflow, String key, I input) {
+        FlowRunner runner = runner();
+        return start(runner, runner.context().tasks(), workflow, key, input);
+    }
+
+    /** Starts runs in the transaction of this connection. */
+    public FlowWriter on(Connection connection) {
+        Objects.requireNonNull(connection, "connection");
+        return new FlowWriter() {
+            @Override
+            public <I, O> RunHandle<O> start(WorkflowRef<I, O> workflow, String key, I input) {
+                FlowRunner runner = runner();
+                return Flows.this.start(runner, runner.context().tasks().on(connection), workflow, key, input);
+            }
+        };
+    }
+
+    /** Starts each run in a transaction of its own, committed before {@code start} returns. */
+    public FlowWriter independently() {
+        return new FlowWriter() {
+            @Override
+            public <I, O> RunHandle<O> start(WorkflowRef<I, O> workflow, String key, I input) {
+                FlowRunner runner = runner();
+                return Flows.this.start(runner, runner.context().tasks().independently(), workflow, key, input);
+            }
+        };
+    }
+
+    private <I, O> RunHandle<O> start(FlowRunner runner, TaskWriter writer, WorkflowRef<I, O> workflow, String key, I input) {
+        Objects.requireNonNull(key, "key");
+        Objects.requireNonNull(input, "input");
+        WorkflowRegistration<?, ?> registration = workflows.get(workflow.name());
+        if (registration == null || !registration.ref().equals(workflow)) {
+            throw new IllegalArgumentException("Workflow " + workflow + " isn't registered on this node, with these types");
+        }
+        String encoded = runner.context().codec(workflow.input()).encode(input);
+        writer.push(topic(workflow), Insertion.APPEND, Creation.of(key, encoded).withHeader(START, "1").withDedupKey("start:" + key));
+        return new RunHandle<>(runner, workflow, key);
+    }
+
+    // --- looking at runs
+
+    /** A handle on the run of this workflow with this key, started or not. */
+    public <O> RunHandle<O> handle(WorkflowRef<?, O> workflow, String key) {
+        return new RunHandle<>(runner(), workflow, key);
+    }
+
+    /** The run with this id. */
+    public Optional<RunView> run(long runId) {
+        FlowRunner runner = runner();
+        return runner.context().transact("Reading run " + runId, transaction -> runner.store().find(transaction, runId));
+    }
+
+    /** The runs that match, newest first, at most {@code limit}. */
+    public List<RunView> runs(RunQuery query, int limit) {
+        Objects.requireNonNull(query, "query");
+        if (limit < 1) {
+            throw new IllegalArgumentException("limit must be at least 1, not " + limit);
+        }
+        FlowRunner runner = runner();
+        return runner.context().transact("Listing runs", transaction -> runner.store().runs(transaction, query, limit));
+    }
+
+    /** A run's journal, in the order the code made its calls. */
+    public List<EventView> journal(long runId) {
+        FlowRunner runner = runner();
+        return runner.context().transact("Reading the journal of run " + runId, transaction -> runner.store().journal(transaction, runId))
+            .stream().sorted((left, right) -> Seqs.ORDER.compare(left.seq(), right.seq())).toList();
+    }
+}
