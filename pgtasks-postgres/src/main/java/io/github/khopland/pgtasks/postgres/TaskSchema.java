@@ -96,6 +96,8 @@ public final class TaskSchema {
         "R__create_topic.sql",
         "R__notify_ready.sql",
         "R__notify_topic.sql",
+        "R__push.sql",
+        "R__push_trigger.sql",
         "R__task_view.sql"
     );
 

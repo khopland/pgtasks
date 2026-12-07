@@ -75,6 +75,8 @@ class SchemaTest {
             Arrays.asList(null, "R__create_topic.sql"),
             Arrays.asList(null, "R__notify_ready.sql"),
             Arrays.asList(null, "R__notify_topic.sql"),
+            Arrays.asList(null, "R__push.sql"),
+            Arrays.asList(null, "R__push_trigger.sql"),
             Arrays.asList(null, "R__task_view.sql")
         );
     }
