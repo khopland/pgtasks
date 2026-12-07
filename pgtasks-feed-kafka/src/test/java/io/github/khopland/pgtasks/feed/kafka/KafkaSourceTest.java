@@ -54,6 +54,7 @@ class KafkaSourceTest extends CursorSourceTck<ConsumerRecord<String, String>, Lo
     void partitions_are_the_topics_by_number_and_others_are_refused() throws Exception {
         KafkaSource<String, String> source = (KafkaSource<String, String>) source();
         assertThat(source.partitions()).containsExactly("0", "1");
+        assertThat(source.description()).startsWith("Kafka topic ");
         assertThatThrownBy(() -> source.read("orders", 0L, 10)).isInstanceOf(IllegalArgumentException.class);
     }
 

@@ -23,6 +23,7 @@ export const ROUTES = {
   reviveWithPayload: ["POST", "/tasks/{id}/revive-with-payload"],
   replay: ["POST", "/tasks/{id}/replay"],
   extension: ["GET", "/extensions/{view}"],
+  extensionRow: ["GET", "/extensions/{view}/row"],
   extensionAction: ["POST", "/extensions/{view}/{action}"],
 } as const satisfies Record<string, readonly ["GET" | "POST" | "DELETE", string]>;
 

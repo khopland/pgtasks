@@ -80,6 +80,7 @@ final class DashboardRoutes {
         examples.put("replay", new String[] {"id=" + taskId, null, "{}"});
         Map<String, Set<Integer>> otherwise = Map.of("reviveWithPayload", Set.of(403, 409));
         examples.put("extension", new String[] {"view=parking", null, null});
+        examples.put("extensionRow", new String[] {"view=parking", "key=work", null});
         examples.put("extensionAction", new String[] {"view=parking&action=park", null, "{\"topic\": \"work\"}"});
 
         Map<String, String[]> routes = routes();

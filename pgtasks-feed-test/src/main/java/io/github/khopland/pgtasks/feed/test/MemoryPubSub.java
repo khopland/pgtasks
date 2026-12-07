@@ -48,6 +48,11 @@ public final class MemoryPubSub<E> implements LiveSource<E> {
     }
 
     @Override
+    public String description() {
+        return "In-memory pub/sub";
+    }
+
+    @Override
     public List<String> partitions() {
         return partitions;
     }

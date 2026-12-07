@@ -312,6 +312,21 @@ final class MemoryFlowStore implements FlowStore {
     }
 
     @Override
+    public synchronized List<HourCount> finished(StoreTransaction transaction, Set<String> workflows, Instant since) {
+        Map<String, HourCount> counts = new TreeMap<>();
+        for (RunView run : runs.values()) {
+            Instant finished = run.finishedAt();
+            if (finished == null || finished.isBefore(since) || !workflows.contains(run.workflow())) {
+                continue;
+            }
+            long hour = Math.floorDiv(finished.getEpochSecond(), 3600);
+            counts.merge(run.workflow() + '\u0000' + hour + '\u0000' + run.status().stored(), new HourCount(run.workflow(), run.status(), hour, 1),
+                (a, b) -> new HourCount(a.workflow(), a.status(), a.hour(), a.runs() + b.runs()));
+        }
+        return List.copyOf(counts.values());
+    }
+
+    @Override
     public synchronized List<StatusCount> counts(StoreTransaction transaction) {
         Map<String, StatusCount> counts = new java.util.TreeMap<>();
         for (RunView run : runs.values()) {

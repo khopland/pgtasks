@@ -18,6 +18,7 @@ import io.github.khopland.pgtasks.feed.Feed;
 import io.github.khopland.pgtasks.feed.Feeds;
 import io.github.khopland.pgtasks.feed.test.MemoryFeed;
 import io.github.khopland.pgtasks.flow.Flows;
+import io.github.khopland.pgtasks.flow.SignalRef;
 import io.github.khopland.pgtasks.flow.WorkflowRef;
 import io.github.khopland.pgtasks.memory.InMemoryTaskStore;
 import io.github.khopland.pgtasks.recurring.Cron;
@@ -42,6 +43,7 @@ public final class DashboardDemo {
     static final TopicRef<String> STOCK = TopicRef.of("stock.adjust", String.class);
     static final TopicRef<String> REPORT = TopicRef.of("reports.nightly", String.class);
     static final WorkflowRef<String, String> ORDER = WorkflowRef.of("order", String.class, String.class);
+    static final SignalRef<String> APPROVAL = SignalRef.of("approval", String.class);
 
     private DashboardDemo() {
     }
@@ -54,8 +56,13 @@ public final class DashboardDemo {
             Feed.builder("carrier", carrier).into(DELIVERED, entry -> Creation.of(entry, entry)).pollInterval(Duration.ofSeconds(2)).build(),
             Feed.builder("inventory", inventory).into(STOCK, entry -> Creation.of(entry, entry)).build());
         Flows flows = Flows.of(Flows.register(ORDER, (flow, order) -> {
-            flow.step("reserve", () -> "reserved " + order);
+            String hold = flow.uuid().toString();
+            String reservation = flow.step("reserve", () -> "{\"order\":\"" + order + "\",\"reservation\":\"" + hold + "\"}");
+            flow.onFailure("release", () -> "released " + reservation);
             flow.sleep(Duration.ofSeconds(ThreadLocalRandom.current().nextInt(5, 90)));
+            if (order.endsWith("6")) {
+                flow.await(APPROVAL, Duration.ofMinutes(15)).orElseThrow(() -> new IllegalStateException("Nobody approved " + order));
+            }
             String charged = flow.call("charge", key -> {
                 if (order.endsWith("12")) {
                     throw new IllegalStateException("Card declined for " + order);

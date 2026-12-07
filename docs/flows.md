@@ -253,9 +253,11 @@ The flow tests on Postgres in this repository run the same scenarios on both sto
 
 ## Operating workflows
 
-Runs are in three views in the endpoint and the dashboard: `flows` (runs by status),
-`flow-runs` (with Signal, Cancel, Terminate, Retry and Skip compensation) and `flow-journal` (one
-run's journal as a timeline). `FlowMetrics` adds metrics, and the alert rules cover runs that need
+Runs are in two views in the endpoint and the dashboard: `flows` (runs by status, and how runs
+finished over the last 24 hours) and `flow-runs` (with Signal, Cancel, Terminate, Retry and Skip
+compensation). Each run has a page of its own on the dashboard, found by its id or as
+`<workflow>/<key>`: its journal as a timeline, its input, output and error, and its driver tasks.
+`FlowMetrics` adds metrics, and the alert rules cover runs that need
 an operator. Finished runs are deleted after `flow.retention` (30 days). See
 [Operations: Workflows](operations.md#workflows).
 

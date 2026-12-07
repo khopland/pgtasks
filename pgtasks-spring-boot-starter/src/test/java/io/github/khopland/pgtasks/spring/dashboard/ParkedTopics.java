@@ -2,8 +2,11 @@ package io.github.khopland.pgtasks.spring.dashboard;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import io.github.khopland.pgtasks.engine.extension.ClaimGate;
@@ -15,8 +18,9 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * A test extension shaped like a pause: a parked topic claims nothing. Its operator view lists the
- * parked topics with "Unpark" on each row, and offers "Park" or "Unpark" on every topic, so the
- * endpoint, the dashboard and the health have a view, row actions, topic actions and a held topic.
+ * parked topics with "Unpark" on each row, opens any topic as a row, and offers "Park" or "Unpark"
+ * on every topic, so the endpoint, the dashboard and the health have a view, row actions, a row's
+ * detail, topic actions and a held topic.
  */
 public final class ParkedTopics implements Extension {
 
@@ -61,6 +65,23 @@ public final class ParkedTopics implements Extension {
                 return parked.entrySet().stream().sorted(Map.Entry.comparingByKey())
                     .map(entry -> Row.of(entry.getKey(), Map.of("topic", entry.getKey(), "since", entry.getValue(), "here", true), "unpark"))
                     .toList();
+            }
+
+            @Override
+            public boolean hasDetail() {
+                return true;
+            }
+
+            /** Any topic, parked or not. */
+            @Override
+            public Optional<Detail> detail(String topic) {
+                Instant since = parked.get(topic);
+                Map<String, Object> values = new LinkedHashMap<>();
+                values.put("topic", topic);
+                if (since != null) {
+                    values.put("since", since);
+                }
+                return Optional.of(Detail.of(topic, columns(), values, Set.of(since == null ? "park" : "unpark")));
             }
 
             @Override

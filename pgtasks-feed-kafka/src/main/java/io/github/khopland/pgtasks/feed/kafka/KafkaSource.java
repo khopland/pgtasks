@@ -113,6 +113,12 @@ public final class KafkaSource<K, V> implements CursorSource<ConsumerRecord<K, V
         return topic;
     }
 
+    /** {@code Kafka topic <name>}. */
+    @Override
+    public String description() {
+        return "Kafka topic " + topic;
+    }
+
     @Override
     public synchronized void open() {
         opened++;

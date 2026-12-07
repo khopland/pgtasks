@@ -125,6 +125,12 @@ public final class WebFeedSource implements CursorSource<FeedItem, ItemCursor>, 
         return feed;
     }
 
+    /** Its feeds' URLs, without credentials or queries. */
+    @Override
+    public String description() {
+        return Describe.uris("Feed", "Feeds", feeds.values());
+    }
+
     @Override
     public List<String> partitions() {
         return partitions;

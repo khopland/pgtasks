@@ -1,4 +1,3 @@
-import { useLive } from "../app/live";
 import { useOperations } from "../app/operations";
 import { href, topicHref } from "../app/router";
 import { hasView } from "../app/views";
@@ -7,16 +6,19 @@ import type { CellValue, ExtensionView, ViewAction, ViewRow } from "../api/types
 import { Icon } from "../components/Icon";
 import { Menu, type MenuItem } from "../components/Menu";
 import { Table, type Column } from "../components/Table";
-import { When } from "../components/Time";
+import { Due, When } from "../components/Time";
 import { ViewTable } from "../components/ViewTable";
 import { Badge, Card, CopyButton, Dot, Empty, Loading, Notice, PageHeader } from "../components/ui";
-import { ageMs, compact, plural, type Tone } from "../lib/format";
+import { compact, plural, type Tone } from "../lib/format";
 
 /** A feed, from the rows of its partitions in the feeds view. */
 export interface FeedGroup {
   name: string;
   topic: string;
+  /** What the source reads, as it describes itself: "Kafka topic orders". */
   source: string | null;
+  /** The source's class. */
+  sourceType: string | null;
   into: string[];
   partitions: ViewRow[];
   failing: ViewRow[];
@@ -40,6 +42,7 @@ export function groupFeeds(rows: ViewRow[]): FeedGroup[] {
         name,
         topic: text(row.values.topic) ?? "feed." + name,
         source: text(row.values.source),
+        sourceType: text(row.values["source-type"]),
         into: Array.isArray(into) ? into.map(String) : into ? [String(into)] : [],
         partitions: [],
         failing: [],
@@ -115,24 +118,14 @@ function partitionStatus(row: ViewRow): { tone: Tone; label: string } {
   }
 }
 
-/** When a partition is read next; a time gone by means it is due. */
-function NextRead({ at }: { at: string | null }) {
-  const { now } = useLive();
-  const ms = ageMs(at, now);
-  if (ms !== null && ms > 0) {
-    return <span className="tone-text-info">due</span>;
-  }
-  return <When at={at} />;
-}
-
 /** Source → read topic → the topics the feed pushes into: where a feed is and where its entries go. */
 function Pipeline({ feed }: { feed: FeedGroup }) {
   return (
     <div className="pipeline" aria-label="Where the feed reads and pushes">
       <div className="pipe-step">
         <span className="pipe-label">Reads</span>
-        <code className="mono">{feed.source ?? "a source"}</code>
-        <span className="pipe-sub">{plural(feed.partitions.length, "partition")}</span>
+        <span className="pipe-source" title={feed.source ?? undefined}>{feed.source ?? "a source"}</span>
+        <span className="pipe-sub">{feed.sourceType && feed.sourceType !== feed.source ? <><code className="mono">{feed.sourceType}</code>, </> : null}{plural(feed.partitions.length, "partition")}</span>
       </div>
       <Icon name="arrowRight" className="pipe-arrow" />
       <div className="pipe-step">
@@ -221,7 +214,7 @@ function FeedCard({ feed, view, replays, history, canMutate }: {
       optional: true,
       cell: row => row.values.poll === "active" ? <span className="tone-text-accent">reading now</span>
         : row.values.paused === true ? <span className="muted">when resumed</span>
-        : <NextRead at={text(row.values.next)} />,
+        : <Due at={text(row.values.next)} />,
     },
     {
       key: "failing",

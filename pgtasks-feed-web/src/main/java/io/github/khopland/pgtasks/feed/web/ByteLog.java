@@ -30,6 +30,11 @@ public interface ByteLog {
     /** How long a partition's log is now, in bytes. */
     long length(String partition) throws Exception;
 
+    /** What it is, for operators, as a source's {@link FeedSource#description()}: its class's simple name unless overridden. */
+    default String description() {
+        return getClass().getSimpleName();
+    }
+
     /** Opens what reading needs on a node; see {@link FeedSource#open()}. */
     default void open() throws Exception {
     }

@@ -60,11 +60,14 @@ class FeedsViewTest {
         assertThat(failing.failingSince()).isNotNull();
         OperatorView.Row row = row(view, "orders/" + P);
         assertThat(row.values()).containsEntry("lag", 5L).containsKey("failing").containsKey("failures");
+        assertThat(row.values()).as("a source that doesn't describe itself is named by its class")
+            .containsEntry("source", "ListSource").containsEntry("source-type", "ListSource");
         assertThat(row.actions()).contains("pause", "pause-feed", "read-now", "seek", "beginning", "latest", "seek-time", "replay", "replay-time");
 
         assertThat(row(view, "prices/" + P).actions()).as("a live feed has no position to move")
             .containsExactlyInAnyOrder("pause", "pause-feed", "read-now");
-        assertThat(row(view, "prices/" + P).values()).doesNotContainKey("lag");
+        assertThat(row(view, "prices/" + P).values()).doesNotContainKey("lag")
+            .as("a bridge says what it bridges").containsEntry("source", "Broadcast, live").containsEntry("source-type", "LiveBridge");
         assertThat(view.rows().stream().filter(each -> each.key().startsWith("queue/")).findFirst().orElseThrow().actions())
             .as("a queue's broker keeps its position").containsExactlyInAnyOrder("pause", "pause-feed", "read-now");
 

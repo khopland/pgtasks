@@ -162,7 +162,7 @@ public final class OperatorApi {
         body.put("node", node());
         body.put("nodes", engine.admin().nodes().stream().map(OperatorApi::node).toList());
         body.put("extensions", engine.operatorViews().stream().map(view -> {
-            Map<String, Object> each = view(view, false);
+            Map<String, Object> each = view(view, false, false);
             String error = viewErrors.get(view.name());
             if (error != null) {
                 each.putIfAbsent("error", error);
@@ -272,8 +272,9 @@ public final class OperatorApi {
                 if (!authorizeRead(TaskOperationRequest.readExtension(name), effective, "read", Map.of("view", name))) {
                     yield forbidden();
                 }
+                boolean shown = authorizer.isAllowed(TaskOperationRequest.readValues(null), effective);
                 yield view(name).map(view -> {
-                    Map<String, Object> body = view(view, true);
+                    Map<String, Object> body = view(view, true, shown);
                     return OperatorResponse.of(body.containsKey("error") ? INTERNAL_SERVER_ERROR : OK, body);
                 }).orElseGet(OperatorApi::notFound);
             }
@@ -281,10 +282,16 @@ public final class OperatorApi {
         };
     }
 
-    /** {@code GET /topics/{topic}/dead-letters}, {@code /topics/{topic}/tasks}, {@code /topics/{topic}/finished}, or {@code /tasks/{id}/flow}. */
+    /**
+     * {@code GET /topics/{topic}/dead-letters}, {@code /topics/{topic}/tasks}, {@code /topics/{topic}/finished},
+     * {@code /tasks/{id}/flow}, or {@code /extensions/{view}/row?key=}: one row of a view in full.
+     */
     public OperatorResponse readPart(String kind, String name, String part, Map<String, String> query,
                                      @Nullable OperatorCaller caller) {
         OperatorCaller effective = effectiveCaller(caller);
+        if (kind.equals("extensions") && part.equals("row")) {
+            return detail(name, blankToNull(query.get("key")), effective);
+        }
         if (kind.equals("tasks") && part.equals("flow")) {
             Optional<TaskView> found = number(name).flatMap(engine.admin()::find);
             @Nullable String taskTopic = found.map(TaskView::topic).orElse(null);
@@ -655,7 +662,10 @@ public final class OperatorApi {
                 OperatorView.TopicState state = engine.admin().topic(topic).isPresent() ? view.topics(Set.of(topic)).get(topic) : null;
                 offered = state != null && state.actions().contains(action);
             } else {
-                offered = view.rows().stream().anyMatch(row -> row.key().equals(key) && row.actions().contains(action));
+                // A row's page may name it otherwise than the table, or show one the table leaves out.
+                String row = Objects.requireNonNull(key);
+                offered = view.rows().stream().anyMatch(each -> each.key().equals(row) && each.actions().contains(action))
+                    || (view.hasDetail() && view.detail(row).map(detail -> detail.actions().contains(action)).orElse(false));
             }
             worked(view);
         } catch (RuntimeException e) {
@@ -705,30 +715,23 @@ public final class OperatorApi {
         return engine.operatorViews().stream().filter(view -> view.name().equals(name)).findFirst();
     }
 
-    private Map<String, Object> view(OperatorView view, boolean withRows) {
+    /**
+     * A view: what it is, and with its rows, their values; values of {@linkplain OperatorView.Column#payload payload}
+     * columns hidden unless {@code shown}.
+     */
+    private Map<String, Object> view(OperatorView view, boolean withRows, boolean shown) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("name", view.name());
         try {
             body.put("title", view.title());
             body.put("note", view.note());
-            body.put("columns", view.columns().stream().map(column -> {
-                Map<String, Object> each = new LinkedHashMap<>();
-                each.put("key", column.key());
-                each.put("label", column.label());
-                each.put("kind", column.kind().name().toLowerCase(Locale.ROOT));
-                return each;
-            }).toList());
+            List<OperatorView.Column> columns = view.columns();
+            body.put("columns", columns.stream().map(OperatorApi::column).toList());
             body.put("actions", view.actions().stream().map(OperatorApi::action).toList());
+            body.put("detail", view.hasDetail());
             if (withRows) {
-                body.put("rows", view.rows().stream().map(row -> {
-                    Map<String, Object> each = new LinkedHashMap<>();
-                    each.put("key", row.key());
-                    Map<String, @Nullable Object> values = new LinkedHashMap<>();
-                    row.values().forEach((column, value) -> values.put(column, jsonValue(value)));
-                    each.put("values", values);
-                    each.put("actions", List.copyOf(row.actions()));
-                    return each;
-                }).toList());
+                Set<String> hidden = shown ? Set.of() : hiddenKeys(columns);
+                body.put("rows", view.rows().stream().map(row -> row(row, hidden)).toList());
             }
             worked(view);
         } catch (RuntimeException e) {
@@ -739,6 +742,82 @@ public final class OperatorApi {
             return failed;
         }
         return body;
+    }
+
+    /** {@code GET /extensions/{view}/row?key=}: the row in full, with the tables under it, or 404. */
+    private OperatorResponse detail(String viewName, @Nullable String key, OperatorCaller caller) {
+        if (!authorizeRead(TaskOperationRequest.readExtension(viewName), caller, "read", Map.of("view", viewName))) {
+            return forbidden();
+        }
+        Optional<OperatorView> found = view(viewName);
+        if (found.isEmpty()) {
+            return notFound();
+        }
+        if (key == null) {
+            return badRequest("Name the row with \"key\"");
+        }
+        OperatorView view = found.get();
+        boolean shown = authorizer.isAllowed(TaskOperationRequest.readValues(null), caller);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("name", view.name());
+        body.put("key", key);
+        try {
+            Optional<OperatorView.Detail> detail = view.detail(key);
+            if (detail.isEmpty()) {
+                worked(view);
+                return notFound();
+            }
+            OperatorView.Detail row = detail.get();
+            body.put("title", row.title());
+            body.put("fields", row.fields().stream().map(OperatorApi::column).toList());
+            body.put("values", values(row.values(), shown ? Set.of() : hiddenKeys(row.fields())));
+            body.put("actions", List.copyOf(row.actions()));
+            body.put("tables", row.tables().stream().map(table -> {
+                Map<String, Object> each = new LinkedHashMap<>();
+                each.put("name", table.name());
+                each.put("title", table.title());
+                each.put("note", table.note());
+                each.put("columns", table.columns().stream().map(OperatorApi::column).toList());
+                Set<String> hidden = shown ? Set.of() : hiddenKeys(table.columns());
+                each.put("rows", table.rows().stream().map(tableRow -> row(tableRow, hidden)).toList());
+                return each;
+            }).toList());
+            body.put("view", view(view, false, false));
+            worked(view);
+            return OperatorResponse.ok(body);
+        } catch (RuntimeException e) {
+            body.put("error", failed(view, "row " + key, e));
+            return OperatorResponse.of(INTERNAL_SERVER_ERROR, body);
+        }
+    }
+
+    private static Map<String, Object> column(OperatorView.Column column) {
+        Map<String, Object> each = new LinkedHashMap<>();
+        each.put("key", column.key());
+        each.put("label", column.label());
+        each.put("kind", column.kind().name().toLowerCase(Locale.ROOT));
+        if (column.showsPayload()) {
+            each.put("payload", true);
+        }
+        return each;
+    }
+
+    private static Set<String> hiddenKeys(List<OperatorView.Column> columns) {
+        return columns.stream().filter(OperatorView.Column::showsPayload).map(OperatorView.Column::key).collect(Collectors.toSet());
+    }
+
+    private static Map<String, Object> row(OperatorView.Row row, Set<String> hidden) {
+        Map<String, Object> each = new LinkedHashMap<>();
+        each.put("key", row.key());
+        each.put("values", values(row.values(), hidden));
+        each.put("actions", List.copyOf(row.actions()));
+        return each;
+    }
+
+    private static Map<String, @Nullable Object> values(Map<String, Object> values, Set<String> hidden) {
+        Map<String, @Nullable Object> json = new LinkedHashMap<>();
+        values.forEach((key, value) -> json.put(key, hidden.contains(key) ? HIDDEN : jsonValue(value)));
+        return json;
     }
 
     private static Map<String, Object> action(OperatorView.Action action) {

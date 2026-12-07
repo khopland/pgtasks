@@ -93,12 +93,14 @@ export interface NodeRow {
   leases: string[];
 }
 
-export type ColumnKind = "text" | "code" | "time" | "topic" | "flag";
+export type ColumnKind = "text" | "code" | "time" | "topic" | "flag" | "status" | "task" | "series";
 
 export interface ViewColumn {
   key: string;
   label: string;
   kind: ColumnKind;
+  /** Task data, hidden as payloads are. */
+  payload?: boolean;
 }
 
 export type CellValue = string | number | boolean | null | CellValue[];
@@ -116,6 +118,31 @@ export interface ExtensionView {
   columns?: ViewColumn[];
   actions?: ViewAction[];
   rows?: ViewRow[];
+  /** Whether its rows open on a page of their own. */
+  detail?: boolean;
+  error?: string;
+}
+
+/** A table on a row's page, such as a workflow run's journal. */
+export interface DetailTable {
+  name: string;
+  title: string;
+  note: string | null;
+  columns: ViewColumn[];
+  rows: ViewRow[];
+}
+
+/** One row of a view in full: GET /extensions/{view}/row?key=. */
+export interface ViewDetail {
+  name: string;
+  key: string;
+  title?: string;
+  fields?: ViewColumn[];
+  values?: Record<string, CellValue>;
+  actions?: string[];
+  tables?: DetailTable[];
+  /** The view it is a row of: its title and actions. */
+  view?: ExtensionView;
   error?: string;
 }
 

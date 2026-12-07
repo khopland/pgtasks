@@ -243,10 +243,13 @@ with its source. A setting or override no installed extension declares fails the
 ## Operator views
 
 An `OperatorView` shows operators what the extension knows and lets them act on it, without the
-starter knowing the extension. It has two parts, each optional:
+starter knowing the extension. It has three parts, each optional:
 
 - **a table**: `columns()` and `rows()`, each row with a key and the actions it offers, such as
   recurring tasks with "Run now";
+- **a row in full**: `hasDetail()` and `detail(key)` open one row on a page of its own, with more
+  fields than the table has room for and tables of its own, such as a workflow run with its journal.
+  `detail` may take keys the table doesn't list, such as an older run's;
 - **what it says about a topic**: `topic(name)` returns a short status and the actions it offers on
   that topic, such as "breaker open" with "Close". The endpoint asks `topics(names)` once per
   request for every topic it shows; it calls `topic` for each by default, so a view that reads its
@@ -271,9 +274,18 @@ context.operatorView(new OperatorView() {
 });
 ```
 
+A column's kind says how the dashboard draws it: `TEXT`, `CODE`, `TIME`, `TOPIC` (a link to the
+topic), `FLAG`, `STATUS` (a badge, toned by the state it names), `TASK` (a link to the task by id)
+or `SERIES` (a list of numbers over time, oldest first, as a small bar chart). A column that shows
+task data, a payload, an output or an error message, is marked `.payload()`: the endpoint sends it
+as `******` unless the caller may read values (`management.endpoint.tasks.show-values`), like the
+task data of the endpoint's own responses.
+
 The overview, `GET /actuator/tasks`, lists the views without their rows and adds what each view
 says to every topic, with the label of each action it offers there. `GET
-/actuator/tasks/extensions/{name}` serves a view with its rows, and `POST
+/actuator/tasks/extensions/{name}` serves a view with its rows, `GET
+/actuator/tasks/extensions/{name}/row?key=...` one row in full (404 when `detail` returns empty),
+and `POST
 /actuator/tasks/extensions/{view}/{action}` runs an action with `{"key": "..."}` for a row or
 `{"topic": "orders"}` for a topic, only where the row or topic offers it. A view that throws shows
 its `"error"` in its place, and the rest of the response as usual. The dashboard draws the table as
@@ -936,10 +948,12 @@ workflow fails or is cancelled, `continueAsNew` starts a long-lived run over wit
 `version` lets code change under runs in flight, and `publish` keeps a value for
 `RunHandle.query`.
 
-Operators get three views in the `tasks` endpoint and the dashboard: `flows` (each workflow's runs
-by status, and "N stuck" on the topic of a workflow with runs waiting for an operator), `flow-runs`
-(stuck, failed and unfinished runs, with Signal, Cancel, Terminate, Retry and Skip compensation),
-and `flow-journal` (the journal of the run chosen with Journal, as a timeline). The same actions are
+Operators get two views in the `tasks` endpoint and the dashboard: `flows` (each workflow's runs
+by status, how runs finished over the last 24 hours, by hour, and "N stuck" on the topic of a
+workflow with runs waiting for an operator) and `flow-runs` (stuck, failed and unfinished runs, with
+Signal, Cancel, Terminate, Retry and Skip compensation). Any run opens in full by its id or as
+`<workflow>/<key>`, with its journal and its driver tasks: on the dashboard's run page, or at
+`extensions/flow-runs/row?key=order/o-1`. The same actions are
 `Flows.terminate`, `retry` (a stuck run once its code is fixed, a failed run from the step that
 failed) and `skipCompensation`. The leader's `flow-retention` job deletes finished runs after
 `flow.retention` (30 days, per workflow topic). A `FlowListener` is told of activations, steps and

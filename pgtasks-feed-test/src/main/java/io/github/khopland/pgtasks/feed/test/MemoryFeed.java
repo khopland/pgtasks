@@ -87,6 +87,11 @@ public final class MemoryFeed<E> implements CursorSource<E, Long>, SeeksToLatest
     }
 
     @Override
+    public String description() {
+        return "In memory";
+    }
+
+    @Override
     public List<String> partitions() {
         return List.copyOf(order);
     }

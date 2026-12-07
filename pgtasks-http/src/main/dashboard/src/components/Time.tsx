@@ -27,3 +27,16 @@ export function Since({ at, empty = "—" }: { at: string | null | undefined; em
     </time>
   );
 }
+
+/** When something is due next: "in 2 min", or "due" once the time has passed and it waits its turn. */
+export function Due({ at, empty = "—" }: { at: string | null | undefined; empty?: string }) {
+  const { now } = useLive();
+  const ms = ageMs(at, now);
+  if (!at || ms === null) {
+    return <span className="muted">{empty}</span>;
+  }
+  if (ms > 1500) {
+    return <time dateTime={at} title={`due since ${absolute(at)}`} className="tone-text-info">due</time>;
+  }
+  return <When at={at} empty={empty} />;
+}

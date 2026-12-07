@@ -38,6 +38,15 @@ describe("format", () => {
     expect(stateTone("retrying")).toBe("warn");
   });
 
+  it("colours a workflow run's status, and an extension's, in any case", () => {
+    expect(stateTone("completed")).toBe("ok");
+    expect(stateTone("stuck")).toBe("bad");
+    expect(stateTone("COMPENSATION_FAILED")).toBe("bad");
+    expect(stateTone("compensating")).toBe("warn");
+    expect(stateTone("waiting")).toBe("info");
+    expect(stateTone("half-open")).toBe("warn");
+  });
+
   it("gives the gist of an error: its first line, without packages", () => {
     const error = "io.github.khopland.pgtasks.flow.StepFailedException: Step 'charge' failed after 3 attempts: "
       + "java.lang.IllegalStateException: Card declined for order-1212 at io.github.khopland.pgtasks.flow.Activation.execute(Activation.java:263)";

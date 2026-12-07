@@ -94,6 +94,7 @@ class SqsSourceTest extends AckSourceTck<Message, String> {
             .waitTime(Duration.ofSeconds(1)).visibilityTimeout(Duration.ofSeconds(5)).build();
         assertThat(numbers.receive("0", 10)).singleElement().satisfies(delivery -> assertThat(delivery.entry()).isEqualTo(42));
         assertThat(numbers.partitions()).containsExactly("0");
+        assertThat(numbers.description()).isEqualTo("SQS queue " + queue);
         assertThatThrownBy(() -> SqsSource.builder(sqs, queue).waitTime(Duration.ofSeconds(21))).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> SqsSource.builder(sqs, queue).lanes(0)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> SqsSource.builder(sqs, queue).visibilityTimeout(Duration.ofMillis(10))).isInstanceOf(IllegalArgumentException.class);

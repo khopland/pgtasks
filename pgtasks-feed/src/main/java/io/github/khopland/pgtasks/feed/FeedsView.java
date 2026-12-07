@@ -51,7 +51,7 @@ final class FeedsView implements OperatorView {
     @Override
     public List<Column> columns() {
         return List.of(Column.of("feed", "Feed", Column.Kind.CODE), Column.of("partition", "Partition", Column.Kind.CODE),
-            Column.of("topic", "Topic", Column.Kind.TOPIC), Column.of("source", "Source", Column.Kind.CODE),
+            Column.of("topic", "Topic", Column.Kind.TOPIC), Column.text("source", "Reads"), Column.of("source-type", "Source", Column.Kind.CODE),
             Column.of("into", "Into", Column.Kind.TOPIC), Column.of("cursor", "Cursor", Column.Kind.CODE),
             Column.text("lag", "Lag"), Column.of("moved", "Cursor moved", Column.Kind.TIME), Column.text("poll", "Poll"),
             Column.of("next", "Next read", Column.Kind.TIME), Column.of("failing", "Failing since", Column.Kind.TIME),
@@ -67,7 +67,8 @@ final class FeedsView implements OperatorView {
             values.put("topic", "feed." + status.feed());
             Feed<?, ?> feed = declared.get(status.feed());
             if (feed != null) {
-                values.put("source", feed.source().getClass().getSimpleName());
+                values.put("source", description(feed));
+                values.put("source-type", feed.source().getClass().getSimpleName());
                 values.put("into", feed.targets().stream().map(TopicRef::name).toList());
             }
             if (status.cursor() != null) {
@@ -145,6 +146,16 @@ final class FeedsView implements OperatorView {
                 List.of(Parameter.required("from", "From"), Parameter.required("to", "To")),
                 (key, parameters) -> feeds.replay(feed(key), partition(key), Instant.parse(parameters.getOrDefault("from", "")),
                     Instant.parse(parameters.getOrDefault("to", "")))));
+    }
+
+    /** What the feed's source says it reads, or its class's name if it can't say. */
+    private static String description(Feed<?, ?> feed) {
+        try {
+            String description = feed.source().description();
+            return description == null || description.isBlank() ? feed.source().getClass().getSimpleName() : description;
+        } catch (RuntimeException e) {
+            return feed.source().getClass().getSimpleName();
+        }
     }
 
     private static String feed(String key) {

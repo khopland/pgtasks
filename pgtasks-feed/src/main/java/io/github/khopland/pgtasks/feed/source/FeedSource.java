@@ -25,6 +25,15 @@ public interface FeedSource {
     }
 
     /**
+     * What it reads, in a few words for operators, such as {@code Kafka topic orders} or a feed's
+     * URL: shown with the feed in the endpoint and on the dashboard. Leave out secrets, such as
+     * credentials in a URL. Its class's simple name unless overridden.
+     */
+    default String description() {
+        return getClass().getSimpleName();
+    }
+
+    /**
      * Opens what the source keeps on a node, such as a client or a connection pool: once per engine
      * it is installed in, each time the engine starts, before anything is read.
      */

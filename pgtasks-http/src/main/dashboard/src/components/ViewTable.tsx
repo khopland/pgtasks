@@ -1,19 +1,28 @@
 import type { ReactNode } from "react";
 import { useOperations } from "../app/operations";
-import { topicHref } from "../app/router";
+import { taskHref, topicHref } from "../app/router";
+import { detailHref } from "../app/views";
 import type { CellValue, ExtensionView, ViewAction, ViewColumn, ViewRow } from "../api/types";
 import { useOverview } from "../api/queries";
 import { Menu } from "./Menu";
 import { Table, type Column } from "./Table";
 import { When } from "./Time";
 import { Icon } from "./Icon";
-import { Badge, cx, Empty, Notice } from "./ui";
-import { gist, isLong } from "../lib/format";
+import { Bars } from "./Bars";
+import { Badge, cx, Empty, Notice, Value } from "./ui";
+import { gist, HIDDEN, isLong, stateLabel, stateTone } from "../lib/format";
 
 /** A value of an extension's row, drawn as its column says. */
 export function Cell({ kind, value }: { kind: ViewColumn["kind"]; value: CellValue | undefined }) {
   if (value === null || value === undefined || value === "") {
     return <span className="muted">—</span>;
+  }
+  if (value === HIDDEN) {
+    return <Value text={HIDDEN} />;
+  }
+  if (kind === "series" && Array.isArray(value)) {
+    const numbers = value.map(each => (typeof each === "number" ? each : 0));
+    return <Bars series={numbers} label={`${numbers.reduce((a, b) => a + b, 0).toLocaleString()} in all`} />;
   }
   if (Array.isArray(value)) {
     return (
@@ -34,6 +43,10 @@ export function Cell({ kind, value }: { kind: ViewColumn["kind"]; value: CellVal
       return <code className={cx("mono", String(value).length <= 40 && "nowrap")}>{String(value)}</code>;
     case "flag":
       return value ? <Badge tone="info" dot={false}>yes</Badge> : <span className="muted">no</span>;
+    case "status":
+      return <Badge tone={stateTone(String(value))}>{stateLabel(String(value))}</Badge>;
+    case "task":
+      return <a href={taskHref(String(value))} className="mono">#{String(value)}</a>;
     default:
       return <>{typeof value === "number" ? value.toLocaleString() : String(value)}</>;
   }
@@ -108,6 +121,7 @@ export function ViewTable({ view, empty, hide = [], render = {} }: {
       columns={columns}
       rows={view.rows ?? []}
       rowKey={row => row.key}
+      rowHref={view.detail ? row => detailHref(view.name, row.key) : undefined}
       empty={<Empty title={empty ?? "Nothing here."} />}
     />
   );

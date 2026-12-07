@@ -63,6 +63,12 @@ public final class HttpByteLog implements ByteLog {
         return new Builder(logs);
     }
 
+    /** Its logs' URLs, without credentials or queries. */
+    @Override
+    public String description() {
+        return Describe.uris("Log", "Logs", logs.values());
+    }
+
     @Override
     public List<String> partitions() {
         return partitions;

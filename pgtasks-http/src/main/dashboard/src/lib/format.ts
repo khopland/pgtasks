@@ -8,22 +8,38 @@ export const STATES: QueueState[] = ["ready", "active", "scheduled", "retrying",
 /** Visual weight of a status: what colour its badge gets. */
 export type Tone = "ok" | "warn" | "bad" | "info" | "neutral" | "accent";
 
+/** The tone of a task's state, a run's status, or any short status an extension reports. */
 export function stateTone(state: string): Tone {
-  switch (state) {
+  switch (state.toLowerCase().replace(/[ -]/g, "_")) {
     case "succeeded":
+    case "completed":
+    case "ok":
+    case "healthy":
+    case "closed":
       return "ok";
     case "failed":
     case "dead_letter":
+    case "stuck":
+    case "compensation_failed":
+    case "open":
+    case "error":
       return "bad";
     case "retrying":
     case "cancelled":
     case "expired":
     case "suspended":
+    case "terminated":
+    case "compensating":
+    case "paused":
+    case "half_open":
       return "warn";
     case "active":
+    case "running":
       return "accent";
     case "ready":
     case "scheduled":
+    case "pending":
+    case "waiting":
       return "info";
     default:
       return "neutral";

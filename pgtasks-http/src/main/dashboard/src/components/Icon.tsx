@@ -174,6 +174,29 @@ const PATHS: Record<string, ReactNode> = {
     </>
   ),
   filter: <path d="M4 5h16l-6 7.5V19l-4-2v-4.5z" />,
+  undo: (
+    <>
+      <path d="M9 14 4 9l5-5" />
+      <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+    </>
+  ),
+  mail: (
+    <>
+      <rect x="3" y="5" width="18" height="14" rx="2" />
+      <path d="m3.5 6.5 8.5 6.5 8.5-6.5" />
+    </>
+  ),
+  hourglass: (
+    <>
+      <path d="M6 3h12M6 21h12" />
+      <path d="M7 3c0 5 10 5 10 9s-10 4-10 9M17 3c0 5-10 5-10 9s10 4 10 9" />
+    </>
+  ),
+  shuffle: (
+    <>
+      <path d="M16 4h4v4M20 4l-7 7M4 20l6-6M16 20h4v-4M20 20 4 4" />
+    </>
+  ),
 };
 
 export type IconName = keyof typeof PATHS;

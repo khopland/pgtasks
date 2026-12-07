@@ -134,7 +134,8 @@ class FeedsEndpointTest {
         assertThat(row.path("values").path("lag").asLong()).isZero();
         assertThat(row.path("actions").valueStream().map(JsonNode::asString).toList()).contains("pause", "read-now", "seek", "latest");
         assertThat(row.path("values").path("topic").asString()).isEqualTo("feed.orders");
-        assertThat(row.path("values").path("source").asString()).isEqualTo("MemoryFeed");
+        assertThat(row.path("values").path("source").asString()).isEqualTo("In memory");
+        assertThat(row.path("values").path("source-type").asString()).isEqualTo("MemoryFeed");
         assertThat(row.path("values").path("into").valueStream().map(JsonNode::asString).toList()).containsExactly("events");
 
         assertThat(send("POST", "/tasks/extensions/feeds/pause", "{\"key\": \"orders/0\"}").status()).isEqualTo(200);

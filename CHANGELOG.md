@@ -64,10 +64,13 @@ applies itself.
   `WorkflowRegistration.Options.minRunVersion` let code change under runs in flight.
   `Flow.publish(key, value)` keeps a value (new table `flow_state`) that `RunHandle.query(key,
   type)` reads.
-- Operating workflows: the operator views `flows` (runs by status per workflow, and a topic status
-  for stuck runs), `flow-runs` (stuck, failed and unfinished runs, with Signal, Cancel, Terminate,
-  Retry and Skip compensation) and `flow-journal` (a run's journal as a timeline).
-  `Flows.terminate(runId, reason)` ends a run `TERMINATED` without compensating; `retry(runId)`
+- Operating workflows: the operator views `flows` (runs by status per workflow, the runs that
+  finished in the last 24 hours by status and by hour, and a topic status for stuck runs) and
+  `flow-runs` (stuck, failed and unfinished runs, with Signal, Cancel, Terminate, Retry and Skip
+  compensation). A run opens in full by its id or as `<workflow>/<key>`, with its journal and its
+  driver tasks (`GET /actuator/tasks/extensions/flow-runs/row?key=order/o-1`), and so do its
+  actions. `Flows.run(workflow, key)` finds a run by its key, and `Flows.finished(since)` counts
+  finished runs by workflow, status and hour. `Flows.terminate(runId, reason)` ends a run `TERMINATED` without compensating; `retry(runId)`
   runs a `STUCK` run again (its dead-lettered driver task discarded) or a `FAILED` /
   `COMPENSATION_FAILED` one from the step that failed; `skipCompensation(runId)` goes on as if the
   failed compensation succeeded; `counts()` counts runs by workflow and status. The leader's job
@@ -89,12 +92,23 @@ applies itself.
   100,000 sleeping runs); and the order service's profile `flow`, the order as a workflow.
 - The operator API: each topic in the overview and in `topics` has an `owner`, the extension that
   registered it on this node (`feeds` for `feed.<name>`, `flows` for `flow.<name>`), or `null` for
-  the application's own. The `feeds` view has the columns `source` (the source's class) and `into`
-  (the topics the feed pushes into). A view's value may be a list, such as the topics of a `topic`
-  column.
+  the application's own. The `feeds` view has the columns `source` (what the source reads, as its
+  new `FeedSource.description()` says: "Kafka topic orders", "SQS queue ...", a feed's or log's
+  URL without its user info and query), `source-type` (its class) and `into` (the topics the feed
+  pushes into). `ByteLog.description()` describes a log the same way. A view's value may be a
+  list, such as the topics of a `topic` column.
+- Operator views open rows: `OperatorView.hasDetail()` and `detail(key)` return a row in full, an
+  `OperatorView.Detail` with fields, values, actions and `OperatorView.Table`s of its own, served
+  at `GET /actuator/tasks/extensions/{view}/row?key=` (and by `pgtasks-http`). Column kinds
+  `STATUS` (a badge), `TASK` (a link to a task) and `SERIES` (numbers over time, as a bar chart).
+  `Column.payload()` marks a column of task data, which the endpoint hides as `******` unless the
+  caller may read values, as it hides payloads.
 
 ### Changed
 
+- `TaskEndpoint.readPart`, the Actuator read operation, takes one more query parameter, `key`, for
+  `extensions/{view}/row?key=`. Spring calls it; code that called it directly passes one more
+  `null`.
 - A new dashboard, built with React and Vite from `pgtasks-http/src/main/dashboard` into the same
   four files under the same Content-Security-Policy. The overview opens on what needs a look, or
   "All clear". Topics that extensions registered for themselves (a feed's `feed.<name>`, a
@@ -102,7 +116,10 @@ applies itself.
   which feed or workflow they belong to. A topic opens on its recently finished tasks, with a count
   per outcome and filters, beside tabs for the queue, dead letters and settings. Feeds have a page
   showing what each reads, through which topic, into which topics, and its partitions' lag and
-  health; workflows have one with their runs by status. Global search in the header, a dark theme,
+  health; workflows have one with each workflow's runs in flight, the runs that need an operator,
+  and how runs finished over the last 24 hours as an hourly chart, and every run has a page with
+  its journal as a timeline, its input, output and error, and its driver tasks. Any extension
+  view whose rows open shows them on a page of their own. Global search in the header, a dark theme,
   and a layout for narrow screens. The Maven build downloads Node (into the local Maven repository)
   to build it.
 

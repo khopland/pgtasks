@@ -155,14 +155,16 @@ export function Kv({ items }: { items: [ReactNode, ReactNode][] }) {
   );
 }
 
-export function Segmented<T extends string>({ value, options, onChange, label }: {
+export function Segmented<T extends string>({ value, options, onChange, label, plain }: {
   value: T;
   options: { value: T; label: ReactNode; count?: number | null; tone?: Tone }[];
   onChange: (value: T) => void;
   label: string;
+  /** Labels as written, not capitalized like state names. */
+  plain?: boolean;
 }) {
   return (
-    <div className="segmented" role="radiogroup" aria-label={label}>
+    <div className={cx("segmented", plain && "plain")} role="radiogroup" aria-label={label}>
       {options.map(option => (
         <button
           type="button"

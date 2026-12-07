@@ -4,8 +4,10 @@ import { REFRESH_MS, useExtension, useOverview } from "../api/queries";
 import { Icon, type IconName } from "../components/Icon";
 import { Badge, cx, Loading, Notice } from "../components/ui";
 import { FeedsPage } from "../pages/Feeds";
+import { DetailPage } from "../pages/Detail";
 import { NodesPage } from "../pages/Nodes";
 import { OverviewPage } from "../pages/Overview";
+import { RunPage } from "../pages/Run";
 import { SearchPage } from "../pages/Search";
 import { SettingsPage } from "../pages/Settings";
 import { TaskPage } from "../pages/Task";
@@ -31,7 +33,12 @@ export function App() {
   }, [path]);
 
   useEffect(() => {
-    const name = route[0] === "topics" && route[1] ? route[1] : route[0] === "tasks" && route[1] ? `Task #${route[1]}` : null;
+    const rest = route.slice(2).join("/");
+    const name = route[0] === "topics" && route[1] ? route[1]
+      : route[0] === "tasks" && route[1] ? `Task #${route[1]}`
+      : route[0] === "workflows" && route[1] === "runs" && rest ? `Run ${rest}`
+      : route[0] === "views" && rest ? rest
+      : null;
     document.title = name ? `${name} · pgtasks` : "pgtasks";
   }, [route]);
 
@@ -62,9 +69,9 @@ function Page({ route }: { route: string[] }): ReactNode {
     case "feeds":
       return <FeedsPage feed={name ?? null} />;
     case "workflows":
-      return <WorkflowsPage />;
+      return name === "runs" && tab ? <RunPage runKey={route.slice(2).join("/")} /> : <WorkflowsPage />;
     case "views":
-      return name ? <ViewPage name={name} /> : <OverviewPage />;
+      return name && tab ? <DetailPage view={name} rowKey={route.slice(2).join("/")} /> : name ? <ViewPage name={name} /> : <OverviewPage />;
     case "nodes":
       return <NodesPage />;
     case "settings":

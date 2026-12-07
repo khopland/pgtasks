@@ -2,7 +2,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import { useLive } from "../app/live";
 import { api, type Query } from "./client";
 import type { RouteName } from "./routes";
-import type { DeadLetterPage, ExtensionView, FinishedPage, FlowPage, Overview, SearchPage, Task, TaskPage, Topic } from "./types";
+import type { DeadLetterPage, ExtensionView, FinishedPage, FlowPage, Overview, SearchPage, Task, TaskPage, Topic, ViewDetail } from "./types";
 
 export const REFRESH_MS = 10_000;
 
@@ -84,6 +84,16 @@ export function useExtension(view: string, enabled = true) {
     queryFn: () => api<ExtensionView>("extension", { params: { view } }),
     refetchInterval: useInterval(),
     enabled,
+  });
+}
+
+/** One row of a view in full, with its tables. */
+export function useViewRow(view: string, key: string) {
+  return useQuery({
+    queryKey: ["extension", view, "row", key],
+    queryFn: () => api<ViewDetail>("extensionRow", { params: { view }, query: { key } }),
+    refetchInterval: useInterval(),
+    retry: (count, error) => !("status" in error && error.status === 404) && count < 2,
   });
 }
 

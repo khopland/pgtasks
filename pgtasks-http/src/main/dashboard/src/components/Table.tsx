@@ -30,7 +30,7 @@ export function Table<T>({ columns, rows, rowKey, rowHref, rowClass, empty, capt
   }
   const follow = (row: T) => (event: MouseEvent<HTMLTableRowElement>) => {
     const target = rowHref?.(row);
-    if (!target || (event.target as HTMLElement).closest("a, button, input, select, textarea, label, [role=menu]")) {
+    if (!target || (event.target as HTMLElement).closest("a, button, input, select, textarea, label, summary, details[open], [role=menu]")) {
       return;
     }
     if (window.getSelection()?.toString()) {

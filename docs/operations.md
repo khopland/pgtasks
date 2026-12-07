@@ -198,6 +198,7 @@ GET    /actuator/tasks/tasks/{id}/flow                   all queued, finished, a
 POST   /actuator/tasks/tasks/{id}/revive-with-payload    a dead letter with an edited payload: {"payload": "{...}"}, and "payloadType" to change it
 POST   /actuator/tasks/tasks/{id}/replay                 the task pushed again as its child: {}
 GET    /actuator/tasks/extensions/{view}                 an extension's view with its rows, and the actions it offers
+GET    /actuator/tasks/extensions/{view}/row?key=        one row of a view in full, with its tables, where the view opens rows
 POST   /actuator/tasks/extensions/{view}/{action}        an extension's action: {"key": "..."} on a row, or {"topic": "orders"}; "params" as below
 ```
 
@@ -763,19 +764,26 @@ pgtasks:
 A workflow ([`pgtasks-flow`](extensions.md#durable-workflows-incubating)) is driven through a topic
 of its own, `flow.<name>`, one driver task per run, so its activations show on the dashboard like
 any topic's tasks: a store failure during one is a failing task, a run whose code no longer
-matches its journal is a dead letter. Runs themselves are in three views:
+matches its journal is a dead letter. Runs themselves are in two views:
 
-- `flows`: each workflow's runs by status (completed ones aside), and on the topic of a workflow
-  with runs stuck or whose compensation failed, "N stuck" or "N compensation failed".
+- `flows`: each workflow's runs by status (completed ones aside), the runs that finished in the
+  last 24 hours by how they finished and by hour, and on the topic of a workflow with runs stuck or
+  whose compensation failed, "N stuck" or "N compensation failed".
 - `flow-runs`: stuck, failed, compensating, running, waiting and pending runs, the newest 25 of
   each, with what they wait for and their error. Signal sends a run a signal, its payload as the
   signal's codec reads it (JSON with Jackson); Cancel ends it cancelled, compensated; Terminate
   ends it at once, without compensating; Retry runs a stuck run again once its code is fixed (its
   dead letter is discarded) or a failed one from the step that failed, which runs again with
   everything after it, compensations included; Skip compensation goes on as if the failed
-  compensation succeeded, once you've undone by hand what it was to undo. Journal shows the run in:
-- `flow-journal`: the run's journal, call by call: what each step returned or threw, how many
-  attempts, when.
+  compensation succeeded, once you've undone by hand what it was to undo.
+
+Any run, finished ones too until `flow.retention` deletes them, opens on a page of its own: the
+dashboard's Workflows page finds it by its id or as `<workflow>/<key>`, and each row of the runs
+links to it. It shows where the run is (what it waits for, and when it wakes, "due" once that time
+has passed), its error, its journal as a timeline, call by call (what each step returned or threw,
+after how many attempts and how long, each sleep and await and until when), its input and output,
+and its driver tasks, with the run's actions. The endpoint serves the same at
+`GET /actuator/tasks/extensions/flow-runs/row?key=4711` or `?key=order/o-1`.
 
 The same actions are `Flows.terminate`, `retry` and `skipCompensation`, for a runbook in code.
 

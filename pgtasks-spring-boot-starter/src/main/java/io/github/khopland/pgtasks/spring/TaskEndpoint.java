@@ -147,8 +147,9 @@ public class TaskEndpoint {
     }
 
     /**
-     * A topic's dead letters, its unfinished or finished tasks, or a task's workflow flow
-     * ({@code GET /actuator/tasks/tasks/{id}/flow}), matching the query parameters
+     * A topic's dead letters, its unfinished or finished tasks, a task's workflow flow
+     * ({@code GET /actuator/tasks/tasks/{id}/flow}), or one row of an extension's view in full
+     * ({@code GET /actuator/tasks/extensions/{view}/row?key=}), matching the query parameters
      * ({@code state} and {@code outcome} comma-separated lists, {@code header} one
      * {@code name=value}, {@code order} {@code newest} or {@code oldest}, {@code cursor} opaque
      * keyset token).
@@ -160,7 +161,7 @@ public class TaskEndpoint {
                                                 @Nullable String createdFrom, @Nullable String createdUntil,
                                                 @Nullable String error, @Nullable String failedFrom, @Nullable String failedUntil,
                                                 @Nullable String outcome, @Nullable String completedFrom, @Nullable String completedUntil,
-                                                @Nullable String order, @Nullable String cursor,
+                                                @Nullable String order, @Nullable String cursor, @Nullable String key,
                                                 @Nullable SecurityContext security) {
         Map<String, String> query = new LinkedHashMap<>();
         putIfNotNull(query, "after", after == null ? null : after.toString());
@@ -180,6 +181,7 @@ public class TaskEndpoint {
         putIfNotNull(query, "completedUntil", completedUntil);
         putIfNotNull(query, "order", order);
         putIfNotNull(query, "cursor", cursor);
+        putIfNotNull(query, "key", key);
         return readPart(kind, name, part, query, security);
     }
 
