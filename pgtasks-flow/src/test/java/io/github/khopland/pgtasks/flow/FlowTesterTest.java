@@ -181,4 +181,39 @@ class FlowTesterTest {
             assertThat(cancelled.error()).isEqualTo("The run was cancelled: abandoned");
         }
     }
+
+    @Test
+    void a_journal_from_production_is_replayed_against_new_code_before_it_ships() {
+        RunView run;
+        java.util.List<EventView> journal;
+        AtomicInteger charged = new AtomicInteger();
+        // As deployed: the run waits for approval after charging.
+        try (FlowTester before = tester((flow, request) -> {
+            flow.step("charge", charged::incrementAndGet);
+            return flow.await(SignalRef.of("approval", String.class)) + " " + request.customer();
+        })) {
+            run = before.run(CHECKOUT, "c-1", new Request("ada", 3));
+            journal = before.journal(run);
+        }
+        assertThat(run.status()).isEqualTo(RunStatus.WAITING);
+
+        // A change that adds a step after the wait still matches the run in flight.
+        try (FlowTester compatible = tester((flow, request) -> {
+            flow.step("charge", charged::incrementAndGet);
+            String approval = flow.await(SignalRef.of("approval", String.class));
+            return flow.step("email", () -> approval + " " + request.customer());
+        })) {
+            assertThat(compatible.replay(CHECKOUT, run, journal)).isEqualTo(2);
+        }
+        // One that adds a step before it doesn't.
+        try (FlowTester breaking = tester((flow, request) -> {
+            flow.step("fraud check", () -> true);
+            flow.step("charge", charged::incrementAndGet);
+            return flow.await(SignalRef.of("approval", String.class));
+        })) {
+            assertThatThrownBy(() -> breaking.replay(CHECKOUT, run, journal)).isInstanceOf(AssertionError.class)
+                .hasCauseInstanceOf(NonDeterminismException.class).hasMessageContaining("fraud check");
+        }
+        assertThat(charged).as("replays run no step").hasValue(1);
+    }
 }

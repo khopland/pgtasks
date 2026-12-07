@@ -23,8 +23,12 @@ import io.github.khopland.pgtasks.engine.Retry;
 import io.github.khopland.pgtasks.engine.TaskRegistry;
 import io.github.khopland.pgtasks.engine.extension.Extension;
 import io.github.khopland.pgtasks.engine.extension.ExtensionContext;
+import io.github.khopland.pgtasks.engine.extension.HousekeepingJob;
+import io.github.khopland.pgtasks.engine.extension.SettingKey;
 
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Durable workflows, as an engine extension: registers workflows, starts their runs in the
@@ -79,10 +83,13 @@ public final class Flows implements Extension, FlowWriter {
     static final Retry DRIVER_RETRY = Retry.exponential(Duration.ofSeconds(1), Duration.ofMinutes(5)).forever()
         .deadLetterAt(NonDeterminismException.class);
 
+    private static final Logger LOGGER = LoggerFactory.getLogger(Flows.class);
+
     private final Map<String, WorkflowRegistration<?, ?>> workflows;
     private final Map<String, WorkflowRegistration<?, ?>> byTopic;
     /** One per engine this is installed in: one instance may be installed in many, as in tests. */
     private final List<FlowRunner> runners = new CopyOnWriteArrayList<>();
+    private final List<FlowListener> listeners = new CopyOnWriteArrayList<>();
 
     private Flows(Map<String, WorkflowRegistration<?, ?>> workflows) {
         this.workflows = workflows;
@@ -133,6 +140,50 @@ public final class Flows implements Extension, FlowWriter {
         return "flows";
     }
 
+    /**
+     * How long a workflow's finished runs are kept, with their journals, before the
+     * {@code flow-retention} job deletes them: 30 days unless set for the workflow's topic, as
+     * {@code pgtasks.topics.flow.<name>.flow.retention: 7d} in the starter. Runs that are stuck or
+     * whose compensation failed aren't finished, and are kept until an operator acts.
+     */
+    public static final SettingKey<Duration> RETENTION = SettingKey.duration("flow.retention", Duration.ofDays(30))
+        .checking(retention -> {
+            if (retention.isNegative() || retention.isZero()) {
+                throw new IllegalArgumentException("a retention must be positive, not " + retention);
+            }
+        });
+
+    /** How often the leader runs {@code flow-retention}: hourly unless set. */
+    public static final SettingKey<Duration> RETENTION_INTERVAL = SettingKey.duration("flows.retention-interval", Duration.ofHours(1))
+        .checking(interval -> {
+            if (interval.isNegative() || interval.isZero()) {
+                throw new IllegalArgumentException("an interval must be positive, not " + interval);
+            }
+        });
+
+    /** The job that deletes finished runs past their workflow's {@link #RETENTION}. */
+    static final String RETENTION_JOB = "flow-retention";
+
+    @Override
+    public List<SettingKey<?>> settings() {
+        return List.of(RETENTION);
+    }
+
+    @Override
+    public List<SettingKey<?>> engineSettings() {
+        return List.of(RETENTION_INTERVAL);
+    }
+
+    /**
+     * Tells this listener what runs do on every engine this is installed in; see {@link FlowListener}.
+     *
+     * @return this
+     */
+    public Flows listener(FlowListener listener) {
+        listeners.add(Objects.requireNonNull(listener, "listener"));
+        return this;
+    }
+
     /** The topic that drives a workflow's runs. */
     static TopicRef<String> topic(WorkflowRef<?, ?> workflow) {
         return TopicRef.of(workflow.topicName(), String.class);
@@ -155,7 +206,7 @@ public final class Flows implements Extension, FlowWriter {
 
     @Override
     public void install(ExtensionContext context) {
-        FlowRunner runner = new FlowRunner(context, workflows);
+        FlowRunner runner = new FlowRunner(context, workflows, listeners);
         runner.channel(context.channel(CHANNEL, runner::reload));
         // A run is written in the transaction that pushes its first driver task: the caller's.
         context.pushHook(push -> {
@@ -185,7 +236,27 @@ public final class Flows implements Extension, FlowWriter {
             }
         });
         context.onStart(() -> runner.store().prepare());
+        context.job(HousekeepingJob.leader(RETENTION_JOB, context.setting(RETENTION_INTERVAL), () -> retain(runner)));
+        FlowsView.Journal journal = new FlowsView.Journal(this);
+        context.operatorView(new FlowsView(this));
+        context.operatorView(new FlowsView.Runs(this, journal));
+        context.operatorView(journal);
         runners.add(runner);
+    }
+
+    /** Deletes each workflow's finished runs past its retention: what {@code flow-retention} does. */
+    void retain() {
+        retain(runner());
+    }
+
+    private void retain(FlowRunner runner) {
+        for (WorkflowRegistration<?, ?> registration : workflows.values()) {
+            Duration retention = runner.context().topicSetting(topic(registration.ref()), RETENTION).orElse(RETENTION.defaultValue());
+            int purged = runner.purge(registration.ref().name(), runner.now().minus(retention));
+            if (purged > 0) {
+                LOGGER.info("Deleted {} runs of {} that finished more than {} ago", purged, registration.ref().name(), retention);
+            }
+        }
     }
 
     /** The runner of the engine the context belongs to. */
@@ -335,6 +406,66 @@ public final class Flows implements Extension, FlowWriter {
         }
         FlowRunner runner = runner();
         return runner.context().transact("Listing runs", transaction -> runner.store().runs(transaction, query, limit));
+    }
+
+    /**
+     * How many runs of each workflow are in each status but {@link RunStatus#COMPLETED}, kept
+     * until {@link #RETENTION} passes, with when the one longest in it got there.
+     */
+    public List<StatusCount> counts() {
+        FlowRunner runner = runner();
+        return runner.context().transact("Counting runs", transaction -> runner.store().counts(transaction)).stream()
+            .map(count -> new StatusCount(count.workflow(), count.status(), count.runs(), count.oldest())).toList();
+    }
+
+    /**
+     * How many runs of a workflow are in a status.
+     *
+     * @param workflow the workflow's name
+     * @param status   the status
+     * @param runs     how many runs are in it
+     * @param oldest   when the one longest in it last changed
+     */
+    public record StatusCount(String workflow, RunStatus status, long runs, Instant oldest) {
+    }
+
+    // --- what operators do
+
+    /**
+     * Ends an unfinished run {@link RunStatus#TERMINATED} at once, without compensating: for a run
+     * stuck or whose compensation failed, or one that must stop now. An activation running it is
+     * fenced out and writes nothing more; a step running now finishes, but isn't journaled. Its
+     * parent is told; its children are cancelled.
+     *
+     * @return the run as it was, or empty if there's no unfinished run with this id
+     */
+    public Optional<RunView> terminate(long runId, String reason) {
+        return runner().terminate(runId, Objects.requireNonNull(reason, "reason"));
+    }
+
+    /**
+     * Runs a run again from its journal: a {@link RunStatus#STUCK} run once its code is fixed
+     * (its dead-lettered driver task is discarded for a new one), a {@link RunStatus#FAILED} or
+     * {@link RunStatus#COMPENSATION_FAILED} one from the step that failed last, which runs again:
+     * it and everything journaled after it, compensations included, are forgotten.
+     *
+     * @return the run as it was
+     * @throws IllegalStateException if the run is in another status, or failed without a step that failed
+     */
+    public RunView retry(long runId) {
+        return runner().retry(runId);
+    }
+
+    /**
+     * Goes on with a {@link RunStatus#COMPENSATION_FAILED} run's other compensations as if the one
+     * that failed had succeeded, once an operator has undone by hand what it was to undo. The run
+     * then ends as it was to: failed or cancelled.
+     *
+     * @return the run as it was
+     * @throws IllegalStateException if the run is in another status
+     */
+    public RunView skipCompensation(long runId) {
+        return runner().skipCompensation(runId);
     }
 
     /** A run's journal, in the order the code made its calls. */

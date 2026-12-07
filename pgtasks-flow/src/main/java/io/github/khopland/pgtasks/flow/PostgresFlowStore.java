@@ -355,6 +355,109 @@ final class PostgresFlowStore implements FlowStore {
         }
     }
 
+    @Override
+    public List<StatusCount> counts(StoreTransaction transaction) throws SQLException {
+        try (PreparedStatement statement = transaction.connection().prepareStatement("SELECT workflow, status, count(*), min(updated_at) FROM "
+            + run + " WHERE status <> ? GROUP BY workflow, status ORDER BY workflow, status")) {
+            statement.setString(1, RunStatus.COMPLETED.stored());
+            List<StatusCount> counts = new ArrayList<>();
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    counts.add(new StatusCount(rows.getString(1), RunStatus.ofStored(rows.getString(2)), rows.getLong(3),
+                        rows.getTimestamp(4).toInstant()));
+                }
+            }
+            return counts;
+        }
+    }
+
+    @Override
+    public int purge(StoreTransaction transaction, String workflow, Instant before, int limit) throws SQLException {
+        try (PreparedStatement statement = transaction.connection().prepareStatement("DELETE FROM " + run + " WHERE run_id IN (SELECT run_id FROM "
+            + run + " WHERE workflow = ? AND finished_at < ? ORDER BY finished_at LIMIT ? FOR UPDATE SKIP LOCKED)")) {
+            statement.setString(1, workflow);
+            statement.setTimestamp(2, Timestamp.from(before));
+            statement.setInt(3, limit);
+            return statement.executeUpdate();
+        }
+    }
+
+    @Override
+    public Optional<RunView> terminate(StoreTransaction transaction, long runId, String reason, Instant now) throws SQLException {
+        Optional<RunView> before = lockedUnfinished(transaction, runId);
+        if (before.isEmpty()) {
+            return before;
+        }
+        try (PreparedStatement statement = transaction.connection().prepareStatement("UPDATE " + run + " SET status = ?, activation = activation + 1,"
+            + " output = NULL, error = ?, waiting_for = NULL, wake_at = NULL, updated_at = ?, finished_at = ? WHERE run_id = ?")) {
+            statement.setString(1, RunStatus.TERMINATED.stored());
+            statement.setString(2, reason);
+            statement.setTimestamp(3, Timestamp.from(now));
+            statement.setTimestamp(4, Timestamp.from(now));
+            statement.setLong(5, runId);
+            statement.executeUpdate();
+        }
+        return before;
+    }
+
+    private Optional<RunView> lockedUnfinished(StoreTransaction transaction, long runId) throws SQLException {
+        try (PreparedStatement statement = transaction.connection().prepareStatement("SELECT " + RUN_COLUMNS + " FROM " + run
+            + " WHERE run_id = ? AND finished_at IS NULL FOR UPDATE")) {
+            statement.setLong(1, runId);
+            return one(statement);
+        }
+    }
+
+    @Override
+    public Optional<RunView> reopen(StoreTransaction transaction, long runId, Set<RunStatus> from, Set<String> forget,
+        @Nullable EventView replacing, Instant now) throws SQLException {
+        Connection connection = transaction.connection();
+        Optional<RunView> before;
+        try (PreparedStatement statement = connection.prepareStatement("SELECT " + RUN_COLUMNS + " FROM " + run
+            + " WHERE run_id = ? AND status = ANY (?) FOR UPDATE")) {
+            statement.setLong(1, runId);
+            statement.setArray(2, connection.createArrayOf("text", from.stream().map(RunStatus::stored).toArray()));
+            before = one(statement);
+        }
+        if (before.isEmpty()) {
+            return before;
+        }
+        try (PreparedStatement statement = connection.prepareStatement("DELETE FROM " + event + " WHERE run_id = ? AND seq = ANY (?)")) {
+            statement.setLong(1, runId);
+            statement.setArray(2, connection.createArrayOf("text", forget.toArray()));
+            statement.executeUpdate();
+        }
+        if (replacing != null) {
+            try (PreparedStatement statement = connection.prepareStatement("UPDATE " + event + " SET (" + EVENT_COLUMNS
+                + ") = (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) WHERE run_id = ? AND seq = ?")) {
+                statement.setString(1, replacing.seq());
+                statement.setInt(2, replacing.ordinal());
+                statement.setString(3, replacing.kind());
+                statement.setString(4, replacing.name());
+                statement.setString(5, replacing.result());
+                statement.setString(6, replacing.resultType());
+                statement.setString(7, replacing.errorType());
+                statement.setString(8, replacing.error());
+                statement.setInt(9, replacing.attempts());
+                setInstant(statement, 10, replacing.startedAt());
+                statement.setTimestamp(11, Timestamp.from(replacing.finishedAt()));
+                statement.setLong(12, runId);
+                statement.setString(13, replacing.seq());
+                statement.executeUpdate();
+            }
+        }
+        try (PreparedStatement statement = connection.prepareStatement("UPDATE " + run + " SET status = ?, activation = activation + 1,"
+            + " output = NULL, error = NULL, waiting_for = NULL, wake_at = NULL, finished_at = NULL, updated_at = ?,"
+            + " journal_len = (SELECT count(*) FROM " + event + " WHERE run_id = ?) WHERE run_id = ?")) {
+            statement.setString(1, RunStatus.PENDING.stored());
+            statement.setTimestamp(2, Timestamp.from(now));
+            statement.setLong(3, runId);
+            statement.setLong(4, runId);
+            statement.executeUpdate();
+        }
+        return before;
+    }
+
     private static Optional<RunView> one(PreparedStatement statement) throws SQLException {
         List<RunView> runs = all(statement);
         return runs.isEmpty() ? Optional.empty() : Optional.of(runs.getFirst());

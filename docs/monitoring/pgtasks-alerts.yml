@@ -128,3 +128,30 @@ groups:
             written faster than it is read. Raise feed.page-size or lower feed.poll-interval on topic
             feed.{{ $labels.feed }}, or split it into more partitions. Only sources that report lag
             (such as Kafka) have this metric.
+
+  # Workflows (pgtasks-flow): the gauges are read from the store, the same on every node, so these
+  # take max by (workflow); the counters are each node's own, so they sum.
+  - name: pgtasks-flows
+    rules:
+      - alert: PgtasksFlowNeedsOperator
+        expr: max by (workflow) (pgtasks_flow_needs_operator) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "pgtasks workflow {{ $labels.workflow }}: {{ $value }} runs wait for an operator"
+          description: >-
+            Runs of the workflow are stuck (their code no longer matches their journal) or a compensation
+            failed after its retries. They wait until someone acts: fix and deploy the code, then Retry, or
+            Skip compensation or Terminate, in the flow-runs view of the dashboard.
+
+      - alert: PgtasksFlowStepsFailing
+        expr: sum by (workflow, step) (rate(pgtasks_flow_step_failures_total[15m])) > 0.1
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "pgtasks workflow {{ $labels.workflow }}: step {{ $labels.step }} keeps failing"
+          description: >-
+            The step failed after its last attempt {{ $value | humanize }} times a second over 15 minutes,
+            failing or compensating the runs it is in. Look at the errors in the flow-runs view.

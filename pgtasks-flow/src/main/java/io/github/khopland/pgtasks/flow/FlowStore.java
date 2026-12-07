@@ -99,6 +99,31 @@ interface FlowStore {
     boolean settle(StoreTransaction transaction, long runId, long activation, RunStatus status, @Nullable String output,
         @Nullable String error, Instant now) throws SQLException;
 
+    /** How many runs of each workflow are in each status but completed, and when the longest-waiting changed last. */
+    List<StatusCount> counts(StoreTransaction transaction) throws SQLException;
+
+    /** Deletes up to {@code limit} runs of the workflow that finished before this time, with their journals: how many. */
+    int purge(StoreTransaction transaction, String workflow, Instant before, int limit) throws SQLException;
+
+    /**
+     * Ends an unfinished run {@link RunStatus#TERMINATED}, fencing out an activation that runs it:
+     * the run as it was before, or empty if there's no unfinished run with this id.
+     */
+    Optional<RunView> terminate(StoreTransaction transaction, long runId, String reason, Instant now) throws SQLException;
+
+    /**
+     * Opens a run in one of these statuses again, to run from its journal: forgets the events at
+     * these seqs, puts {@code replacing} in place of the one at its seq if given, makes it
+     * {@link RunStatus#PENDING} with no output or error, and fences out the activation before.
+     * The run as it was before, or empty if it isn't in one of the statuses.
+     */
+    Optional<RunView> reopen(StoreTransaction transaction, long runId, Set<RunStatus> from, Set<String> forget, @Nullable EventView replacing,
+        Instant now) throws SQLException;
+
+    /** How many runs of a workflow are in a status. */
+    record StatusCount(String workflow, RunStatus status, long runs, Instant oldest) {
+    }
+
     /** What {@link #insert} adds. */
     record NewRun(String workflow, String key, int version, @Nullable String input, @Nullable String inputType, @Nullable Instant deadline,
         @Nullable Long parentRunId) {

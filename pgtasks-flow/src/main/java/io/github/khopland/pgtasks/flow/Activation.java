@@ -71,6 +71,10 @@ final class Activation implements Flow {
     private final int crashAfter;
     private final AtomicInteger ordinal = new AtomicInteger();
     private final AtomicInteger written = new AtomicInteger();
+    /** What this activation journaled and its listeners weren't told yet: told once it commits. */
+    private final java.util.Queue<EventView> fresh = new java.util.concurrent.ConcurrentLinkedQueue<>();
+    /** Whether this only replays the journal, stopping where the code would do new work: {@link FlowTester#replay}. */
+    private volatile boolean replayOnly;
     private volatile @Nullable FlowInterrupt interrupt;
     private volatile @Nullable NonDeterminismException nonDeterminism;
     /** Why the run is to stop, if it is: the first call that does new work throws. */
@@ -817,8 +821,25 @@ final class Activation implements Flow {
         return cursor;
     }
 
+    /** How many events of the journal the code came to. */
+    int consumed() {
+        return (int) consumed.stream().filter(journal::containsKey).count();
+    }
+
+    /** Makes this only replay the journal, stopping where the code would do new work. */
+    void replayOnly() {
+        replayOnly = true;
+    }
+
+    private void replayEnds() {
+        if (replayOnly) {
+            throw stopped(FlowInterrupt.Reason.REPLAYED, "The replay came to the end of the journal", null);
+        }
+    }
+
     /** Throws into the workflow if the run is to stop or its journal is full, before it does new work. */
     private void beforeNewWork() {
+        replayEnds();
         cancellable();
         int length = journal.size() + written.get();
         if (length >= MAX_JOURNAL) {
@@ -890,6 +911,8 @@ final class Activation implements Flow {
             }
             case FENCED -> throw fenced();
         }
+        fresh.add(event);
+        transaction.onRollback(() -> fresh.remove(event));
     }
 
     /**
@@ -904,6 +927,7 @@ final class Activation implements Flow {
 
     /** Runs a checkpoint's transaction; {@link #wrote()} counts it once it journaled something. */
     private <T extends @Nullable Object> T inCheckpoint(String what, ExtensionContext.Work<T> work) {
+        replayEnds();
         try {
             return runner.context().transact("Journaling " + what + " of run " + run.runId(), work);
         } catch (FlowInterrupt | StepThrew passed) {
@@ -915,6 +939,12 @@ final class Activation implements Flow {
 
     /** A checkpoint committed: a crash here if a test asked for one. */
     private void wrote() {
+        for (EventView event = fresh.poll(); event != null; event = fresh.poll()) {
+            if (event.kind().equals(STEP)) {
+                EventView step = event;
+                runner.tell(listener -> listener.step(run, step));
+            }
+        }
         if (written.incrementAndGet() == crashAfter) {
             throw stopped(FlowInterrupt.Reason.CRASH, "Crashed after checkpoint " + crashAfter + ", as the test asked", null);
         }

@@ -33,6 +33,7 @@ CREATE TABLE ${pgtasks_schema}.flow_run (
 );
 
 CREATE INDEX flow_run_status_idx ON ${pgtasks_schema}.flow_run (workflow, status, run_id DESC);
+CREATE INDEX flow_run_finished_idx ON ${pgtasks_schema}.flow_run (workflow, finished_at) WHERE finished_at IS NOT NULL;
 CREATE INDEX flow_run_parent_idx ON ${pgtasks_schema}.flow_run (parent_run_id) WHERE parent_run_id IS NOT NULL;
 
 -- The journal: what each Flow call of a run returned or threw, in the order the code made them.

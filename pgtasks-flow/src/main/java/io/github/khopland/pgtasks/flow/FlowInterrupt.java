@@ -29,7 +29,9 @@ final class FlowInterrupt extends Error {
         /** A branch of {@code any(...)} that lost: another returned first. */
         DROPPED,
         /** The run continues as new ({@link Flow#continueAsNew}) with {@link #input()}. */
-        CONTINUE
+        CONTINUE,
+        /** A replay ({@link FlowTester#replay}) came to the end of the journal: the code would do new work here. */
+        REPLAYED
     }
 
     private final Reason reason;

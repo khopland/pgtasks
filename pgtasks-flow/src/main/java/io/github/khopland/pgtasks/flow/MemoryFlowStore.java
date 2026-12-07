@@ -311,6 +311,84 @@ final class MemoryFlowStore implements FlowStore {
         return Optional.ofNullable(states.getOrDefault(runId, Map.of()).get(key));
     }
 
+    @Override
+    public synchronized List<StatusCount> counts(StoreTransaction transaction) {
+        Map<String, StatusCount> counts = new java.util.TreeMap<>();
+        for (RunView run : runs.values()) {
+            if (run.status() == RunStatus.COMPLETED) {
+                continue;
+            }
+            counts.merge(run.workflow() + '\u0000' + run.status().stored(), new StatusCount(run.workflow(), run.status(), 1, run.updatedAt()),
+                (a, b) -> new StatusCount(a.workflow(), a.status(), a.runs() + b.runs(), a.oldest().isBefore(b.oldest()) ? a.oldest() : b.oldest()));
+        }
+        return List.copyOf(counts.values());
+    }
+
+    @Override
+    public synchronized int purge(StoreTransaction transaction, String workflow, Instant before, int limit) {
+        List<RunView> old = runs.values().stream().filter(run -> run.workflow().equals(workflow) && run.finishedAt() != null
+            && run.finishedAt().isBefore(before)).sorted(Comparator.comparingLong(RunView::runId)).limit(limit).toList();
+        for (RunView run : old) {
+            runs.remove(run.runId());
+            byKey.remove(key(run.workflow(), run.runKey()));
+            TreeMap<String, EventView> journal = events.remove(run.runId());
+            List<StoredSignal> kept = signals.remove(run.runId());
+            Map<String, Value> state = states.remove(run.runId());
+            transaction.onRollback(() -> {
+                synchronized (this) {
+                    runs.put(run.runId(), run);
+                    byKey.put(key(run.workflow(), run.runKey()), run.runId());
+                    if (journal != null) {
+                        events.put(run.runId(), journal);
+                    }
+                    if (kept != null) {
+                        signals.put(run.runId(), kept);
+                    }
+                    if (state != null) {
+                        states.put(run.runId(), state);
+                    }
+                }
+            });
+        }
+        return old.size();
+    }
+
+    @Override
+    public synchronized Optional<RunView> terminate(StoreTransaction transaction, long runId, String reason, Instant now) {
+        RunView run = runs.get(runId);
+        if (run == null || run.status().finished()) {
+            return Optional.empty();
+        }
+        replace(transaction, run, new RunView(run.runId(), run.workflow(), run.runKey(), run.version(), RunStatus.TERMINATED,
+            run.activation() + 1, run.input(), null, reason, run.journalLength(), null, null, run.cancelRequested(), run.deadline(),
+            run.parentRunId(), run.generation(), run.createdAt(), now, now));
+        return Optional.of(run);
+    }
+
+    @Override
+    public synchronized Optional<RunView> reopen(StoreTransaction transaction, long runId, Set<RunStatus> from, Set<String> forget,
+        @Nullable EventView replacing, Instant now) {
+        RunView run = runs.get(runId);
+        if (run == null || !from.contains(run.status())) {
+            return Optional.empty();
+        }
+        TreeMap<String, EventView> journal = events.computeIfAbsent(runId, id -> new TreeMap<>(Seqs.ORDER));
+        TreeMap<String, EventView> before = new TreeMap<>(journal);
+        forget.forEach(journal::remove);
+        if (replacing != null) {
+            journal.put(replacing.seq(), replacing);
+        }
+        transaction.onRollback(() -> {
+            synchronized (this) {
+                events.put(runId, before);
+            }
+        });
+        replace(transaction, run, new RunView(run.runId(), run.workflow(), run.runKey(), run.version(), RunStatus.PENDING, run.activation() + 1,
+            run.input(), null, null, journal.size(), null, null, run.cancelRequested(), run.deadline(), run.parentRunId(), run.generation(),
+            run.createdAt(), now, null));
+        return Optional.of(run);
+    }
+
     /** For tests: every run's events, so a test can check nothing was journaled twice. */
     synchronized List<EventView> allEvents() {
         List<EventView> all = new ArrayList<>();

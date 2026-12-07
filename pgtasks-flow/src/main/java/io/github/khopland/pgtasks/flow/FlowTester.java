@@ -210,6 +210,45 @@ public final class FlowTester implements AutoCloseable {
         return expected.size();
     }
 
+    /**
+     * Replays a run's journal through the workflow's code as this tester has it, without doing
+     * anything new: the code runs until it returns, or until it would do what the journal doesn't
+     * have (a step, a wait) and stops there. So a run exported from production ({@link Flows#run}
+     * and {@link Flows#journal}, records to keep as JSON) shows whether a change to the code still
+     * matches the runs in flight, before it is deployed. Nothing is written; the run needn't exist
+     * here.
+     *
+     * @return how many events of the journal the code came to
+     * @throws AssertionError with the {@link NonDeterminismException} as its cause if the code no longer matches the journal
+     */
+    public <I, O> int replay(WorkflowRef<I, O> workflow, RunView run, List<EventView> journal) {
+        Objects.requireNonNull(run, "run");
+        Objects.requireNonNull(journal, "journal");
+        FlowRunner runner = flows.runner();
+        @SuppressWarnings("unchecked")
+        WorkflowRegistration<I, O> registration = (WorkflowRegistration<I, O>) runner.registration(workflow);
+        Activation flow = new Activation(runner, run, journal, registration.workflow().getClass().getClassLoader(), 0, null);
+        flow.replayOnly();
+        try {
+            I input = runner.context().codec(workflow.input()).decode(Objects.requireNonNull(run.input(), "the run's input"));
+            registration.workflow().run(flow, input);
+            flow.returned();
+        } catch (Throwable thrown) {
+            if (flow.interrupt() == null && flow.nonDeterminism() == null && flow.compensates()) {
+                try {
+                    var _ = flow.compensate();
+                } catch (Throwable ignored) {
+                    // What ended the compensations is what the activation remembers, checked below.
+                }
+            }
+        }
+        NonDeterminismException mismatch = flow.nonDeterminism();
+        if (mismatch != null) {
+            throw new AssertionError("Run " + run.runId() + " doesn't replay: " + mismatch.getMessage(), mismatch);
+        }
+        return flow.consumed();
+    }
+
     private static List<String> shape(List<EventView> journal) {
         return journal.stream().map(event -> event.seq() + " " + event.kind() + (event.name() == null ? "" : " " + event.name())
             + (event.failed() ? " failed" : "")).toList();
