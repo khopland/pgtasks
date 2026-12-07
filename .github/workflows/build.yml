@@ -4,7 +4,8 @@
 # fetch when they have) so parallel jobs never hammer Maven Central together and trigger HTTP 429s.
 # The build job runs on the default Postgres (embedded-postgres-binaries.version in pgtasks-parent);
 # the postgres job repeats the Postgres-dependent modules on every other supported major version,
-# and the examples job builds the examples against this commit. On main, once those pass, the
+# the examples job builds the examples against this commit, and the model job model-checks the
+# TLA+ spec of claims and completions. On main, once those pass, the
 # release-draft job keeps a draft GitHub release for the newest version in CHANGELOG.md; publishing
 # it starts the release workflow (RELEASING.md).
 name: build
@@ -340,11 +341,30 @@ jobs:
             pgtasks-engine/target/fray/fray-report/
           retention-days: 7
 
+  model:
+    # Model-checks the TLA+ spec of claims, fencing and completion (model/PgTasks.tla) with TLC:
+    # every configuration must get what its "expect:" line says, a pass or a known violation.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Cache tla2tools
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/pgtasks
+          key: tla2tools-${{ hashFiles('model/check.sh') }}
+      - name: TLC
+        run: model/check.sh
+
   release-draft:
     # Publishing the draft creates the tag and starts the release workflow. Each green push to main
     # moves the draft to its commit while the version is unreleased.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [build, release-check, postgres, fray, examples]
+    needs: [build, release-check, postgres, fray, examples, model]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:

@@ -182,7 +182,10 @@ always sees what the previous one took; `FIFO` claims don't wait for each other.
 is late while it otherwise runs (no free connection in the pool, a long GC or VM pause, the
 database out of its reach) fences itself shortly before that: it stops claiming and cancels its
 running handlers, whose tasks go back without counting an attempt. A handler that ignores
-cancellation can still run beside the task's next run elsewhere.
+cancellation can still run beside the task's next run elsewhere. Only the current claim's
+completion commits, though: the other one's rolls back, with everything in its transaction (see
+[what runs once](patterns.md#what-runs-once-and-what-may-run-twice)). A
+[TLA+ model](../model/README.md) of claims, fencing and completion checks both with TLC.
 
 ### Groups: fair claiming and per-group caps
 
