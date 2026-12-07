@@ -93,6 +93,12 @@ final class SchemaReleases {
 
     static void load(PostgresDatabase database, String seed, String schema) {
         database.execute(seed.replace(PLACEHOLDER, schema));
+        // Entry versions pushed after the upgrade continue after the seed's. Releases from 0.4.0 on
+        // create this sequence before the seed loads, so it starts below the seeded versions.
+        database.execute("""
+            SELECT setval(to_regclass('${pgtasks_schema}.extension_data_version_seq'),
+                          coalesce((SELECT max(version) FROM ${pgtasks_schema}.extension_data), 0) + 1, false);
+            """.replace(PLACEHOLDER, schema));
     }
 
     private static Path directory(String version) {
