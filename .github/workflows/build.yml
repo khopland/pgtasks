@@ -93,6 +93,7 @@ jobs:
           # Pull standalone example dependencies (Spring Boot, Testcontainers, plugins, etc.).
           version=$(sed -n 's:.*<version>\(.*\)</version>.*:\1:p' pom.xml | head -n 1)
           for example in examples/*/; do
+            [ -f "$example/pom.xml" ] || continue  # not a Maven build, such as the Python worker
             echo "::group::$example"
             mvn -B -ntp package -DskipTests -f "$example" -Dpgtasks.version="$version"
             echo "::endgroup::"
@@ -284,6 +285,7 @@ jobs:
           # The aggregator has no parent, so its first <version> is the project's.
           version=$(sed -n 's:.*<version>\(.*\)</version>.*:\1:p' pom.xml | head -n 1)
           for example in examples/*/; do
+            [ -f "$example/pom.xml" ] || continue  # not a Maven build, such as the Python worker
             echo "::group::$example"
             mvn -B -ntp verify -f "$example" -Dpgtasks.version="$version"
             echo "::endgroup::"

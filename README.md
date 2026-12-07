@@ -152,11 +152,12 @@ engine.close();                                // drains running batches, then s
 
 - [Quickstart](examples/quickstart/README.md): a runnable Spring Boot application and a five-minute tour.
 - [Tenant quota](examples/tenant-quota/README.md): an extension of your own, written outside pgtasks and tested on every store.
+- [A worker in Python](examples/python-worker/README.md): runs handlers for pgtasks topics outside the JVM, over the SQL functions alone.
 - [A segmented JSON log](examples/feed-json-seq/README.md): a feed source of your own, written outside pgtasks and tested with the source TCK.
 - [When to use pgtasks, and when not](docs/choosing.md): what it is good at, where another tool fits better, and how it compares with db-scheduler, JobRunr, Quartz and brokers.
 - [Concepts](docs/concepts.md): topics, pushing, handlers and decisions, ordering, insertion and retries.
 - [Patterns](docs/patterns.md): effects that must happen exactly once, fan-out and fan-in, producers and consumers in separate services, one application deployed as several worker pools.
-- [Pushing from SQL](docs/sql.md): `pgtasks.push` from any language, psql or `pg_cron`, and `pgtasks.create_trigger`, which turns a table's inserts into tasks in the same commit.
+- [Pushing and working from SQL](docs/sql.md): `pgtasks.push` from any language, psql or `pg_cron`; `pgtasks.create_trigger`, which turns a table's inserts into tasks in the same commit; and `claim`, `complete` and `fail` for workers in other languages.
 - [Integrations and SPI cookbook](docs/integrations.md): batch HTTP prefetchers, atomic feed ingestion, MDC and header propagation, and thin organization starters.
 - [Testing](docs/testing.md): the JUnit extension, `TaskTester` (draining one step alone, delivering tasks twice), and Spring tests.
 - [Writing an extension](docs/extensions.md): adding a feature through the engine's hooks: claim gates, push and completion hooks, batch listeners, jobs, channels, settings, its own data in the store, and operator views.

@@ -62,4 +62,8 @@
     <changeSet id="${pgtasks_schema}-R__task_view" author="pgtasks" runOnChange="true">
         <sqlFile path="R__task_view.sql" relativeToChangelogFile="true" splitStatements="false"/>
     </changeSet>
+
+    <changeSet id="${pgtasks_schema}-R__worker" author="pgtasks" runOnChange="true">
+        <sqlFile path="R__worker.sql" relativeToChangelogFile="true" splitStatements="false"/>
+    </changeSet>
 </databaseChangeLog>
