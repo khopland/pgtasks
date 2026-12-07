@@ -25,18 +25,42 @@ final class FlowInterrupt extends Error {
         /** A test asked for a crash after a checkpoint ({@link FlowTester#crashAfterEachStep}). */
         CRASH,
         /** The run waits: for a time, a signal, or a step's next attempt. Its journal says what for. */
-        WAIT
+        WAIT,
+        /** A branch of {@code any(...)} that lost: another returned first. */
+        DROPPED,
+        /** The run continues as new ({@link Flow#continueAsNew}) with {@link #input()}. */
+        CONTINUE
     }
 
     private final Reason reason;
     private final @Nullable String waitingFor;
     private final @Nullable Instant wakeAt;
+    private final transient @Nullable Object input;
 
     FlowInterrupt(Reason reason, String message, @Nullable Throwable cause) {
         super(message, cause);
         this.reason = reason;
         this.waitingFor = null;
         this.wakeAt = null;
+        this.input = null;
+    }
+
+    private FlowInterrupt(Object input) {
+        super("Continuing as new", null, false, false);
+        this.reason = Reason.CONTINUE;
+        this.waitingFor = null;
+        this.wakeAt = null;
+        this.input = input;
+    }
+
+    /** The run starts over with this input. */
+    static FlowInterrupt continuing(Object input) {
+        return new FlowInterrupt(input);
+    }
+
+    /** The input the run continues with, for {@link Reason#CONTINUE}. */
+    @Nullable Object input() {
+        return input;
     }
 
     private FlowInterrupt(String waitingFor, @Nullable Instant wakeAt) {
@@ -44,6 +68,7 @@ final class FlowInterrupt extends Error {
         this.reason = Reason.WAIT;
         this.waitingFor = waitingFor;
         this.wakeAt = wakeAt;
+        this.input = null;
     }
 
     /** The run waits for this, until this time if any: for nothing but a signal or a cancel if not. */

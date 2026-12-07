@@ -100,8 +100,31 @@ interface FlowStore {
         @Nullable String error, Instant now) throws SQLException;
 
     /** What {@link #insert} adds. */
-    record NewRun(String workflow, String key, int version, @Nullable String input, @Nullable String inputType, @Nullable Instant deadline) {
+    record NewRun(String workflow, String key, int version, @Nullable String input, @Nullable String inputType, @Nullable Instant deadline,
+        @Nullable Long parentRunId) {
     }
+
+    /** A value as stored: its encoding and the class it was encoded from. */
+    record Value(String text, String type) {
+    }
+
+    /** Makes a run with no parent the child of this one: false if it has another parent already. */
+    boolean adopt(StoreTransaction transaction, long runId, long parentRunId) throws SQLException;
+
+    /** The unfinished children of a run. */
+    List<RunView> children(StoreTransaction transaction, long parentRunId) throws SQLException;
+
+    /**
+     * Starts the run over with a new input, if it is still at this activation: its journal cleared,
+     * its generation raised, {@link RunStatus#PENDING}. False, writing nothing, if not.
+     */
+    boolean restart(StoreTransaction transaction, long runId, long activation, String input, Instant now) throws SQLException;
+
+    /** Keeps a value the run published under a key, in place of the one before. */
+    void publish(StoreTransaction transaction, long runId, String key, Value value, Instant now) throws SQLException;
+
+    /** The value the run last published under a key. */
+    Optional<Value> state(StoreTransaction transaction, long runId, String key) throws SQLException;
 
     /** A signal as an await consumes it: its payload, encoded, and the class it was encoded from. */
     record Signal(String payload, String payloadType) {

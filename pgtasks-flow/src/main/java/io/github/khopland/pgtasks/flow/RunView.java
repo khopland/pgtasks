@@ -21,6 +21,8 @@ import org.jspecify.annotations.Nullable;
  * @param wakeAt     when it wakes up next, while waiting, if at a time: a timer, a timeout or its deadline
  * @param cancelRequested why it was asked to stop, if it was
  * @param deadline   when it is cancelled if still unfinished, if it has a deadline
+ * @param parentRunId the run that started it as a child, if one did
+ * @param generation how many times it continued as new ({@link Flow#continueAsNew})
  * @param createdAt  when it was started
  * @param updatedAt  when it last changed
  * @param finishedAt when it finished, if it has
@@ -40,6 +42,8 @@ public record RunView(
     @Nullable Instant wakeAt,
     @Nullable String cancelRequested,
     @Nullable Instant deadline,
+    @Nullable Long parentRunId,
+    int generation,
     Instant createdAt,
     Instant updatedAt,
     @Nullable Instant finishedAt) {

@@ -23,22 +23,24 @@ final class PostgresFlowStore implements FlowStore {
 
     /** The flow tables' SQL files, applied with the engine's schema mode at each start. */
     static final ExtensionSchema SCHEMA = ExtensionSchema.of("flow", PostgresFlowStore.class, "io/github/khopland/pgtasks/flow/db",
-        List.of("V001__flow.sql"), List.of("flow_run", "flow_event", "flow_signal"));
+        List.of("V001__flow.sql"), List.of("flow_run", "flow_event", "flow_signal", "flow_state"));
 
     private static final String RUN_COLUMNS = "run_id, workflow, run_key, workflow_version, status, activation, input, output, error, "
-        + "journal_len, waiting_for, wake_at, cancel_requested, deadline_at, created_at, updated_at, finished_at";
+        + "journal_len, waiting_for, wake_at, cancel_requested, deadline_at, parent_run_id, generation, created_at, updated_at, finished_at";
     private static final String EVENT_COLUMNS = "seq, ordinal, kind, name, result, result_type, error_type, error, attempts, started_at, finished_at";
 
     private final PostgresTaskStore store;
     private final String run;
     private final String event;
     private final String signal;
+    private final String state;
 
     PostgresFlowStore(PostgresTaskStore store) {
         this.store = store;
         this.run = store.schema() + ".flow_run";
         this.event = store.schema() + ".flow_event";
         this.signal = store.schema() + ".flow_signal";
+        this.state = store.schema() + ".flow_state";
     }
 
     @Override
@@ -49,7 +51,8 @@ final class PostgresFlowStore implements FlowStore {
     @Override
     public boolean insert(StoreTransaction transaction, NewRun added, Instant now) throws SQLException {
         try (PreparedStatement statement = transaction.connection().prepareStatement("INSERT INTO " + run
-            + " (workflow, run_key, workflow_version, status, input, input_type, deadline_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            + " (workflow, run_key, workflow_version, status, input, input_type, deadline_at, parent_run_id, created_at, updated_at)"
+            + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             + " ON CONFLICT (workflow, run_key) DO NOTHING")) {
             statement.setString(1, added.workflow());
             statement.setString(2, added.key());
@@ -58,8 +61,9 @@ final class PostgresFlowStore implements FlowStore {
             statement.setString(5, added.input());
             statement.setString(6, added.inputType());
             setInstant(statement, 7, added.deadline());
-            statement.setTimestamp(8, Timestamp.from(now));
+            statement.setObject(8, added.parentRunId(), Types.BIGINT);
             statement.setTimestamp(9, Timestamp.from(now));
+            statement.setTimestamp(10, Timestamp.from(now));
             return statement.executeUpdate() == 1;
         }
     }
@@ -284,6 +288,73 @@ final class PostgresFlowStore implements FlowStore {
         }
     }
 
+    @Override
+    public boolean adopt(StoreTransaction transaction, long runId, long parentRunId) throws SQLException {
+        try (PreparedStatement statement = transaction.connection().prepareStatement("UPDATE " + run
+            + " SET parent_run_id = ? WHERE run_id = ? AND (parent_run_id IS NULL OR parent_run_id = ?)")) {
+            statement.setLong(1, parentRunId);
+            statement.setLong(2, runId);
+            statement.setLong(3, parentRunId);
+            return statement.executeUpdate() == 1;
+        }
+    }
+
+    @Override
+    public List<RunView> children(StoreTransaction transaction, long parentRunId) throws SQLException {
+        try (PreparedStatement statement = transaction.connection().prepareStatement("SELECT " + RUN_COLUMNS + " FROM " + run
+            + " WHERE parent_run_id = ? AND finished_at IS NULL ORDER BY run_id")) {
+            statement.setLong(1, parentRunId);
+            return all(statement);
+        }
+    }
+
+    @Override
+    public boolean restart(StoreTransaction transaction, long runId, long activation, String input, Instant now) throws SQLException {
+        Connection connection = transaction.connection();
+        try (PreparedStatement statement = connection.prepareStatement("UPDATE " + run + " SET status = ?, input = ?, output = NULL, error = NULL,"
+            + " journal_len = 0, waiting_for = NULL, wake_at = NULL, generation = generation + 1, updated_at = ? WHERE run_id = ? AND activation = ?")) {
+            statement.setString(1, RunStatus.PENDING.stored());
+            statement.setString(2, input);
+            statement.setTimestamp(3, Timestamp.from(now));
+            statement.setLong(4, runId);
+            statement.setLong(5, activation);
+            if (statement.executeUpdate() != 1) {
+                return false;
+            }
+        }
+        try (PreparedStatement statement = connection.prepareStatement("DELETE FROM " + event + " WHERE run_id = ?")) {
+            statement.setLong(1, runId);
+            statement.executeUpdate();
+        }
+        return true;
+    }
+
+    @Override
+    public void publish(StoreTransaction transaction, long runId, String key, Value value, Instant now) throws SQLException {
+        try (PreparedStatement statement = transaction.connection().prepareStatement("INSERT INTO " + state
+            + " (run_id, key, value, value_type, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (run_id, key)"
+            + " DO UPDATE SET value = excluded.value, value_type = excluded.value_type, updated_at = excluded.updated_at")) {
+            statement.setLong(1, runId);
+            statement.setString(2, key);
+            statement.setString(3, value.text());
+            statement.setString(4, value.type());
+            statement.setTimestamp(5, Timestamp.from(now));
+            statement.executeUpdate();
+        }
+    }
+
+    @Override
+    public Optional<Value> state(StoreTransaction transaction, long runId, String key) throws SQLException {
+        try (PreparedStatement statement = transaction.connection().prepareStatement("SELECT value, value_type FROM " + state
+            + " WHERE run_id = ? AND key = ?")) {
+            statement.setLong(1, runId);
+            statement.setString(2, key);
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next() ? Optional.of(new Value(rows.getString(1), rows.getString(2))) : Optional.empty();
+            }
+        }
+    }
+
     private static Optional<RunView> one(PreparedStatement statement) throws SQLException {
         List<RunView> runs = all(statement);
         return runs.isEmpty() ? Optional.empty() : Optional.of(runs.getFirst());
@@ -295,8 +366,8 @@ final class PostgresFlowStore implements FlowStore {
             while (rows.next()) {
                 runs.add(new RunView(rows.getLong(1), rows.getString(2), rows.getString(3), rows.getInt(4), RunStatus.ofStored(rows.getString(5)),
                     rows.getLong(6), rows.getString(7), rows.getString(8), rows.getString(9), rows.getInt(10), rows.getString(11), instant(rows.getTimestamp(12)),
-                    rows.getString(13), instant(rows.getTimestamp(14)), rows.getTimestamp(15).toInstant(), rows.getTimestamp(16).toInstant(),
-                    instant(rows.getTimestamp(17))));
+                    rows.getString(13), instant(rows.getTimestamp(14)), rows.getObject(15, Long.class), rows.getInt(16),
+                    rows.getTimestamp(17).toInstant(), rows.getTimestamp(18).toInstant(), instant(rows.getTimestamp(19))));
             }
         }
         return runs;

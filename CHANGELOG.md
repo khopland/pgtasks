@@ -39,8 +39,7 @@ applies itself.
   with `StepOptions` retries and `StepFailedException`; `now`, `uuid` and `random` replay the same.
   A run whose code no longer matches its journal is `STUCK` (`NonDeterminismException`, driver task
   dead-lettered). `RunHandle.await` and `result()` are told of finished runs on every node.
-  `FlowTester` runs workflows in memory and checks `crashAfterEachStep`. Children, compensation and
-  operator views follow.
+  `FlowTester` runs workflows in memory and checks `crashAfterEachStep`. Operator views follow.
 - Workflows wait without holding a thread: `Flow.sleep`, `sleepUntil`, `await(SignalRef)` and
   `await(SignalRef, timeout)` end the activation with the run `WAITING` (`RunView.waitingFor`,
   `wakeAt`), and a step whose next attempt is more than 5 s off waits the same way (`step_retry`
@@ -52,6 +51,19 @@ applies itself.
   cancelled without running its code. `FlowTester` adds `signal`, `cancel`, `pendingSignals` and
   `runToEnd()`; `run` and `runUntilIdle` now stop at waits instead of jumping the clock, and
   `advance` runs what came due.
+- Composing workflows: `Flow.startChild` / `child` run another workflow as a child run, started in
+  the checkpoint's transaction (`RunView.parentRunId`); a finished child signals its parent, whose
+  `ChildHandle.result()` returns the output or throws `ChildFailedException`, and a parent that
+  ends failed or cancelled cancels its unfinished children. `Flow.all` and `any` run branches in
+  parallel on virtual threads, journaled under `<seq>.<branch>.<n>`; `any` journals the winner and
+  stops the others. `Flow.onFailure(name, step)` registers compensations, run as `undo <name>`
+  steps last first when the workflow fails or is cancelled (`COMPENSATING`, then `FAILED` or
+  `CANCELLED`, or `COMPENSATION_FAILED`). `Flow.continueAsNew(input)` starts the run over with an
+  empty journal (`RunView.generation`); journals hold at most `Flow.MAX_JOURNAL` (10,000) events,
+  with a warning at 80 %. `Flow.version(changeId, min, current)` and
+  `WorkflowRegistration.Options.minRunVersion` let code change under runs in flight.
+  `Flow.publish(key, value)` keeps a value (new table `flow_state`) that `RunHandle.query(key,
+  type)` reads.
 - `ExtensionContext.codec(type)`: the engine's codec for a type outside any topic.
 
 ## [0.4.0] - 2026-12-07
