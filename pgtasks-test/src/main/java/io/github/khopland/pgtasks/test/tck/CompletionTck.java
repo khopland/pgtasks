@@ -201,6 +201,51 @@ public abstract class CompletionTck extends StoreTck {
         assertThat(fixture.state(id)).isEqualTo("succeeded");
     }
 
+    /**
+     * The stale completion TLC finds when completions are fenced by node and attempt
+     * (model/AttemptFence.cfg), step by step. Fenced by the claim number, its last step matches
+     * nothing.
+     */
+    @Test
+    void the_models_counterexample_to_a_fence_by_attempt_is_fenced_out() throws Exception {
+        StoreFixture fixture = setUp();
+        int other = fixture.node("node-b");
+        long id = fixture.push(topic, "a");
+
+        // Node A claims the task. Its heartbeat goes late: it fences itself and cancels the
+        // handler, whose release has yet to commit.
+        ClaimedTask first = fixture.claim(topic, node).getFirst();
+
+        // The store expires node A, and node B, leading, requeues the task.
+        fixture.advance(Duration.ofHours(1));
+        fixture.heartbeat(other);
+        assertThat(fixture.requeueExpired(other, Duration.ofMinutes(10))).containsExactly(topic);
+
+        // Node B claims it and fails it on its last attempt.
+        ClaimedTask second = fixture.claim(topic, other).getFirst();
+        assertThat(second.attempt()).isEqualTo(2);
+        fixture.complete(topic, other, second, StoreFixture.deadLetter());
+
+        // An operator revives it; node A's heartbeat gets through, and it claims the task again.
+        fixture.inTransaction(transaction -> fixture.store().revive(transaction, topic, TaskQuery.ids(List.of(id)), 10));
+        fixture.heartbeat(node);
+        ClaimedTask third = fixture.claim(topic, node).getFirst();
+        assertThat(third.attempt()).as("the same node and attempt as the first claim").isEqualTo(first.attempt());
+        assertThat(third.claim()).isGreaterThan(second.claim());
+
+        // The first claim's release commits now.
+        int matched = fixture.inTransaction(transaction -> fixture.store().completeMatching(transaction,
+            CompleteRequest.of(topic, node, List.of(completion(first, StoreFixture.uncountedRetry(Duration.ZERO))))));
+        assertThat(matched).isZero();
+        assertThatThrownBy(() -> fixture.complete(topic, node, first, StoreFixture.uncountedRetry(Duration.ZERO)))
+            .isInstanceOf(StaleClaimException.class);
+        assertThat(fixture.state(id)).isEqualTo("active");
+        assertThat(fixture.attempt(id)).isEqualTo(third.attempt());
+
+        fixture.complete(topic, node, third, StoreFixture.succeeded());
+        assertThat(fixture.state(id)).isEqualTo("succeeded");
+    }
+
     @Test
     void another_nodes_completion_is_fenced_out() throws SQLException {
         StoreFixture fixture = setUp();
