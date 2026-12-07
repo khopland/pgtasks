@@ -55,7 +55,7 @@
     <micrometer.version>1.18.0</micrometer.version>
     <jspecify.version>1.0.1</jspecify.version>
     <jackson.version>3.3.0</jackson.version>
-    <awssdk.version>2.59.0</awssdk.version>
+    <awssdk.version>2.59.16</awssdk.version>
     <elasticmq.version>1.7.1</elasticmq.version>
     <kafka.version>4.4.0</kafka.version>
     <bouncycastle.version>1.87</bouncycastle.version>
