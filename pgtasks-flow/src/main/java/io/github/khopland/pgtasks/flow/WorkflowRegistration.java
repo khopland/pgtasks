@@ -1,7 +1,10 @@
 package io.github.khopland.pgtasks.flow;
 
+import java.time.Duration;
 import java.util.Objects;
 import java.util.function.Consumer;
+
+import org.jspecify.annotations.Nullable;
 
 /**
  * A workflow with its code and options, as {@link Flows#register} makes it. With Spring, declare
@@ -37,11 +40,12 @@ public record WorkflowRegistration<I, O>(WorkflowRef<I, O> ref, Workflow<I, O> w
      *
      * @param concurrency how many of its runs one node activates at once
      * @param version     the workflow's version, stored with each run it starts
+     * @param deadline    how long a run may take from its start before it is cancelled, or null for no limit
      */
-    public record Options(int concurrency, int version) {
+    public record Options(int concurrency, int version, @Nullable Duration deadline) {
 
-        /** Eight runs at once per node, version 1. */
-        public static final Options DEFAULT = new Options(8, 1);
+        /** Eight runs at once per node, version 1, no deadline. */
+        public static final Options DEFAULT = new Options(8, 1, null);
 
         /** Checks the values. */
         public Options {
@@ -51,12 +55,16 @@ public record WorkflowRegistration<I, O>(WorkflowRef<I, O> ref, Workflow<I, O> w
             if (version < 1) {
                 throw new IllegalArgumentException("version must be at least 1, not " + version);
             }
+            if (deadline != null && (deadline.isNegative() || deadline.isZero())) {
+                throw new IllegalArgumentException("deadline must be positive, not " + deadline);
+            }
         }
 
         /** Sets the options one by one. */
         public static final class Builder {
             private int concurrency = DEFAULT.concurrency();
             private int version = DEFAULT.version();
+            private @Nullable Duration deadline;
 
             Builder() {
             }
@@ -73,8 +81,17 @@ public record WorkflowRegistration<I, O>(WorkflowRef<I, O> ref, Workflow<I, O> w
                 return this;
             }
 
+            /**
+             * How long a run may take from its start: one still unfinished then is cancelled, as by
+             * {@link Flows#cancel}, whatever it is doing or waiting for.
+             */
+            public Builder deadline(Duration deadline) {
+                this.deadline = Objects.requireNonNull(deadline, "deadline");
+                return this;
+            }
+
             Options build() {
-                return new Options(concurrency, version);
+                return new Options(concurrency, version, deadline);
             }
         }
     }

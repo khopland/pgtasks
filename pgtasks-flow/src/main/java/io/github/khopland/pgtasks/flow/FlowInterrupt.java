@@ -1,6 +1,7 @@
 package io.github.khopland.pgtasks.flow;
 
 import java.io.Serial;
+import java.time.Instant;
 
 import org.jspecify.annotations.Nullable;
 
@@ -22,17 +23,45 @@ final class FlowInterrupt extends Error {
         /** A checkpoint failed, such as when the database can't be reached: the activation is tried again. */
         INFRASTRUCTURE,
         /** A test asked for a crash after a checkpoint ({@link FlowTester#crashAfterEachStep}). */
-        CRASH
+        CRASH,
+        /** The run waits: for a time, a signal, or a step's next attempt. Its journal says what for. */
+        WAIT
     }
 
     private final Reason reason;
+    private final @Nullable String waitingFor;
+    private final @Nullable Instant wakeAt;
 
     FlowInterrupt(Reason reason, String message, @Nullable Throwable cause) {
         super(message, cause);
         this.reason = reason;
+        this.waitingFor = null;
+        this.wakeAt = null;
+    }
+
+    private FlowInterrupt(String waitingFor, @Nullable Instant wakeAt) {
+        super("Waiting for " + waitingFor + (wakeAt == null ? "" : " until " + wakeAt), null, false, false);
+        this.reason = Reason.WAIT;
+        this.waitingFor = waitingFor;
+        this.wakeAt = wakeAt;
+    }
+
+    /** The run waits for this, until this time if any: for nothing but a signal or a cancel if not. */
+    static FlowInterrupt waiting(String waitingFor, @Nullable Instant wakeAt) {
+        return new FlowInterrupt(waitingFor, wakeAt);
     }
 
     Reason reason() {
         return reason;
+    }
+
+    /** What the run waits for, for a wait. */
+    @Nullable String waitingFor() {
+        return waitingFor;
+    }
+
+    /** When the run wakes up, for a wait at a time. */
+    @Nullable Instant wakeAt() {
+        return wakeAt;
     }
 }

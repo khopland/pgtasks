@@ -1,7 +1,9 @@
 package io.github.khopland.pgtasks.flow;
 
 import java.sql.Connection;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.Optional;
 import java.util.Random;
 import java.util.UUID;
 
@@ -29,6 +31,13 @@ import org.jspecify.annotations.Nullable;
  * workflow may catch. Results are encoded with the engine's codecs and decoded by their class, so
  * return a type that decodes to what was encoded (a record, not a {@code List<Record>}): what a step
  * returns is what it will return on replay.
+ *
+ * <p>A workflow waits with {@link #sleep}, {@link #sleepUntil} and {@link #await}: the activation
+ * ends, no thread is held, and a later one, on any node, goes on from there once the time comes or
+ * the signal arrives. A step whose next attempt is more than 5 s off waits the same way.
+ *
+ * <p>Once the run is cancelled ({@link Flows#cancel}) or past its deadline, the first call that
+ * would do new work throws {@link CancelledException}, and so does every call after it.
  */
 public interface Flow {
 
@@ -77,6 +86,28 @@ public interface Flow {
 
     /** A random UUID, journaled: the same on replay. */
     UUID uuid();
+
+    /**
+     * Waits this long, measured from the first time the call is made: the run waits without
+     * holding a thread, and goes on after it on any node.
+     */
+    void sleep(Duration duration);
+
+    /** Waits until this time, by the store's clock; see {@link #sleep}. */
+    void sleepUntil(Instant time);
+
+    /**
+     * Waits for the signal and returns its payload: the oldest one the run was sent and no await
+     * has consumed yet, which may have arrived before the call, even before the run's first
+     * activation. Signals are sent with {@link Flows#signal}.
+     */
+    <T> T await(SignalRef<T> signal);
+
+    /**
+     * Like {@link #await(SignalRef)}, but gives up after this long, measured from the first time the
+     * call is made: empty then.
+     */
+    <T> Optional<T> await(SignalRef<T> signal, Duration timeout);
 
     /** Work run by {@link #step}. */
     @FunctionalInterface

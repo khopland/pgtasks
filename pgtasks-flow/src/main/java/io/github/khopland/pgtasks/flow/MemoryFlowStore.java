@@ -6,6 +6,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
@@ -25,7 +26,28 @@ final class MemoryFlowStore implements FlowStore {
     private final Map<String, Long> byKey = new HashMap<>();
     /** Each run's journal by seq. */
     private final Map<Long, TreeMap<String, EventView>> events = new HashMap<>();
+    /** Each run's signals, oldest first. */
+    private final Map<Long, List<StoredSignal>> signals = new HashMap<>();
     private long lastId;
+    private long lastSignalId;
+
+    /** A signal as kept: consumed by the await at {@code consumedSeq}, once one took it. */
+    private static final class StoredSignal {
+        final long id;
+        final String name;
+        final String payload;
+        final String payloadType;
+        final @Nullable String dedupKey;
+        @Nullable String consumedSeq;
+
+        StoredSignal(long id, String name, String payload, String payloadType, @Nullable String dedupKey) {
+            this.id = id;
+            this.name = name;
+            this.payload = payload;
+            this.payloadType = payloadType;
+            this.dedupKey = dedupKey;
+        }
+    }
 
     private static String key(String workflow, String key) {
         return workflow + '\u0000' + key;
@@ -42,13 +64,15 @@ final class MemoryFlowStore implements FlowStore {
             return false;
         }
         long id = ++lastId;
-        runs.put(id, new RunView(id, run.workflow(), run.key(), run.version(), RunStatus.PENDING, 0, run.input(), null, null, 0, now, now, null));
+        runs.put(id, new RunView(id, run.workflow(), run.key(), run.version(), RunStatus.PENDING, 0, run.input(), null, null, 0, null, null,
+            null, run.deadline(), now, now, null));
         byKey.put(key, id);
         transaction.onRollback(() -> {
             synchronized (this) {
                 runs.remove(id);
                 byKey.remove(key);
                 events.remove(id);
+                signals.remove(id);
             }
         });
         return true;
@@ -73,9 +97,16 @@ final class MemoryFlowStore implements FlowStore {
     @Override
     public synchronized Optional<RunView> activate(StoreTransaction transaction, String workflow, String key, Set<RunStatus> from, Instant now) {
         Optional<RunView> found = find(transaction, workflow, key).filter(run -> from.contains(run.status()));
-        found.ifPresent(run -> replace(transaction, run, new RunView(run.runId(), run.workflow(), run.runKey(), run.version(), RunStatus.RUNNING,
-            run.activation() + 1, run.input(), run.output(), run.error(), run.journalLength(), run.createdAt(), now, run.finishedAt())));
+        found.ifPresent(run -> replace(transaction, run, changed(run, RunStatus.RUNNING, run.activation() + 1, run.output(), run.error(),
+            run.journalLength(), run.waitingFor(), run.wakeAt(), run.cancelRequested(), now, run.finishedAt())));
         return found.map(run -> runs.get(run.runId()));
+    }
+
+    private static RunView changed(RunView run, RunStatus status, long activation, @Nullable String output, @Nullable String error,
+        int journalLength, @Nullable String waitingFor, @Nullable Instant wakeAt, @Nullable String cancelRequested, Instant updatedAt,
+        @Nullable Instant finishedAt) {
+        return new RunView(run.runId(), run.workflow(), run.runKey(), run.version(), status, activation, run.input(), output, error,
+            journalLength, waitingFor, wakeAt, cancelRequested, run.deadline(), run.createdAt(), updatedAt, finishedAt);
     }
 
     private void replace(StoreTransaction transaction, RunView before, RunView after) {
@@ -100,25 +131,44 @@ final class MemoryFlowStore implements FlowStore {
     }
 
     @Override
-    public synchronized boolean append(StoreTransaction transaction, long runId, long activation, EventView event, Instant now) {
+    public synchronized Appended append(StoreTransaction transaction, long runId, long activation, EventView event, boolean replace,
+        Instant now) {
         RunView run = runs.get(runId);
         if (run == null || run.activation() != activation) {
-            return false;
+            return Appended.FENCED;
         }
         TreeMap<String, EventView> journal = events.computeIfAbsent(runId, id -> new TreeMap<>(Seqs.ORDER));
-        if (journal.putIfAbsent(event.seq(), event) != null) {
+        EventView before = journal.put(event.seq(), event);
+        if (before != null && !replace) {
+            journal.put(event.seq(), before);
             throw new IllegalStateException("Run " + runId + " already journaled seq " + event.seq());
         }
         transaction.onRollback(() -> {
             synchronized (this) {
                 TreeMap<String, EventView> current = events.get(runId);
                 if (current != null) {
-                    current.remove(event.seq());
+                    if (before == null) {
+                        current.remove(event.seq());
+                    } else {
+                        current.put(event.seq(), before);
+                    }
                 }
             }
         });
-        replace(transaction, run, new RunView(run.runId(), run.workflow(), run.runKey(), run.version(), run.status(), run.activation(),
-            run.input(), run.output(), run.error(), run.journalLength() + 1, run.createdAt(), now, run.finishedAt()));
+        replace(transaction, run, changed(run, run.status(), run.activation(), run.output(), run.error(),
+            run.journalLength() + (before == null ? 1 : 0), run.waitingFor(), run.wakeAt(), run.cancelRequested(), now, run.finishedAt()));
+        return run.cancelRequested() == null ? Appended.WRITTEN : Appended.CANCEL_REQUESTED;
+    }
+
+    @Override
+    public synchronized boolean waiting(StoreTransaction transaction, long runId, long activation, String waitingFor, @Nullable Instant wakeAt,
+        Instant now) {
+        RunView run = runs.get(runId);
+        if (run == null || run.activation() != activation) {
+            return false;
+        }
+        replace(transaction, run, changed(run, RunStatus.WAITING, run.activation(), run.output(), run.error(), run.journalLength(), waitingFor,
+            wakeAt, run.cancelRequested(), now, null));
         return true;
     }
 
@@ -129,8 +179,68 @@ final class MemoryFlowStore implements FlowStore {
         if (run == null || run.activation() != activation) {
             return false;
         }
-        replace(transaction, run, new RunView(run.runId(), run.workflow(), run.runKey(), run.version(), status, run.activation(),
-            run.input(), output, error, run.journalLength(), run.createdAt(), now, status.finished() ? now : null));
+        replace(transaction, run, changed(run, status, run.activation(), output, error, run.journalLength(), null, null, run.cancelRequested(),
+            now, status.finished() ? now : null));
+        return true;
+    }
+
+    @Override
+    public synchronized boolean signal(StoreTransaction transaction, String workflow, String key, String name, String payload,
+        String payloadType, @Nullable String dedupKey, Instant now) {
+        Optional<RunView> run = find(transaction, workflow, key).filter(found -> !found.status().finished());
+        if (run.isEmpty()) {
+            return false;
+        }
+        long runId = run.get().runId();
+        List<StoredSignal> kept = signals.computeIfAbsent(runId, id -> new ArrayList<>());
+        if (dedupKey != null && kept.stream().anyMatch(signal -> dedupKey.equals(signal.dedupKey))) {
+            return false;
+        }
+        StoredSignal added = new StoredSignal(++lastSignalId, name, payload, payloadType, dedupKey);
+        kept.add(added);
+        transaction.onRollback(() -> {
+            synchronized (this) {
+                List<StoredSignal> current = signals.get(runId);
+                if (current != null) {
+                    current.removeIf(signal -> signal.id == added.id);
+                }
+            }
+        });
+        return true;
+    }
+
+    @Override
+    public synchronized Optional<Signal> take(StoreTransaction transaction, long runId, String name, String seq) {
+        for (StoredSignal signal : signals.getOrDefault(runId, List.of())) {
+            if (signal.consumedSeq == null && signal.name.equals(name)) {
+                signal.consumedSeq = seq;
+                transaction.onRollback(() -> {
+                    synchronized (this) {
+                        signal.consumedSeq = null;
+                    }
+                });
+                return Optional.of(new Signal(signal.payload, signal.payloadType));
+            }
+        }
+        return Optional.empty();
+    }
+
+    @Override
+    public synchronized int pendingSignals(StoreTransaction transaction, long runId) {
+        return (int) signals.getOrDefault(runId, List.of()).stream().filter(signal -> signal.consumedSeq == null).count();
+    }
+
+    @Override
+    public synchronized boolean cancel(StoreTransaction transaction, String workflow, String key, String reason, Instant now) {
+        Optional<RunView> found = find(transaction, workflow, key).filter(run -> !run.status().finished());
+        if (found.isEmpty()) {
+            return false;
+        }
+        RunView run = found.get();
+        if (run.cancelRequested() == null) {
+            replace(transaction, run, changed(run, run.status(), run.activation(), run.output(), run.error(), run.journalLength(),
+                run.waitingFor(), run.wakeAt(), Objects.requireNonNull(reason, "reason"), now, run.finishedAt()));
+        }
         return true;
     }
 

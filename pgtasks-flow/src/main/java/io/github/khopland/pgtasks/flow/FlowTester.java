@@ -15,8 +15,8 @@ import io.github.khopland.pgtasks.spi.ManualClock;
 
 /**
  * Runs workflows in an engine on the in-memory store with a {@link ManualClock}, for an
- * application's tests: start runs, run them until nothing more can, and look at their journals.
- * Needs pgtasks-memory on the test class path.
+ * application's tests: start runs, run them until nothing more can, signal them, move the clock
+ * past their timers, and look at their journals. Needs pgtasks-memory on the test class path.
  *
  * <pre>{@code
  * try (FlowTester flows = FlowTester.of(Flows.of(Flows.register(ORDER, new OrderFlow(inventory))),
@@ -25,6 +25,11 @@ import io.github.khopland.pgtasks.spi.ManualClock;
  *     assertThat(run.status()).isEqualTo(RunStatus.COMPLETED);
  *     assertThat(flows.steps(run)).containsExactly("reserve", "charge");
  *     flows.crashAfterEachStep(ORDER, request);    // the workflow resumes the same after a crash anywhere
+ *
+ *     RunHandle<Receipt> big = flows.start(ORDER, "order-2", bigRequest);
+ *     flows.runUntilIdle();                         // waits for approval, up to 3 days
+ *     flows.signal(ORDER, "order-2", APPROVAL, new Approval("ana"));
+ *     assertThat(flows.view(big).status()).isEqualTo(RunStatus.COMPLETED);
  * }
  * }</pre>
  */
@@ -76,9 +81,16 @@ public final class FlowTester implements AutoCloseable {
         return clock;
     }
 
-    /** Moves the clock forward and runs the engine's housekeeping at the new time; see {@link TaskTester#advance}. */
+    /**
+     * Moves the clock forward, as if this much time passed, and runs what came due: timers, await
+     * timeouts, steps' next attempts, deadlines.
+     *
+     * @return the new time
+     */
     public Instant advance(Duration duration) {
-        return TaskTester.of(engine).advance(duration);
+        Instant now = TaskTester.of(engine).advance(duration);
+        runUntilIdle();
+        return now;
     }
 
     /** Starts a run in a transaction of its own; {@link #runUntilIdle()} runs it. */
@@ -86,21 +98,52 @@ public final class FlowTester implements AutoCloseable {
         return flows.independently().start(workflow, key, input);
     }
 
+    /** Signals a run in a transaction of its own, and runs what it woke; see {@link FlowWriter#signal}. */
+    public <T> void signal(WorkflowRef<?, ?> workflow, String key, SignalRef<T> signal, T payload) {
+        flows.independently().signal(workflow, key, signal, payload);
+        runUntilIdle();
+    }
+
+    /** Cancels a run in a transaction of its own, and runs what it woke; see {@link FlowWriter#cancel}. */
+    public void cancel(WorkflowRef<?, ?> workflow, String key, String reason) {
+        flows.independently().cancel(workflow, key, reason);
+        runUntilIdle();
+    }
+
     /**
-     * Runs every workflow's runs until none can go on, jumping the clock past retries of failed
-     * activations.
+     * Runs every run that can go on now, until none can, without moving the clock: runs that
+     * wait for a time or a signal are left waiting.
      */
     public void runUntilIdle() {
+        TaskTester.of(engine).awaitIdle();
+    }
+
+    /**
+     * Runs every workflow's runs until none can go on, jumping the clock past every timer, await
+     * timeout, step retry and retry of a failed activation on the way: only runs that wait for a
+     * signal with no timeout are left waiting.
+     */
+    public void runToEnd() {
         TaskTester tester = TaskTester.of(engine);
         for (WorkflowRegistration<?, ?> registration : flows.workflows()) {
             tester.drain(Flows.topic(registration.ref()));
         }
     }
 
-    /** Starts a run, runs until idle, and returns it as it is then. */
+    /**
+     * Starts a run, runs it as far as it goes now ({@link #runUntilIdle()}), and returns it as it
+     * is then: finished, or waiting.
+     */
     public <I, O> RunView run(WorkflowRef<I, O> workflow, String key, I input) {
         RunHandle<O> handle = start(workflow, key, input);
         runUntilIdle();
+        return handle.view().orElseThrow();
+    }
+
+    /** Starts a run, runs it to its end ({@link #runToEnd()}), and returns it as it is then. */
+    public <I, O> RunView runToEnd(WorkflowRef<I, O> workflow, String key, I input) {
+        RunHandle<O> handle = start(workflow, key, input);
+        runToEnd();
         return handle.view().orElseThrow();
     }
 
@@ -114,6 +157,13 @@ public final class FlowTester implements AutoCloseable {
         return flows.journal(run.runId());
     }
 
+    /** How many signals a run was sent that no await consumed yet. */
+    public int pendingSignals(RunView run) {
+        FlowRunner runner = flows.runner();
+        return runner.context().transact("Counting the signals of run " + run.runId(),
+            transaction -> runner.store().pendingSignals(transaction, run.runId()));
+    }
+
     /** The names of the steps a run journaled, in order. */
     public List<String> steps(RunView run) {
         return journal(run).stream().filter(event -> event.kind().equals("step")).map(EventView::name).map(Objects::requireNonNull).toList();
@@ -122,7 +172,8 @@ public final class FlowTester implements AutoCloseable {
     /**
      * Shows a workflow resumes the same however it is interrupted: runs it once as it is, then once
      * per checkpoint that run wrote, crashing the first activation right after that checkpoint, as if
-     * the node died there. Each must end like the first: the same status, the same journal
+     * the node died there. Each run goes to its end as {@link #runToEnd()} takes it, past timers and
+     * timeouts. Each must end like the first: the same status, the same journal
      * (kinds and names), and, unless it journals times or random values, the same output. What
      * {@link Flow#transact} wrote commits once whatever the crash; check your own tables for it.
      *
@@ -131,7 +182,7 @@ public final class FlowTester implements AutoCloseable {
      */
     public <I, O> int crashAfterEachStep(WorkflowRef<I, O> workflow, I input) {
         int round = ++crashRuns;
-        RunView reference = run(workflow, "crash-test-" + round + "-reference", input);
+        RunView reference = runToEnd(workflow, "crash-test-" + round + "-reference", input);
         if (!reference.status().finished()) {
             throw new AssertionError("The reference run didn't finish: " + reference);
         }
@@ -140,7 +191,7 @@ public final class FlowTester implements AutoCloseable {
         for (int checkpoint = 1; checkpoint <= expected.size(); checkpoint++) {
             String key = "crash-test-" + round + "-after-" + checkpoint;
             flows.runner().crashAfter(workflow.name(), key, checkpoint);
-            RunView crashed = run(workflow, key, input);
+            RunView crashed = runToEnd(workflow, key, input);
             String what = "The run crashed after checkpoint " + checkpoint + " of " + expected.size();
             if (crashed.activation() < 2) {
                 throw new AssertionError(what + " wasn't activated again: " + crashed);

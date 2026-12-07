@@ -2,6 +2,7 @@ package io.github.khopland.pgtasks.flow;
 
 import java.sql.Connection;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -22,6 +23,8 @@ import io.github.khopland.pgtasks.engine.Retry;
 import io.github.khopland.pgtasks.engine.TaskRegistry;
 import io.github.khopland.pgtasks.engine.extension.Extension;
 import io.github.khopland.pgtasks.engine.extension.ExtensionContext;
+
+import org.jspecify.annotations.Nullable;
 
 /**
  * Durable workflows, as an engine extension: registers workflows, starts their runs in the
@@ -59,6 +62,14 @@ public final class Flows implements Extension, FlowWriter {
 
     /** The header a driver task that starts a run carries. */
     static final String START = "pgtasks-flow-start";
+    /** The header a driver task that brings a signal carries: the signal's name. */
+    static final String SIGNAL = "pgtasks-flow-signal";
+    /** The class a signal's payload was encoded from. */
+    static final String SIGNAL_TYPE = "pgtasks-flow-signal-type";
+    /** A signal's dedup key. */
+    static final String SIGNAL_DEDUP = "pgtasks-flow-signal-dedup";
+    /** The header a driver task that cancels a run carries: why. */
+    static final String CANCEL = "pgtasks-flow-cancel";
     /** The channel finished runs are announced on, for awaiters on every node. */
     static final String CHANNEL = "flow";
     /**
@@ -152,10 +163,24 @@ public final class Flows implements Extension, FlowWriter {
             if (registration == null) {
                 return;
             }
+            String workflow = registration.ref().name();
             for (Creation<?> creation : push.tasks()) {
-                if (creation.headers().containsKey(START)) {
-                    runner.store().insert(push.transaction(), new FlowStore.NewRun(registration.ref().name(), creation.identifier(),
-                        registration.options().version(), (String) creation.payload(), registration.ref().input().getName()), runner.now());
+                Map<String, String> headers = creation.headers();
+                Instant now = runner.now();
+                if (headers.containsKey(START)) {
+                    Duration deadline = registration.options().deadline();
+                    runner.store().insert(push.transaction(), new FlowStore.NewRun(workflow, creation.identifier(),
+                        registration.options().version(), (String) creation.payload(), registration.ref().input().getName(),
+                        deadline == null ? null : now.plus(deadline)), now);
+                }
+                String signal = headers.get(SIGNAL);
+                if (signal != null) {
+                    runner.store().signal(push.transaction(), workflow, creation.identifier(), signal, (String) Objects.requireNonNull(creation.payload()),
+                        Objects.requireNonNull(headers.get(SIGNAL_TYPE), SIGNAL_TYPE), headers.get(SIGNAL_DEDUP), now);
+                }
+                String cancel = headers.get(CANCEL);
+                if (cancel != null) {
+                    runner.store().cancel(push.transaction(), workflow, creation.identifier(), cancel, now);
                 }
             }
         });
@@ -194,36 +219,96 @@ public final class Flows implements Extension, FlowWriter {
         return start(runner, runner.context().tasks(), workflow, key, input);
     }
 
-    /** Starts runs in the transaction of this connection. */
-    public FlowWriter on(Connection connection) {
-        Objects.requireNonNull(connection, "connection");
-        return new FlowWriter() {
-            @Override
-            public <I, O> RunHandle<O> start(WorkflowRef<I, O> workflow, String key, I input) {
-                FlowRunner runner = runner();
-                return Flows.this.start(runner, runner.context().tasks().on(connection), workflow, key, input);
-            }
-        };
+    /** Signals the run in the caller's transaction; see {@link FlowWriter#signal}. */
+    @Override
+    public <T> void signal(WorkflowRef<?, ?> workflow, String key, SignalRef<T> signal, T payload) {
+        new Writer(() -> runner().context().tasks()).signal(workflow, key, signal, payload);
     }
 
-    /** Starts each run in a transaction of its own, committed before {@code start} returns. */
+    /** Signals the run in the caller's transaction, once per dedup key; see {@link FlowWriter#signal}. */
+    @Override
+    public <T> void signal(WorkflowRef<?, ?> workflow, String key, SignalRef<T> signal, T payload, String dedupKey) {
+        new Writer(() -> runner().context().tasks()).signal(workflow, key, signal, payload, dedupKey);
+    }
+
+    /** Cancels the run in the caller's transaction; see {@link FlowWriter#cancel}. */
+    @Override
+    public void cancel(WorkflowRef<?, ?> workflow, String key, String reason) {
+        new Writer(() -> runner().context().tasks()).cancel(workflow, key, reason);
+    }
+
+    /** Starts, signals and cancels runs in the transaction of this connection. */
+    public FlowWriter on(Connection connection) {
+        Objects.requireNonNull(connection, "connection");
+        return new Writer(() -> runner().context().tasks().on(connection));
+    }
+
+    /** Starts, signals and cancels runs each in a transaction of its own, committed before the call returns. */
     public FlowWriter independently() {
-        return new FlowWriter() {
-            @Override
-            public <I, O> RunHandle<O> start(WorkflowRef<I, O> workflow, String key, I input) {
-                FlowRunner runner = runner();
-                return Flows.this.start(runner, runner.context().tasks().independently(), workflow, key, input);
-            }
-        };
+        return new Writer(() -> runner().context().tasks().independently());
+    }
+
+    /** A writer pushing driver tasks with the task writer it is given. */
+    private final class Writer implements FlowWriter {
+
+        private final Supplier<TaskWriter> tasks;
+
+        Writer(Supplier<TaskWriter> tasks) {
+            this.tasks = tasks;
+        }
+
+        @Override
+        public <I, O> RunHandle<O> start(WorkflowRef<I, O> workflow, String key, I input) {
+            return Flows.this.start(runner(), tasks.get(), workflow, key, input);
+        }
+
+        @Override
+        public <T> void signal(WorkflowRef<?, ?> workflow, String key, SignalRef<T> signal, T payload) {
+            send(workflow, key, signal, payload, null);
+        }
+
+        @Override
+        public <T> void signal(WorkflowRef<?, ?> workflow, String key, SignalRef<T> signal, T payload, String dedupKey) {
+            send(workflow, key, signal, payload, Objects.requireNonNull(dedupKey, "dedupKey"));
+        }
+
+        private <T> void send(WorkflowRef<?, ?> workflow, String key, SignalRef<T> signal, T payload, @Nullable String dedupKey) {
+            Objects.requireNonNull(signal, "signal");
+            Objects.requireNonNull(payload, "payload");
+            registered(workflow);
+            String encoded = runner().context().codec(signal.type()).encode(payload);
+            Creation<String> creation = Creation.of(Objects.requireNonNull(key, "key"), encoded).withHeader(SIGNAL, signal.name())
+                .withHeader(SIGNAL_TYPE, payload.getClass().getName());
+            wake(workflow, dedupKey == null ? creation : creation.withHeader(SIGNAL_DEDUP, dedupKey));
+        }
+
+        @Override
+        public void cancel(WorkflowRef<?, ?> workflow, String key, String reason) {
+            Objects.requireNonNull(reason, "reason");
+            registered(workflow);
+            wake(workflow, Creation.of(Objects.requireNonNull(key, "key"), "").withHeader(CANCEL, Errors.cut(reason)));
+        }
+
+        /**
+         * Pushes a driver task that wakes the run: in place of one waiting for a time, or after the
+         * activation running now, which may not have seen what this brings.
+         */
+        private void wake(WorkflowRef<?, ?> workflow, Creation<String> creation) {
+            tasks.get().push(topic(workflow), Insertion.SUPERSEDE, creation);
+        }
+    }
+
+    private void registered(WorkflowRef<?, ?> workflow) {
+        WorkflowRegistration<?, ?> registration = workflows.get(Objects.requireNonNull(workflow, "workflow").name());
+        if (registration == null || !registration.ref().equals(workflow)) {
+            throw new IllegalArgumentException("Workflow " + workflow + " isn't registered on this node, with these types");
+        }
     }
 
     private <I, O> RunHandle<O> start(FlowRunner runner, TaskWriter writer, WorkflowRef<I, O> workflow, String key, I input) {
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(input, "input");
-        WorkflowRegistration<?, ?> registration = workflows.get(workflow.name());
-        if (registration == null || !registration.ref().equals(workflow)) {
-            throw new IllegalArgumentException("Workflow " + workflow + " isn't registered on this node, with these types");
-        }
+        registered(workflow);
         String encoded = runner.context().codec(workflow.input()).encode(input);
         writer.push(topic(workflow), Insertion.APPEND, Creation.of(key, encoded).withHeader(START, "1").withDedupKey("start:" + key));
         return new RunHandle<>(runner, workflow, key);
