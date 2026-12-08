@@ -500,6 +500,20 @@
               <!-- Tasks gains pushAndAwait and result(id). -->
               <exclude>io.github.khopland.pgtasks.Tasks#pushAndAwait(io.github.khopland.pgtasks.TopicRef,io.github.khopland.pgtasks.Creation,java.time.Duration)</exclude>
               <exclude>io.github.khopland.pgtasks.Tasks#result(long)</exclude>
+              <!-- Long-running tasks: Work and Batch report progress, extend the deadline and see requests to stop. -->
+              <exclude>io.github.khopland.pgtasks.Work#progress(double,java.lang.String)</exclude>
+              <exclude>io.github.khopland.pgtasks.Work#progress(java.lang.String)</exclude>
+              <exclude>io.github.khopland.pgtasks.Work#cancelRequested()</exclude>
+              <exclude>io.github.khopland.pgtasks.Work#deadline()</exclude>
+              <exclude>io.github.khopland.pgtasks.Work#extendDeadline(java.time.Duration)</exclude>
+              <exclude>io.github.khopland.pgtasks.Batch#progress(io.github.khopland.pgtasks.Task,java.lang.Double,java.lang.String)</exclude>
+              <exclude>io.github.khopland.pgtasks.Batch#cancelRequested(io.github.khopland.pgtasks.Task)</exclude>
+              <exclude>io.github.khopland.pgtasks.Batch#deadline()</exclude>
+              <exclude>io.github.khopland.pgtasks.Batch#extendDeadline(java.time.Duration)</exclude>
+              <!-- The store keeps running tasks' progress and operators' requests that they stop. -->
+              <exclude>io.github.khopland.pgtasks.spi.TaskStore#recordProgress(io.github.khopland.pgtasks.spi.StoreTransaction,int,java.util.List)</exclude>
+              <exclude>io.github.khopland.pgtasks.spi.TaskStore#requestCancel(io.github.khopland.pgtasks.spi.StoreTransaction,int,io.github.khopland.pgtasks.admin.TaskQuery,int)</exclude>
+              <exclude>io.github.khopland.pgtasks.spi.TaskStore#cancelRequests(io.github.khopland.pgtasks.spi.StoreTransaction,int)</exclude>
             </excludes>
             <!-- Methods added to interfaces only the engine implements aren't breaks; see the script. -->
             <postAnalysisScript>${maven.multiModuleProjectDirectory}/pgtasks-parent/japicmp-engine-implemented.groovy</postAnalysisScript>
