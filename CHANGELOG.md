@@ -120,6 +120,26 @@ applies itself.
 - `Awaiters<K, V>` (`engine.extension`): waits on any node for something to finish, looked at on a
   channel's messages and on every heartbeat. `Tasks.result` and `RunHandle.await` both use it.
 
+- Payload encryption ([docs/encryption.md](docs/encryption.md)): new module `pgtasks-crypto`.
+  `PayloadEncryption` wraps a codec (`codec(delegate)`) or every codec of a source
+  (`codecs(new JacksonPayloadCodecs())`), so what it stores is AES-GCM ciphertext,
+  `pgtasks-enc:v1:<key id>:...`: task payloads in the queue, the history, dead letters and the
+  archive, and a workflow's input, output, step results, published values and signals in
+  `flow_run`, `flow_event`, `flow_state` and `flow_signal`. A `KeyProvider` gives the key to
+  encrypt with and finds any key by its id, so keys rotate and old values stay readable;
+  `KeyRing` keeps keys in memory, shared or per subject. A `SubjectResolver` picks a value's
+  subject from the value, the task's identifier or headers, or the run's key: deleting a subject's
+  keys (`KeyRing.shred`) shreds its values everywhere they are stored. Values in clear are refused
+  unless `acceptPlaintext(true)`, for rolling it out.
+- `PayloadShreddedException`: what a codec throws for a value whose key was deleted. A task whose
+  payload is shredded finishes `filtered` without running (no attempt, no dead letter); a workflow
+  run whose values are shredded ends `FAILED` without running its compensations.
+- `PayloadContext`: the topic, identifier and headers a value is encoded for, which the engine
+  sets while it encodes a push's or an operator's payload, and `pgtasks-flow` while it encodes a
+  run's values (the driver topic and the run's key), for codecs that choose by them.
+- `PayloadCodec.encodeText(text)`: the stored form of a payload given as text in the codec's format;
+  `PayloadCodec.gzip` compresses it.
+
 ### Changed
 
 - `TaskEndpoint.readPart`, the Actuator read operation, takes one more query parameter, `key`, for
@@ -150,6 +170,16 @@ applies itself.
   `pgtasks-fanin-rule` (was `pgtasks.fanin.rule`). Code that uses the constants needs no change.
   Code that sets or reads these headers by their literal names should switch to the constants or
   the new names.
+
+- An operator's edited payload (`TaskAdmin.reviveWithPayload`, `revive-with-payload`) is typed
+  in the codec's format and stored as `PayloadCodec.encodeText` makes it: as it is for most codecs,
+  compressed by `PayloadCodec.gzip` when it is long enough, encrypted by `pgtasks-crypto`. It was
+  stored exactly as sent.
+- A signal an operator sends a workflow run is kept in `flow_signal` as the engine's codec for
+  `String` stores text, and journaled as the signal's codec stores it (`encodeText`), so with
+  encrypting codecs it is never in clear.
+- A coalescing push (`merge`) onto a waiting task whose payload is shredded stores the pushed
+  payload, instead of failing.
 
 ### Deprecated
 

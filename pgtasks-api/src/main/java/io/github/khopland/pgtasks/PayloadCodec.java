@@ -30,7 +30,11 @@ public interface PayloadCodec<T> {
     /** The text to store for a payload. */
     String encode(T payload);
 
-    /** The payload stored as this text. A codec that can't decode it throws, and the task becomes a dead letter at once. */
+    /**
+     * The payload stored as this text. A codec that can't decode it throws, and the task becomes a
+     * dead letter at once; one that throws {@link PayloadShreddedException}, because the key the
+     * payload was encrypted with was deleted, finishes the task as {@link Outcome#FILTERED} instead.
+     */
     T decode(String data);
 
     /**
