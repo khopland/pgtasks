@@ -49,7 +49,7 @@ headers, and the MDC keys named in `pgtasks.mdc-headers`, such as a correlation 
 [operations](operations.md#tracing-and-correlation)). A creation's own headers win over theirs. The
 reference is one indexed value to look a task up by; headers are context that travels with it.
 
-Header names starting with `pgtasks-` or `pgtasks.` are reserved for pgtasks and its extensions.
+Header names starting with `pgtasks-` are reserved for pgtasks and its extensions.
 These are in use today:
 
 | Header | Set by |
@@ -58,10 +58,12 @@ These are in use today:
 | `pgtasks-table`, `pgtasks-operation` | a `pgtasks.create_trigger` trigger: the table and the operation behind the task |
 | `pgtasks-feed-replay` | feeds: the replay that pushed the task again |
 | `pgtasks-flow-*` | workflows: a driver task's start, signal and cancel |
-| `pgtasks.fanin.barrier` | `FanIn.batch`: the barrier the task belongs to |
+| `pgtasks-fanin-barrier`, `pgtasks-fanin-expected`, `pgtasks-fanin-rule` | fan-in: the barrier a child belongs to, how many children it expects, and the rule it is for |
 
 Setting one of these by hand may change how the task is handled, and later releases may add more
-with the same prefixes, so keep your own headers outside them.
+with the same prefix, so keep your own headers outside it. Up to 0.4.0, fan-in's headers were named
+`pgtasks.fanin.barrier`, `pgtasks.fanin.expected` and `pgtasks.fanin.rule`. Fan-in still reads and
+writes those names for now, to get through an upgrade.
 
 The store indexes identifiers, references and dedup keys, so each is at most 2,048 bytes of UTF-8
 (`Creation.MAX_KEY_BYTES`); a creation with a longer one fails where it is made. Key a task by a

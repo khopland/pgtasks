@@ -7,6 +7,13 @@ applies itself.
 
 ## [Unreleased]
 
+> **Upgrading from 0.4.0:** fan-in's headers are renamed from `pgtasks.fanin.*` to
+> `pgtasks-fanin-*`, and nothing needs doing. Fan-in reads each header under its new name first and
+> its old name second, so children pushed before the upgrade still join their barriers.
+> `FanIn.batch` writes both names, so in a rolling upgrade, nodes still on 0.4.0 count the children
+> that upgraded nodes push. The release after this one drops the old names: upgrade every node,
+> and let barriers opened under 0.4.0 complete, before moving on to it.
+
 ### Added
 
 - Pushing from SQL ([docs/sql.md](docs/sql.md)): `pgtasks.push(topic, identifier, payload, ...)`
@@ -134,9 +141,20 @@ applies itself.
 - `Tasks` has two new methods, `pushAndAwait(topic, creation, timeout)` and `result(taskId)`, so a
   `Tasks` implemented outside pgtasks must add them.
 - `result` is one of the engine's channels now, so an extension can't register a channel of that name.
-- Header names starting with `pgtasks-` or `pgtasks.` are now documented as reserved for pgtasks
-  and its extensions (`Creation.withHeader`, [docs/concepts.md](docs/concepts.md#tasks-and-identifiers)).
+- Header names starting with `pgtasks-` are now documented as reserved for pgtasks and its
+  extensions (`Creation.withHeader`, [docs/concepts.md](docs/concepts.md#tasks-and-identifiers)).
   Setting one by hand may change how a task is handled. Nothing enforces this.
+- Fan-in's headers use dashes now, like every other pgtasks header: `FanIn.BARRIER_HEADER` is
+  `pgtasks-fanin-barrier` (was `pgtasks.fanin.barrier`), `FanIn.EXPECTED_HEADER` is
+  `pgtasks-fanin-expected` (was `pgtasks.fanin.expected`) and `FanIn.RULE_HEADER` is
+  `pgtasks-fanin-rule` (was `pgtasks.fanin.rule`). Code that uses the constants needs no change.
+  Code that sets or reads these headers by their literal names should switch to the constants or
+  the new names.
+
+### Deprecated
+
+- Fan-in's dotted header names (`pgtasks.fanin.barrier`, `pgtasks.fanin.expected`,
+  `pgtasks.fanin.rule`): still read, and still written by `FanIn.batch`, for this release only.
 
 ## [0.4.0] - 2026-12-07
 

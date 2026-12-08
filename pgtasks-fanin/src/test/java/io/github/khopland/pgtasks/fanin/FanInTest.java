@@ -17,6 +17,8 @@ import io.github.khopland.pgtasks.engine.extension.OperatorView;
 import io.github.khopland.pgtasks.junit.EveryStore;
 import io.github.khopland.pgtasks.spi.TaskStore;
 
+import org.junit.jupiter.api.Test;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 class FanInTest {
@@ -211,7 +213,7 @@ class FanInTest {
         }
     }
 
-    @org.junit.jupiter.api.Test
+    @Test
     void abandoned_barrier_expires_when_barrier_ttl_is_configured() {
         io.github.khopland.pgtasks.spi.ManualClock clock = io.github.khopland.pgtasks.spi.ManualClock.startingNow();
         io.github.khopland.pgtasks.memory.InMemoryTaskStore store = new io.github.khopland.pgtasks.memory.InMemoryTaskStore(clock);
@@ -279,5 +281,43 @@ class FanInTest {
                     "parts:arbitrary-gamma",
                     "merge:wf-42");
         }
+    }
+
+    @EveryStore
+    void children_pushed_with_the_header_names_of_0_4_0_still_join_their_barrier(TaskStore store) {
+        List<String> merged = new CopyOnWriteArrayList<>();
+        FanIn fanIn = FanIn.builder()
+            .join("header-join", PARTS, MERGE, summary -> "summary:" + summary.barrierKey())
+            .build();
+        try (TaskEngine engine = TaskEngine.builder()
+            .store(store)
+            .extension(fanIn)
+            .configure("upgrade", tasks -> tasks
+                .eachTask(PARTS, task -> { })
+                .eachTask(MERGE, task -> merged.add(task.identifier() + "=" + task.payload())))
+            .build()
+            .start()) {
+
+            // As FanIn.batch in 0.4.0 marked them: dotted names only.
+            List<Creation<String>> children = List.of(
+                Creation.of("old-a", "a").withHeader("pgtasks.fanin.barrier", "old-42").withHeader("pgtasks.fanin.expected", "2"),
+                Creation.of("old-b", "b").withHeader("pgtasks.fanin.barrier", "old-42"));
+            engine.tasks().independently().push(PARTS, Insertion.APPEND, children);
+
+            TaskTester.of(engine).awaitIdle();
+            assertThat(merged).containsExactly("old-42=summary:old-42");
+            assertThat(fanIn.barriers()).isEmpty();
+        }
+    }
+
+    @Test
+    void batch_marks_children_with_both_header_names_for_nodes_not_yet_upgraded() {
+        List<Creation<String>> children = FanIn.batch("inv-7", List.of("a", "b"), (item, i) -> Creation.of("inv-7:" + i, item));
+
+        assertThat(children.getFirst().headers()).containsEntry(FanIn.BARRIER_HEADER, "inv-7").containsEntry("pgtasks.fanin.barrier", "inv-7")
+            .containsEntry(FanIn.EXPECTED_HEADER, "2").containsEntry("pgtasks.fanin.expected", "2");
+        assertThat(children.get(1).headers()).containsEntry(FanIn.BARRIER_HEADER, "inv-7").containsEntry("pgtasks.fanin.barrier", "inv-7")
+            .doesNotContainKeys(FanIn.EXPECTED_HEADER, "pgtasks.fanin.expected");
+        assertThat(FanIn.BARRIER_HEADER).isEqualTo("pgtasks-fanin-barrier");
     }
 }
