@@ -188,7 +188,9 @@ CommitRows(x) ==
     /\ lock' = [u \in Tasks |-> IF lock[u] = x THEN NoTx ELSE lock[u]]
     /\ lane' = [k \in Lanes |-> IF lane[k] = x THEN NoTx ELSE lane[k]]
 
-\* I4's check when tasks start: an earlier task of the identifier that holds them back.
+\* I4's check when a claim takes tasks: an earlier task of the identifier that holds them back
+\* in what the claim reads. That is where the claim decides; a task that comes to hold them back
+\* in a transaction that commits before the claim does is concurrent with it, as today.
 StartsOutOfOrder(ts, q) ==
     {<<b, t>> \in Tasks \X ts : Identifier[b] = Identifier[t] /\ b # t /\ id[b] < id[t] /\ q[b].state \in Holding}
 
@@ -298,18 +300,18 @@ ClaimLock(n, t) ==
     /\ lock' = [lock EXCEPT ![t] = n]
     /\ next' = [next EXCEPT ![t] = [state |-> "active", attempt |-> queue[t].attempt + 1]]
     /\ claiming' = [claiming EXCEPT ![n] = @ \cup {t}]
+    /\ started' = started \cup {t}
+    /\ disorder' = disorder \cup StartsOutOfOrder({t}, queue)
     /\ pc' = [pc EXCEPT ![n] = "claiming"]
-    /\ UNCHANGED <<queue, lane, id, nextId, pos, doing, chore, plan, runs, started, disorder, disruptions>>
+    /\ UNCHANGED <<queue, lane, id, nextId, pos, doing, chore, plan, runs, disruptions>>
 
 ClaimCommit(n) ==
     /\ pc[n] = "claiming"
     /\ CommitRows(n)
     /\ runs' = runs \cup NewRuns(n, n)
-    /\ started' = started \cup claiming[n]
-    /\ disorder' = disorder \cup StartsOutOfOrder(claiming[n], queue')
     /\ claiming' = [claiming EXCEPT ![n] = {}]
     /\ pc' = [pc EXCEPT ![n] = "idle"]
-    /\ UNCHANGED <<next, id, nextId, pos, doing, chore, plan, disruptions>>
+    /\ UNCHANGED <<next, id, nextId, pos, doing, chore, plan, started, disorder, disruptions>>
 
 \* The handler returns. Later and suspended are disruptions: a handler could return them forever.
 Finish ==
@@ -368,19 +370,19 @@ DoneClaim(n, t) ==
     /\ lock' = [lock EXCEPT ![t] = x]
     /\ next' = [next EXCEPT ![t] = [View(x)[t] EXCEPT !.state = "active", !.attempt = @ + 1]]
     /\ claiming' = [claiming EXCEPT ![x] = @ \cup {t}]
-    /\ UNCHANGED <<queue, lane, id, nextId, pc, pos, doing, chore, plan, runs, started, disorder, disruptions>>
+    /\ started' = started \cup {t}
+    /\ disorder' = disorder \cup StartsOutOfOrder({t}, View(x))
+    /\ UNCHANGED <<queue, lane, id, nextId, pc, pos, doing, chore, plan, runs, disruptions>>
 
 DoneCommit(n) ==
     LET x == Completer(n) IN
     /\ pc[x] \in {"claim", "commit"}
     /\ CommitRows(x)
     /\ runs' = (runs \ {doing[n]}) \cup NewRuns(x, n)
-    /\ started' = started \cup claiming[x]
-    /\ disorder' = disorder \cup StartsOutOfOrder(claiming[x], queue')
     /\ claiming' = [claiming EXCEPT ![x] = {}]
     /\ doing' = [doing EXCEPT ![n] = NoRun]
     /\ pc' = [pc EXCEPT ![x] = "idle"]
-    /\ UNCHANGED <<next, id, nextId, pos, chore, plan, disruptions>>
+    /\ UNCHANGED <<next, id, nextId, pos, chore, plan, started, disorder, disruptions>>
 
 -----------------------------------------------------------------------------
 (* The housekeeper, an operator, a release                                  *)
@@ -555,9 +557,9 @@ OneHeadPerLane ==
         ~(queue[t1].state \in {"ready", "active"} /\ queue[t2].state \in {"ready", "active"})
 
 \* I4: an identifier's tasks start in id order, except where Ordering's table lets a later task
-\* pass an earlier one (delayed, suspended or dead-lettered). Checked when a claim commits (no
-\* earlier task holds the claimed one back) and when a push commits (no later task started
-\* before it).
+\* pass an earlier one (delayed, suspended or dead-lettered). Checked when a claim takes a task
+\* (no earlier task holds it back in what the claim reads) and when a push commits (no later
+\* task was taken before it).
 I4 == disorder = {}
 
 \* While no transaction is changing a lane, it is as advance_lane would leave it: nothing waits
