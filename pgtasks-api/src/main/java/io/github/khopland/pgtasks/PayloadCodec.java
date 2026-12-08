@@ -30,7 +30,11 @@ public interface PayloadCodec<T> {
     /** The text to store for a payload. */
     String encode(T payload);
 
-    /** The payload stored as this text. A codec that can't decode it throws, and the task becomes a dead letter at once. */
+    /**
+     * The payload stored as this text. A codec that can't decode it throws, and the task becomes a
+     * dead letter at once; one that throws {@link PayloadShreddedException}, because the key the
+     * payload was encrypted with was deleted, finishes the task as {@link Outcome#FILTERED} instead.
+     */
     T decode(String data);
 
     /**
@@ -40,6 +44,17 @@ public interface PayloadCodec<T> {
      */
     default T decode(String data, @Nullable String payloadType) {
         return decode(data);
+    }
+
+    /**
+     * The text to store for a payload given as text in the format underneath this codec's own
+     * changes to it, such as the JSON an operator typed: for most codecs the text itself, which is
+     * the default. A codec that compresses or encrypts what it stores does the same to the text, so
+     * an operator's edit is stored as the codec's own writes are. Text the codec already wrote is
+     * kept as it is. {@link #decode(String, String)} reads what this returns.
+     */
+    default String encodeText(String text) {
+        return text;
     }
 
     /** Stored in {@code payload_type}, for versioning. {@code null} by default. */
@@ -79,6 +94,10 @@ public interface PayloadCodec<T> {
                 if (raw.length() < minLength && !raw.startsWith(GZIP_PREFIX)) {
                     return raw;
                 }
+                return compress(raw);
+            }
+
+            private String compress(String raw) {
                 byte[] utf8 = raw.getBytes(StandardCharsets.UTF_8);
                 ByteArrayOutputStream out = new ByteArrayOutputStream(Math.max(64, utf8.length / 2));
                 try (GZIPOutputStream gzip = new GZIPOutputStream(out)) {
@@ -87,6 +106,15 @@ public interface PayloadCodec<T> {
                     throw new IllegalStateException("Could not compress payload: " + e.getMessage(), e);
                 }
                 return GZIP_PREFIX + Base64.getEncoder().encodeToString(out.toByteArray());
+            }
+
+            @Override
+            public String encodeText(String text) {
+                if (text.startsWith(GZIP_PREFIX)) {
+                    return text;
+                }
+                String raw = delegate.encodeText(text);
+                return raw.length() < minLength ? raw : compress(raw);
             }
 
             @Override

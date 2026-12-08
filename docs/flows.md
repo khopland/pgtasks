@@ -50,7 +50,8 @@ Hundreds of thousands of short tasks a minute are a job for tasks.
 ## Setting it up
 
 Add `pgtasks-flow`, and a codec for the inputs, outputs, step results and signals, usually
-`pgtasks-jackson`. With the Spring Boot starter, declare each workflow as a bean. The starter
+`pgtasks-jackson`. Encrypting codecs ([`pgtasks-crypto`](encryption.md)) encrypt every one of
+them in the journal. With the Spring Boot starter, declare each workflow as a bean. The starter
 makes a `Flows` bean of them, and the engine runs it:
 
 ```java

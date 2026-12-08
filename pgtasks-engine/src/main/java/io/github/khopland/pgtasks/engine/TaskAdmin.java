@@ -19,6 +19,7 @@ import java.util.function.IntFunction;
 import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.Outcome;
 import io.github.khopland.pgtasks.PayloadCodec;
+import io.github.khopland.pgtasks.PayloadContext;
 import io.github.khopland.pgtasks.Pushed;
 import io.github.khopland.pgtasks.TaskStorageException;
 import io.github.khopland.pgtasks.TopicRef;
@@ -223,8 +224,10 @@ public final class TaskAdmin {
      * transaction: it becomes ready with its attempts and failures back at zero, as
      * {@link #revive(String, Collection)} does, and runs with the new payload.
      *
-     * <p>The payload is the text the store keeps, as the codec encoded it (as {@link TaskView#payload()}
-     * shows it). Before anything is written it is checked as a push's payload is, against
+     * <p>The payload is text in the codec's format, as {@link TaskView#payload()} shows it for most
+     * codecs, and is stored as {@link io.github.khopland.pgtasks.PayloadCodec#encodeText} makes it:
+     * as it is, or compressed or encrypted by a codec that does that to what it stores (an encrypting
+     * codec keeps text that is already encrypted as it is). Before anything is written it is checked as a push's payload is, against
      * {@link GlobalOptions#maxPayloadLength}, and decoded with the codec this node's handler of the
      * topic uses, {@link io.github.khopland.pgtasks.PayloadCodec#decode(String, String)} with the
      * payload type: a payload that doesn't decode is refused and nothing changes. So this node has
@@ -246,7 +249,6 @@ public final class TaskAdmin {
         Objects.requireNonNull(payload, "payload");
         PayloadCodec<?> codec = engine.payloadCodec(topic).orElseThrow(() -> new IllegalStateException("This node doesn't process topic "
             + topic + ", so it has no codec to check the new payload with: edit it on a node that does"));
-        engine.defaultTasks().checkStorable(topic, payload);
         return Unchecked.call("Reviving task " + taskId + " of " + topic + " with a new payload", () -> {
             int id = topicId(topic);
             boolean revived = EngineCore.transact(store, transaction -> {
@@ -255,14 +257,17 @@ public final class TaskAdmin {
                     return false;
                 }
                 String type = keepType ? found.get().payloadType() : payloadType;
+                // Stored as the codec stores its own: compressed or encrypted, if it does that.
+                String stored = new PayloadContext(topic, found.get().identifier(), found.get().headers()).call(() -> codec.encodeText(payload));
+                engine.defaultTasks().checkStorable(topic, stored);
                 try {
-                    codec.decode(payload, type);
+                    codec.decode(stored, type);
                 } catch (RuntimeException e) {
                     throw new IllegalArgumentException("The new payload doesn't decode with the codec of " + topic
                         + (type == null ? "" : " as payload type " + type) + ": "
                         + Objects.requireNonNullElse(e.getMessage(), e.getClass().getSimpleName()), e);
                 }
-                return store.reviveWithPayload(transaction, id, taskId, payload, type);
+                return store.reviveWithPayload(transaction, id, taskId, stored, type);
             });
             if (revived) {
                 LOGGER.info("Revived task {} of {} with an edited payload", taskId, topic);
