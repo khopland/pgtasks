@@ -95,6 +95,10 @@ final class BatchRun<T> {
     private TaskObserver.BatchObservation batchObservation = TaskObserver.BatchObservation.NONE;
     /** Each task's own observation, by task id, created the first time the engine needs it. */
     private final Map<Long, TaskObserver.TaskObservation> taskObservations = new ConcurrentHashMap<>();
+    /** When the handler is cancelled, from the claim; the handler may extend it. */
+    private @Nullable BatchDeadline deadline;
+    /** Each claimed task's state on this node while the batch runs, by task id. */
+    private final Map<Long, RunningTask> runs = new LinkedHashMap<>();
 
     BatchRun(TopicWorker<T> worker, EngineCore core, List<ClaimedTask> claimed, boolean probe) {
         this.worker = worker;
@@ -110,6 +114,9 @@ final class BatchRun<T> {
         List<Task<T>> runnable = new ArrayList<>();
         List<Task<?>> all = new ArrayList<>(claimed.size());
         Decisions.Builder early = Decisions.builder();
+        BatchDeadline until = new BatchDeadline(topic.settings().batchDeadline(), core.clock());
+        deadline = until;
+        claimed.forEach(claim -> runs.put(claim.id(), core.running().add(worker.topicId(), claim, until)));
         Jitter.pause(Jitter.Point.RUN);
         try {
             prepare(topic, runnable, all, early);
@@ -118,10 +125,14 @@ final class BatchRun<T> {
             // orphan sweep's reach, until the node restarts.
             failUnexpectedly(topic, claims, e);
             claimed.forEach(claim -> core.held().remove(claim.id(), claim.claim()));
+            runs.values().forEach(core.running()::remove);
             return;
         }
         runPrepared(topic, claims, runnable, all, early, new LinkedHashMap<>());
     }
+
+    /** Kept on a task an operator asked to stop while an earlier claim of it ran. */
+    static final String CANCELLED_EARLIER = "Cancelled by an operator while an earlier run of it ran";
 
     /**
      * Makes each claim a task: decoded, or failed at once if its payload can't be, or if it has
@@ -141,12 +152,16 @@ final class BatchRun<T> {
             } catch (RuntimeException | LinkageError e) {
                 Task<T> undecoded = task(claim, null);
                 all.add(undecoded);
-                early.decide(undecoded, Decision.failed(new UndecodablePayload(claim.payloadType(), e)));
+                early.decide(undecoded, claim.cancelRequested() ? Decision.cancelled(CANCELLED_EARLIER)
+                    : Decision.failed(new UndecodablePayload(claim.payloadType(), e)));
                 continue;
             }
             Task<T> task = task(claim, payload);
             all.add(task);
-            if (claim.attempt() > topic.settings().retry().maxAttempts()) {
+            if (claim.cancelRequested()) {
+                // An operator asked an earlier run to stop, and it ended without finishing the task.
+                early.decide(task, Decision.cancelled(CANCELLED_EARLIER));
+            } else if (claim.attempt() > topic.settings().retry().maxAttempts()) {
                 // The last attempt expired with its node, or the policy now allows fewer than it did.
                 early.decide(task, Decision.failed("No attempts left: this is attempt " + claim.attempt() + ", the retry policy allows "
                     + topic.settings().retry().maxAttempts()));
@@ -170,6 +185,7 @@ final class BatchRun<T> {
                 // Abandoned claims stay held, or the stop's orphan release would hand them back.
                 claimed.forEach(claim -> core.held().remove(claim.id(), claim.claim()));
             }
+            runs.values().forEach(core.running()::remove);
             taskObservations.values().forEach(TaskObserver.TaskObservation::close);
             observation.close();
         }
@@ -193,10 +209,26 @@ final class BatchRun<T> {
             return;
         }
         IdentityHashMap<Creation<?>, @Nullable String> encoded = new IdentityHashMap<>();
-        Decisions writable = writable(decisions, encoded);
+        Decisions writable = writable(cancelling(decisions), encoded);
         try (TaskObserver.Scope ignored = observation.open()) {
             complete(topic, claims, writable, early, opened, observation, encoded);
         }
+    }
+
+    /**
+     * The decisions with each task an operator asked to stop before its decision was in cancelled,
+     * whatever its handler decided. From here on, a request is too late for this run: it stays
+     * with the task in the store, for the next claim if the task doesn't finish now.
+     */
+    private Decisions cancelling(Decisions decisions) {
+        Decisions revised = decisions;
+        for (Decisions.Verdict verdict : decisions.verdicts()) {
+            RunningTask run = runs.get(verdict.task().id());
+            if (run != null && run.end() && !(verdict.decision() instanceof Decision.Cancelled)) {
+                revised = revised.revise(verdict.task(), Decision.cancelled(RunningTask.CANCELLED));
+            }
+        }
+        return revised;
     }
 
     /**
@@ -346,7 +378,9 @@ final class BatchRun<T> {
             for (BatchResource<?> resource : topic.resources()) {
                 opened.put(resource, resource.open(topic.ref(), tasks));
             }
-            DefaultBatch<T> batch = new DefaultBatch<>(topic.ref(), runnable, opened, core.tasks()::checkTarget, this::observe);
+            BatchDeadline until = Objects.requireNonNull(deadline);
+            DefaultBatch<T> batch = new DefaultBatch<>(topic.ref(), runnable, opened, core.tasks()::checkTarget, this::observe, runs, until,
+                scope::cancelled);
             AtomicReference<DefaultBatch.@Nullable Progress> atDeadline = new AtomicReference<>();
             Decisions handled;
             try {
@@ -354,13 +388,13 @@ final class BatchRun<T> {
                     try (TaskObserver.Scope ignored = observation.open()) {
                         return HandlerThread.run(topic.ref().name(), () -> topic.handler().handle(batch));
                     }
-                }, topic.settings().batchDeadline(), () -> atDeadline.set(batch.seal())), runnable);
+                }, until, () -> atDeadline.set(batch.seal())), runnable);
             } catch (TimeoutException e) {
                 if (fenced) {
                     return null;
                 }
                 observation.error(e);
-                handled = pastDeadline(topic, runnable, Objects.requireNonNull(atDeadline.get()));
+                handled = pastDeadline(runnable, Objects.requireNonNull(atDeadline.get()));
             }
             Decisions merged = handled;
             for (Map.Entry<BatchResource<?>, Object> resource : opened.entrySet()) {
@@ -400,8 +434,8 @@ final class BatchRun<T> {
      * handler itself ran out of time before deciding, and every task fails, so a handler that
      * always does can't hand its tasks back forever.
      */
-    private Decisions pastDeadline(Topic<T> topic, List<Task<T>> runnable, DefaultBatch.Progress progress) {
-        Decision exceeded = Decision.failed("Batch deadline of " + topic.settings().batchDeadline() + " exceeded");
+    private Decisions pastDeadline(List<Task<T>> runnable, DefaultBatch.Progress progress) {
+        Decision exceeded = Decision.failed(Objects.requireNonNull(deadline).exceeded());
         if (progress.started().isEmpty()) {
             return Decisions.all(runnable, exceeded);
         }
@@ -726,6 +760,8 @@ final class BatchRun<T> {
                 .withKeepHistory(topicSettings.keepsHistory(Outcome.SUCCEEDED));
             case Decision.Filtered filtered -> Resolution.Finished.of(Outcome.FILTERED, capped(filtered.reason()))
                 .withKeepHistory(topicSettings.keepsHistory(Outcome.FILTERED));
+            case Decision.Cancelled cancelled -> Resolution.Finished.of(Outcome.CANCELLED, capped(cancelled.reason()))
+                .withKeepHistory(topicSettings.keepsHistory(Outcome.CANCELLED));
             case Decision.Suspended ignored -> Resolution.Waiting.of(WaitState.SUSPENDED, null, false, null);
             case Decision.Later later -> Resolution.Waiting.of(WaitState.SCHEDULED, later.delay(), false, null);
             case Decision.Failed failed -> {
@@ -783,7 +819,11 @@ final class BatchRun<T> {
 
     private static TaskObserver.Result result(Completion completion) {
         return switch (completion.resolution()) {
-            case Resolution.Finished finished -> finished.outcome() == Outcome.SUCCEEDED ? TaskObserver.Result.SUCCEEDED : TaskObserver.Result.FILTERED;
+            case Resolution.Finished finished -> switch (finished.outcome()) {
+                case SUCCEEDED -> TaskObserver.Result.SUCCEEDED;
+                case CANCELLED -> TaskObserver.Result.CANCELLED;
+                default -> TaskObserver.Result.FILTERED;
+            };
             case Resolution.Waiting waiting -> switch (waiting.state()) {
                 case SUSPENDED -> TaskObserver.Result.SUSPENDED;
                 case SCHEDULED -> TaskObserver.Result.DELAYED;

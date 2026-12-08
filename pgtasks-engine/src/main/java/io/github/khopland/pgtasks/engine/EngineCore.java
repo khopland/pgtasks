@@ -27,7 +27,8 @@ import org.slf4j.LoggerFactory;
  * node's id, which changes if the cluster forgot the node and it registered again. {@code fenced}
  * says whether its heartbeat is so late that it must not start work (see {@link HeartbeatFence}).
  * {@code threads} makes the pollers' and batches' threads: virtual ones, except in the Fray tests,
- * whose scheduler can't drive virtual threads.
+ * whose scheduler can't drive virtual threads. {@code running} holds the tasks whose batches run
+ * on this node now, for their progress and the operators' requests that they stop.
  */
 record EngineCore(
     TaskStore store,
@@ -43,7 +44,8 @@ record EngineCore(
     List<BatchListener> listeners,
     List<CompletionHook> completionHooks,
     BooleanSupplier fenced,
-    Supplier<Thread.Builder> threads
+    Supplier<Thread.Builder> threads,
+    RunningTasks running
 ) {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(EngineCore.class);

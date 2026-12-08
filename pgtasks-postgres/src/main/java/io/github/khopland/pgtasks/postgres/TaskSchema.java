@@ -93,6 +93,7 @@ public final class TaskSchema {
         "V002__task_ttl.sql",
         "V003__fencing.sql",
         "V004__fairness_groups.sql",
+        "V005__running_tasks.sql",
         "R__create_topic.sql",
         "R__notify_ready.sql",
         "R__notify_topic.sql",
@@ -103,7 +104,7 @@ public final class TaskSchema {
     );
 
     /** The schema version this library is built for. */
-    public static final int VERSION = 4;
+    public static final int VERSION = 5;
 
     /**
      * The oldest Postgres major version the store runs on. Its statements are written against the

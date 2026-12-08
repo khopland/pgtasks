@@ -7,6 +7,7 @@ import { useDeadLetters, useExtension, useFinished, useOverview, useTopic, useUn
 import type { Setting, Task, Topic } from "../api/types";
 import { Icon } from "../components/Icon";
 import { Menu, type MenuItem } from "../components/Menu";
+import { ProgressBar } from "../components/Progress";
 import { Count, Table, type Column } from "../components/Table";
 import { Tabs } from "../components/Tabs";
 import { Since, When } from "../components/Time";
@@ -350,7 +351,7 @@ function QueueTab({ topic, canMutate }: { topic: Topic; canMutate: boolean }) {
     { key: "identifier", header: "Identifier", className: "wrap", cell: task => <code className="mono">{task.identifier}</code> },
     { key: "state", header: "State", cell: task => <StateBadge state={task.state} /> },
     { key: "attempt", header: "Attempt", align: "right", optional: true, cell: task => <Count value={task.attempt} warn={task.failures > 0} /> },
-    { key: "runAt", header: "Runs", cell: task => task.state === "active" ? <span className="tone-text-accent">now</span> : task.state === "suspended" ? <span className="muted">when released</span> : <When at={task.runAt} /> },
+    { key: "runAt", header: "Runs", cell: task => task.state === "active" ? (task.progress ? <ProgressBar progress={task.progress} compact /> : <span className="tone-text-accent">now</span>) : task.state === "suspended" ? <span className="muted">when released</span> : <When at={task.runAt} /> },
     { key: "created", header: "Pushed", optional: true, cell: task => <When at={task.createdAt} /> },
     { key: "detail", header: "Last error or reference", className: "wrap", optional: true, cell: task => <TaskDetail task={task} /> },
   ];
@@ -368,6 +369,7 @@ function QueueTab({ topic, canMutate }: { topic: Topic; canMutate: boolean }) {
           items.push({ label: "Discard…", danger: true, onSelect: () => void operations.discard(topic.name, [task.id]) });
         }
         if (task.state !== "active") items.push({ label: "Cancel…", danger: true, separated: items.length > 0, onSelect: () => void operations.cancel(topic.name, [task.id]) });
+        else if (!task.cancelRequestedAt) items.push({ label: "Stop and cancel…", danger: true, onSelect: () => void operations.cancel(topic.name, [task.id], true) });
         return <Menu items={items} label={`Actions on task ${task.id}`} />;
       },
     });

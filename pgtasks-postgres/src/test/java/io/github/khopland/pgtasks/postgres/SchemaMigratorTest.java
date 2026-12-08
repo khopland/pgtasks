@@ -189,10 +189,11 @@ class SchemaMigratorTest {
     }
 
     private static String changedView() {
-        String script = nextRevision("R__task_view.sql", "q.group_key\nFROM", "q.group_key,\n       NULL::timestamptz AS finished_at\nFROM");
+        String script = nextRevision("R__task_view.sql", "q.cancel_requested_at\nFROM", "q.cancel_requested_at,\n       NULL::timestamptz AS finished_at\nFROM");
+        String historyEnd = "NULL::timestamptz AS cancel_requested_at\nFROM ${pgtasks_schema}.";
         return script
-            .replace("t.group_key\nFROM", "t.group_key,\n       t.completed_at AS finished_at\nFROM")
-            .replace("a.group_key\nFROM", "a.group_key,\n       a.completed_at AS finished_at\nFROM");
+            .replace(historyEnd + "task t", "NULL::timestamptz AS cancel_requested_at,\n       t.completed_at AS finished_at\nFROM ${pgtasks_schema}.task t")
+            .replace(historyEnd + "task_archive a", "NULL::timestamptz AS cancel_requested_at,\n       a.completed_at AS finished_at\nFROM ${pgtasks_schema}.task_archive a");
     }
 
     @Test

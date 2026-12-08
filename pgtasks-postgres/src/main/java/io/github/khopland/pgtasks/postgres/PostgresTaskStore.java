@@ -44,6 +44,7 @@ import io.github.khopland.pgtasks.admin.FinishedQuery;
 import io.github.khopland.pgtasks.admin.NodeView;
 import io.github.khopland.pgtasks.admin.QueueCounts;
 import io.github.khopland.pgtasks.admin.QueueState;
+import io.github.khopland.pgtasks.admin.TaskProgress;
 import io.github.khopland.pgtasks.admin.TaskQuery;
 import io.github.khopland.pgtasks.admin.TaskSearch;
 import io.github.khopland.pgtasks.admin.TaskView;
@@ -113,7 +114,7 @@ public final class PostgresTaskStore implements TaskStore {
     private final NamedSql countQueue, activeClaims, settledClaims, purge, purgeAll, purgeAllArchive, snapshot, snapshots, claimPlanning;
     private final NamedSql lockWaiting, updateWaiting, updateWaitingByCaller;
     private final NamedSql deadLetters, revive, reviveWithPayload, discard, notifyReady, notifyChannel, lockTopic, topicHasTasks, deleteTopic;
-    private final NamedSql searchTasks, makeReady, cancel;
+    private final NamedSql searchTasks, makeReady, cancel, requestCancel, cancelRequests, recordProgress;
     private final NamedSql deleteDeadNodes, deregisterNode, listNodes;
     private final NamedSql lead, resign, setRetention, retention, setLastOutputRetention, lastOutputRetention, purgeIdentifierState;
     private final NamedSql extensionEntry, extensionEntryForUpdate, extensionEntries, purgeExpiredExtensionData;
@@ -395,7 +396,8 @@ public final class PostgresTaskStore implements TaskStore {
                    0 AS failures, NULL::timestamptz AS first_failed_at,
                    g.reference, g.parent_id, g.root_id, g.payload, g.payload_type, NULL::text AS output,
                    g.error::text AS error, NULL::text AS previous_outcome, g.created_at, now() AS completed_at,
-                   g.headers::text AS headers, NULL::timestamptz AS expires_at, g.group_key
+                   g.headers::text AS headers, NULL::timestamptz AS expires_at, g.group_key,
+                   NULL::double precision AS progress, NULL::text AS progress_message, NULL::timestamptz AS progress_at, NULL::timestamptz AS cancel_requested_at
             FROM gone g
             JOIN pgtasks.topic tp ON tp.id = g.topic_id
             ORDER BY g.expires_at, g.task_id
@@ -432,7 +434,8 @@ public final class PostgresTaskStore implements TaskStore {
                    q.attempt, q.run_at, q.priority, q.node_id, q.failures, q.first_failed_at,
                    q.reference, q.parent_id, q.root_id, q.payload, q.payload_type, NULL::text AS output,
                    q.error::text AS error, NULL::text AS previous_outcome, q.created_at, NULL::timestamptz AS completed_at,
-                   q.headers::text AS headers, q.expires_at, q.group_key
+                   q.headers::text AS headers, q.expires_at, q.group_key,
+                   q.progress, q.progress_message, q.progress_at, q.cancel_requested_at
             FROM pgtasks.queue q
             JOIN pgtasks.topic tp ON tp.id = q.topic_id
             WHERE q.task_id = :id::bigint
@@ -443,7 +446,8 @@ public final class PostgresTaskStore implements TaskStore {
                    0 AS failures, NULL::timestamptz AS first_failed_at,
                    t.reference, t.parent_id, t.root_id, t.payload, t.payload_type, t.output,
                    t.error::text AS error, t.previous_outcome::text AS previous_outcome, t.created_at, t.completed_at,
-                   t.headers::text AS headers, NULL::timestamptz AS expires_at, t.group_key
+                   t.headers::text AS headers, NULL::timestamptz AS expires_at, t.group_key,
+                   NULL::double precision AS progress, NULL::text AS progress_message, NULL::timestamptz AS progress_at, NULL::timestamptz AS cancel_requested_at
             FROM pgtasks.task t
             JOIN pgtasks.topic tp ON tp.id = t.topic_id
             WHERE t.id = :id::bigint
@@ -454,7 +458,8 @@ public final class PostgresTaskStore implements TaskStore {
                    0 AS failures, NULL::timestamptz AS first_failed_at,
                    t.reference, t.parent_id, t.root_id, t.payload, t.payload_type, t.output,
                    t.error::text AS error, t.previous_outcome::text AS previous_outcome, t.created_at, t.completed_at,
-                   t.headers::text AS headers, NULL::timestamptz AS expires_at, t.group_key
+                   t.headers::text AS headers, NULL::timestamptz AS expires_at, t.group_key,
+                   NULL::double precision AS progress, NULL::text AS progress_message, NULL::timestamptz AS progress_at, NULL::timestamptz AS cancel_requested_at
             FROM pgtasks.task_archive t
             JOIN pgtasks.topic tp ON tp.id = t.topic_id
             WHERE t.id = :id::bigint
@@ -465,7 +470,8 @@ public final class PostgresTaskStore implements TaskStore {
                         q.attempt, q.run_at, q.priority, q.node_id, q.failures, q.first_failed_at,
                         q.reference, q.parent_id, q.root_id, q.payload, q.payload_type, NULL::text AS output,
                         q.error::text AS error, NULL::text AS previous_outcome, q.created_at, NULL::timestamptz AS completed_at,
-                        q.headers::text AS headers, q.expires_at, q.group_key
+                        q.headers::text AS headers, q.expires_at, q.group_key,
+                   q.progress, q.progress_message, q.progress_at, q.cancel_requested_at
                  FROM pgtasks.queue q
                  JOIN pgtasks.topic tp ON tp.id = q.topic_id
                  WHERE q.task_id = :root::bigint)
@@ -474,7 +480,8 @@ public final class PostgresTaskStore implements TaskStore {
                         q.attempt, q.run_at, q.priority, q.node_id, q.failures, q.first_failed_at,
                         q.reference, q.parent_id, q.root_id, q.payload, q.payload_type, NULL::text AS output,
                         q.error::text AS error, NULL::text AS previous_outcome, q.created_at, NULL::timestamptz AS completed_at,
-                        q.headers::text AS headers, q.expires_at, q.group_key
+                        q.headers::text AS headers, q.expires_at, q.group_key,
+                   q.progress, q.progress_message, q.progress_at, q.cancel_requested_at
                  FROM pgtasks.queue q
                  JOIN pgtasks.topic tp ON tp.id = q.topic_id
                  WHERE q.root_id = :root::bigint AND q.task_id <> :root::bigint
@@ -491,7 +498,8 @@ public final class PostgresTaskStore implements TaskStore {
                         0 AS failures, NULL::timestamptz AS first_failed_at,
                         t.reference, t.parent_id, t.root_id, t.payload, t.payload_type, t.output,
                         t.error::text AS error, t.previous_outcome::text AS previous_outcome, t.created_at, t.completed_at,
-                        t.headers::text AS headers, NULL::timestamptz AS expires_at, t.group_key
+                        t.headers::text AS headers, NULL::timestamptz AS expires_at, t.group_key,
+                   NULL::double precision AS progress, NULL::text AS progress_message, NULL::timestamptz AS progress_at, NULL::timestamptz AS cancel_requested_at
                  FROM pgtasks.task t
                  JOIN pgtasks.topic tp ON tp.id = t.topic_id
                  WHERE t.id = :root::bigint)
@@ -501,7 +509,8 @@ public final class PostgresTaskStore implements TaskStore {
                         0 AS failures, NULL::timestamptz AS first_failed_at,
                         t.reference, t.parent_id, t.root_id, t.payload, t.payload_type, t.output,
                         t.error::text AS error, t.previous_outcome::text AS previous_outcome, t.created_at, t.completed_at,
-                        t.headers::text AS headers, NULL::timestamptz AS expires_at, t.group_key
+                        t.headers::text AS headers, NULL::timestamptz AS expires_at, t.group_key,
+                   NULL::double precision AS progress, NULL::text AS progress_message, NULL::timestamptz AS progress_at, NULL::timestamptz AS cancel_requested_at
                  FROM pgtasks.task t
                  JOIN pgtasks.topic tp ON tp.id = t.topic_id
                  WHERE t.root_id = :root::bigint AND t.id <> :root::bigint
@@ -518,7 +527,8 @@ public final class PostgresTaskStore implements TaskStore {
                         0 AS failures, NULL::timestamptz AS first_failed_at,
                         t.reference, t.parent_id, t.root_id, t.payload, t.payload_type, t.output,
                         t.error::text AS error, t.previous_outcome::text AS previous_outcome, t.created_at, t.completed_at,
-                        t.headers::text AS headers, NULL::timestamptz AS expires_at, t.group_key
+                        t.headers::text AS headers, NULL::timestamptz AS expires_at, t.group_key,
+                   NULL::double precision AS progress, NULL::text AS progress_message, NULL::timestamptz AS progress_at, NULL::timestamptz AS cancel_requested_at
                  FROM pgtasks.task_archive t
                  JOIN pgtasks.topic tp ON tp.id = t.topic_id
                  WHERE t.id = :root::bigint)
@@ -528,7 +538,8 @@ public final class PostgresTaskStore implements TaskStore {
                         0 AS failures, NULL::timestamptz AS first_failed_at,
                         t.reference, t.parent_id, t.root_id, t.payload, t.payload_type, t.output,
                         t.error::text AS error, t.previous_outcome::text AS previous_outcome, t.created_at, t.completed_at,
-                        t.headers::text AS headers, NULL::timestamptz AS expires_at, t.group_key
+                        t.headers::text AS headers, NULL::timestamptz AS expires_at, t.group_key,
+                   NULL::double precision AS progress, NULL::text AS progress_message, NULL::timestamptz AS progress_at, NULL::timestamptz AS cancel_requested_at
                  FROM pgtasks.task_archive t
                  JOIN pgtasks.topic tp ON tp.id = t.topic_id
                  WHERE t.root_id = :root::bigint AND t.id <> :root::bigint
@@ -545,7 +556,8 @@ public final class PostgresTaskStore implements TaskStore {
                    q.attempt, q.run_at, q.priority, q.node_id, q.failures, q.first_failed_at,
                    q.reference, q.parent_id, q.root_id, q.payload, q.payload_type, NULL::text AS output,
                    q.error::text AS error, NULL::text AS previous_outcome, q.created_at, NULL::timestamptz AS completed_at,
-                   q.headers::text AS headers, q.expires_at, q.group_key
+                   q.headers::text AS headers, q.expires_at, q.group_key,
+                   q.progress, q.progress_message, q.progress_at, q.cancel_requested_at
             FROM pgtasks.queue q
             JOIN pgtasks.topic tp ON tp.id = q.topic_id
             WHERE q.topic_id = :topic::integer AND q.state = 'dead_letter' AND q.task_id > :after::bigint
@@ -582,7 +594,7 @@ public final class PostgresTaskStore implements TaskStore {
             )""";
         revive = sql(pickDeadLetters + """
             UPDATE pgtasks.queue q
-            SET state = 'ready', attempt = 0, run_at = NULL, failures = 0, first_failed_at = NULL, expiries = 0
+            SET state = 'ready', attempt = 0, run_at = NULL, failures = 0, first_failed_at = NULL, expiries = 0, cancel_requested_at = NULL
             WHERE q.ctid = ANY (ARRAY(SELECT row FROM picked))
             RETURNING q.task_id
             """);
@@ -590,7 +602,7 @@ public final class PostgresTaskStore implements TaskStore {
         // left the dead letters meanwhile is left alone. The update trigger wakes the topic's workers.
         reviveWithPayload = sql("""
             UPDATE pgtasks.queue q
-            SET state = 'ready', attempt = 0, run_at = NULL, failures = 0, first_failed_at = NULL, expiries = 0,
+            SET state = 'ready', attempt = 0, run_at = NULL, failures = 0, first_failed_at = NULL, expiries = 0, cancel_requested_at = NULL,
                 payload = :payload::text, payload_type = :payload_type::text
             WHERE q.task_id = :id::bigint AND q.topic_id = :topic::integer AND q.state = 'dead_letter'
             """);
@@ -616,7 +628,8 @@ public final class PostgresTaskStore implements TaskStore {
                    0 AS failures, NULL::timestamptz AS first_failed_at,
                    g.reference, g.parent_id, g.root_id, g.payload, g.payload_type, NULL::text AS output,
                    g.error::text AS error, NULL::text AS previous_outcome, g.created_at, now() AS completed_at,
-                   g.headers::text AS headers, NULL::timestamptz AS expires_at, g.group_key
+                   g.headers::text AS headers, NULL::timestamptz AS expires_at, g.group_key,
+                   NULL::double precision AS progress, NULL::text AS progress_message, NULL::timestamptz AS progress_at, NULL::timestamptz AS cancel_requested_at
             FROM gone g
             JOIN pgtasks.topic tp ON tp.id = g.topic_id
             ORDER BY g.task_id
@@ -646,7 +659,8 @@ public final class PostgresTaskStore implements TaskStore {
                    o.state::text AS state, false AS finished, o.attempt, o.run_at, o.priority, o.node_id,
                    o.failures, o.first_failed_at, o.reference, o.parent_id, o.root_id, o.payload, o.payload_type,
                    NULL::text AS output, o.error::text AS error, NULL::text AS previous_outcome, o.created_at,
-                   NULL::timestamptz AS completed_at, o.headers::text AS headers, o.expires_at, o.group_key
+                   NULL::timestamptz AS completed_at, o.headers::text AS headers, o.expires_at, o.group_key,
+                   o.progress, o.progress_message, o.progress_at, o.cancel_requested_at
             FROM pgtasks.queue o
             WHERE
             """ + candidates + """
@@ -664,6 +678,51 @@ public final class PostgresTaskStore implements TaskStore {
             )
             UPDATE pgtasks.queue q
             SET state = 'ready', run_at = NULL
+            WHERE q.ctid = ANY (ARRAY(SELECT row FROM picked))
+            RETURNING q.task_id
+            """);
+        requestCancel = sql("""
+            WITH picked AS MATERIALIZED (
+                SELECT o.ctid AS row FROM pgtasks.queue o
+                WHERE
+            """ + candidates + """
+                  AND o.state::text = 'active'
+                ORDER BY o.task_id + 0
+                LIMIT :limit::integer
+                FOR UPDATE OF o SKIP LOCKED
+            )
+            UPDATE pgtasks.queue q
+            SET cancel_requested_at = coalesce(q.cancel_requested_at, now())
+            WHERE q.ctid = ANY (ARRAY(SELECT row FROM picked))
+            RETURNING q.task_id
+            """);
+        cancelRequests = sql("""
+            SELECT q.task_id FROM pgtasks.queue q
+            WHERE q.node_id = :node::integer AND q.cancel_requested_at IS NOT NULL AND q.state = 'active'
+            """);
+        // Skips rows other transactions hold, such as their completion: they are about to leave
+        // the active state, and waiting for them could deadlock with a completion that takes the
+        // same rows in another order. A report skipped is only lost; a later one replaces it.
+        recordProgress = sql("""
+            WITH d AS (
+                SELECT * FROM unnest(:ids::bigint[], :claims::integer[], :fractions::double precision[], :messages::text[])
+                    AS d(task_id, claim, fraction, message)
+            ),
+            picked AS MATERIALIZED (
+                SELECT q.ctid AS row, d.fraction, d.message
+                FROM pgtasks.queue q
+                CROSS JOIN LATERAL (SELECT d.fraction, d.message, d.claim FROM d WHERE d.task_id = q.task_id LIMIT 1) d
+                WHERE q.task_id = ANY (:ids::bigint[])
+                  AND q.node_id = :node::integer
+                  AND q.state = 'active'
+                  AND q.claims = d.claim
+                ORDER BY q.task_id
+                FOR UPDATE OF q SKIP LOCKED
+            )
+            UPDATE pgtasks.queue q
+            SET progress = (SELECT p.fraction FROM picked p WHERE p.row = q.ctid),
+                progress_message = (SELECT p.message FROM picked p WHERE p.row = q.ctid),
+                progress_at = now()
             WHERE q.ctid = ANY (ARRAY(SELECT row FROM picked))
             RETURNING q.task_id
             """);
@@ -698,7 +757,8 @@ public final class PostgresTaskStore implements TaskStore {
                    0 AS failures, NULL::timestamptz AS first_failed_at,
                    g.reference, g.parent_id, g.root_id, g.payload, g.payload_type, NULL::text AS output,
                    g.error::text AS error, NULL::text AS previous_outcome, g.created_at, now() AS completed_at,
-                   g.headers::text AS headers, NULL::timestamptz AS expires_at, g.group_key
+                   g.headers::text AS headers, NULL::timestamptz AS expires_at, g.group_key,
+                   NULL::double precision AS progress, NULL::text AS progress_message, NULL::timestamptz AS progress_at, NULL::timestamptz AS cancel_requested_at
             FROM gone g
             JOIN pgtasks.topic tp ON tp.id = g.topic_id
             ORDER BY g.task_id
@@ -1365,16 +1425,16 @@ public final class PostgresTaskStore implements TaskStore {
             claimed AS (
                 UPDATE pgtasks.queue q
                 SET state = 'active', node_id = :node::integer, attempt = q.attempt + 1, claims = q.claims + 1, claimed_at = clock_timestamp(),
-                    expires_at = NULL
+                    expires_at = NULL, progress = NULL, progress_message = NULL, progress_at = NULL
                 WHERE q.ctid = ANY (ARRAY(SELECT row FROM picked))
                 RETURNING q.task_id, q.identifier, q.attempt, q.claims, q.priority, q.claimed_at, q.failures, q.first_failed_at,
                           q.payload, q.payload_type, q.reference, q.parent_id, q.root_id, q.created_at, q.headers::text AS headers,
-                          q.group_key
+                          q.group_key, q.cancel_requested_at IS NOT NULL AS cancel_requested
             )
             SELECT\s""" + lead + """
             c.task_id, c.identifier, c.attempt, c.claims, c.priority, c.claimed_at, c.failures, c.first_failed_at,
                    c.payload, c.payload_type, c.reference, c.parent_id, c.root_id, c.created_at, c.headers, p.expires_at,
-                   c.group_key""" + previousColumn + """
+                   c.group_key, c.cancel_requested""" + previousColumn + """
 
             FROM\s""" + from.formatted("""
                 claimed c
@@ -1879,6 +1939,7 @@ public final class PostgresTaskStore implements TaskStore {
                     .previousOutput(includePreviousOutput ? resultSet.getString("previous_output") : null)
                     .expiresAt(instant(resultSet, "expires_at"))
                     .group(resultSet.getString("group_key"))
+                    .cancelRequested(resultSet.getBoolean("cancel_requested"))
                     .build());
             }
         }
@@ -2636,7 +2697,8 @@ public final class PostgresTaskStore implements TaskStore {
                    q.attempt, q.run_at, q.priority, q.node_id, q.failures, q.first_failed_at,
                    q.reference, q.parent_id, q.root_id, q.payload, q.payload_type, NULL::text AS output,
                    q.error::text AS error, NULL::text AS previous_outcome, q.created_at, NULL::timestamptz AS completed_at,
-                   q.headers::text AS headers, q.expires_at, q.group_key
+                   q.headers::text AS headers, q.expires_at, q.group_key,
+                   q.progress, q.progress_message, q.progress_at, q.cancel_requested_at
             FROM pgtasks.queue q
             """ : """
             SELECT tp.name AS topic, t.id, t.identifier, t.outcome::text AS state, true AS finished,
@@ -2644,7 +2706,8 @@ public final class PostgresTaskStore implements TaskStore {
                    0 AS failures, NULL::timestamptz AS first_failed_at,
                    t.reference, t.parent_id, t.root_id, t.payload, t.payload_type, t.output,
                    t.error::text AS error, t.previous_outcome::text AS previous_outcome, t.created_at, t.completed_at,
-                   t.headers::text AS headers, NULL::timestamptz AS expires_at, t.group_key
+                   t.headers::text AS headers, NULL::timestamptz AS expires_at, t.group_key,
+                   NULL::double precision AS progress, NULL::text AS progress_message, NULL::timestamptz AS progress_at, NULL::timestamptz AS cancel_requested_at
             FROM pgtasks.""" + table + " t\n");
         builder.append("JOIN pgtasks.topic tp ON tp.id = ").append(alias).append(".topic_id\n");
         builder.append("WHERE ").append(alias).append(".topic_id = ANY (ARRAY(SELECT id FROM pgtasks.topic))\n");
@@ -2667,7 +2730,8 @@ public final class PostgresTaskStore implements TaskStore {
                    0 AS failures, NULL::timestamptz AS first_failed_at,
                    t.reference, t.parent_id, t.root_id, t.payload, t.payload_type, t.output,
                    t.error::text AS error, t.previous_outcome::text AS previous_outcome, t.created_at, t.completed_at,
-                   t.headers::text AS headers, NULL::timestamptz AS expires_at, t.group_key
+                   t.headers::text AS headers, NULL::timestamptz AS expires_at, t.group_key,
+                   NULL::double precision AS progress, NULL::text AS progress_message, NULL::timestamptz AS progress_at, NULL::timestamptz AS cancel_requested_at
             FROM pgtasks.""").append(table).append("""
              t
             JOIN pgtasks.topic tp ON tp.id = t.topic_id
@@ -2782,6 +2846,38 @@ public final class PostgresTaskStore implements TaskStore {
     @Override
     public List<Long> releaseSuspended(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException {
         return ids(makeReady, transaction, query(query.inStates(QueueState.SUSPENDED), topicId, limit));
+    }
+
+    @Override
+    public List<Long> requestCancel(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException {
+        return ids(requestCancel, transaction, query(query, topicId, limit));
+    }
+
+    @Override
+    public List<Long> cancelRequests(StoreTransaction transaction, int nodeId) throws SQLException {
+        return ids(cancelRequests, transaction, NamedSql.parameters().set("node", nodeId));
+    }
+
+    @Override
+    public int recordProgress(StoreTransaction transaction, int nodeId, List<ProgressReport> reports) throws SQLException {
+        if (reports.isEmpty()) {
+            return 0;
+        }
+        Set<Long> unique = new HashSet<>();
+        for (ProgressReport report : reports) {
+            if (!unique.add(report.taskId())) {
+                throw new IllegalArgumentException("Task " + report.taskId() + " is reported twice");
+            }
+        }
+        NamedSql.Parameters parameters = NamedSql.parameters()
+            .set("node", nodeId)
+            .array("ids", "bigint", reports.stream().map(ProgressReport::taskId).toArray())
+            .array("claims", "integer", reports.stream().map(ProgressReport::claim).toArray())
+            .array("fractions", "float8", reports.stream().map(ProgressReport::fraction).toArray())
+            .array("messages", "text", reports.stream().map(report -> storable(report.message())).toArray());
+        Set<Long> recorded = new HashSet<>();
+        collect(recordProgress, transaction.connection(), parameters, recorded);
+        return recorded.size();
     }
 
     @Override
@@ -2909,7 +3005,19 @@ public final class PostgresTaskStore implements TaskStore {
             .headers(HeaderJson.readOrNone(id, resultSet.getString("headers")))
             .expiresAt(instant(resultSet, "expires_at"))
             .group(resultSet.getString("group_key"))
+            .progress(progress(resultSet))
+            .cancelRequestedAt(instant(resultSet, "cancel_requested_at"))
             .build();
+    }
+
+    /** A running task's progress, if its handler reported any; a task that isn't active has none. */
+    private static @Nullable TaskProgress progress(ResultSet resultSet) throws SQLException {
+        Instant at = instant(resultSet, "progress_at");
+        if (at == null || !"active".equals(resultSet.getString("state"))) {
+            return null;
+        }
+        double fraction = resultSet.getDouble("progress");
+        return new TaskProgress(resultSet.wasNull() ? null : fraction, resultSet.getString("progress_message"), at);
     }
 
     @Override

@@ -1,6 +1,5 @@
 package io.github.khopland.pgtasks.engine;
 
-import java.time.Duration;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -29,6 +28,8 @@ final class BatchScope implements AutoCloseable {
     private final Runnable ignoringCancellation;
     private volatile boolean abandoned;
     private volatile @Nullable Future<?> work;
+    /** Set before the work is interrupted for the whole batch: by the deadline, a stop or a fence. */
+    private volatile boolean cancelled;
 
     /**
      * @param stopping             whether the engine is stopping, when the scope stops waiting for work that ignores cancellation
@@ -42,17 +43,44 @@ final class BatchScope implements AutoCloseable {
         this.executor = Executors.newThreadPerTaskExecutor(threads.name(name + "-", 0).factory());
     }
 
+    /**
+     * Whether the work was cancelled for the whole batch, set before it is interrupted: an
+     * interrupt the work sees then is the batch's, not one meant for a single task.
+     */
+    boolean cancelled() {
+        return cancelled;
+    }
+
     /** Whether work in the scope ignored cancellation and still runs: its claims must not be handed back. */
     boolean abandoned() {
         return abandoned;
     }
 
-    /** Runs the work in the scope and waits at most until the deadline, running {@code atDeadline} before cancelling it. */
-    <V> V call(Callable<V> work, Duration deadline, Runnable atDeadline) throws Exception {
+    /**
+     * Runs the work in the scope and waits at most until the deadline, which the work may extend
+     * meanwhile, running {@code atDeadline} before cancelling it.
+     */
+    <V> V call(Callable<V> work, BatchDeadline deadline, Runnable atDeadline) throws Exception {
         Future<V> future = executor.submit(work);
         this.work = future;
         try {
-            return future.get(deadline.toNanos(), TimeUnit.NANOSECONDS);
+            while (true) {
+                try {
+                    return future.get(Math.max(0, deadline.remainingNanos()), TimeUnit.NANOSECONDS);
+                } catch (TimeoutException e) {
+                    if (!deadline.pass()) {
+                        // Extended meanwhile: wait on.
+                        continue;
+                    }
+                    cancelled = true;
+                    try {
+                        atDeadline.run();
+                    } finally {
+                        future.cancel(true);
+                    }
+                    throw e;
+                }
+            }
         } catch (ExecutionException e) {
             Throwable cause = e.getCause();
             if (cause instanceof Exception exception) {
@@ -62,14 +90,8 @@ final class BatchScope implements AutoCloseable {
                 throw error;
             }
             throw e;
-        } catch (TimeoutException e) {
-            try {
-                atDeadline.run();
-            } finally {
-                future.cancel(true);
-            }
-            throw e;
         } catch (InterruptedException e) {
+            cancelled = true;
             future.cancel(true);
             throw e;
         }
@@ -81,6 +103,7 @@ final class BatchScope implements AutoCloseable {
      * the work to end, as after a deadline.
      */
     void cancel() {
+        cancelled = true;
         Future<?> current = work;
         if (current != null) {
             current.cancel(true);
@@ -95,6 +118,7 @@ final class BatchScope implements AutoCloseable {
      */
     @Override
     public void close() {
+        cancelled = true;
         executor.shutdownNow();
         try {
             if (executor.awaitTermination(1, TimeUnit.SECONDS)) {

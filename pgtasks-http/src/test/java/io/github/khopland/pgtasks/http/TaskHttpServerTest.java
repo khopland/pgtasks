@@ -123,6 +123,7 @@ class TaskHttpServerTest {
             JsonNode cancelled = json.readTree(send("POST", base + "/api/topics/work/cancel",
                 "{\"ids\": \"" + taskId + "," + secondId + "\"}").body());
             assertThat(cancelled.path("cancelled").asInt()).isEqualTo(2);
+            assertThat(cancelled.path("cancelling").asInt()).isZero();
 
             // Finished tasks: newest-first by default, opaque cursor paging, oldest-first option, and validation
             JsonNode page1 = json.readTree(send("GET", base + "/api/topics/work/finished?limit=1", null).body());
@@ -501,6 +502,57 @@ class TaskHttpServerTest {
 
             assertThat(response.status()).isEqualTo(500);
             assertThat(json.readTree(response.body()).path("error").asString()).isEqualTo("no session store");
+        }
+    }
+
+    @Test
+    void shows_a_running_task_s_progress_and_asks_it_to_stop() throws Exception {
+        java.util.concurrent.CountDownLatch reported = new java.util.concurrent.CountDownLatch(1);
+        try (TaskEngine engine = TaskEngine.builder()
+                .store(new InMemoryTaskStore())
+                .configure("work", tasks -> tasks.topic(WORK, batch -> batch.decide(task -> {
+                    task.progress(0.25, "page 3/12");
+                    reported.countDown();
+                    Thread.sleep(Duration.ofMinutes(1));
+                    return Decision.success();
+                })))
+                .build()
+                .start();
+             TaskHttpServer server = TaskHttpServer.builder(engine)
+                 .bind("127.0.0.1", 0)
+                 .basePath("/ops")
+                 .build()
+                 .start()) {
+
+            String base = "http://127.0.0.1:" + server.port() + "/ops";
+            long taskId = engine.tasks().independently().push(WORK, Insertion.APPEND, Creation.of("id-1", "payload")).id();
+            assertThat(reported.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+
+            JsonNode task = awaitTask(base, taskId, node -> !node.path("progress").isNull() && !node.path("progress").isMissingNode());
+            assertThat(task.path("state").asString()).isEqualTo("active");
+            assertThat(task.path("progress").path("fraction").asDouble()).isEqualTo(0.25);
+            assertThat(task.path("progress").path("message").asString()).as("masked like the payload").isEqualTo(TaskHttpHandler.HIDDEN);
+            assertThat(task.path("progress").path("reportedAt").asString()).isNotEmpty();
+            assertThat(task.path("cancelRequestedAt").isNull()).isTrue();
+
+            JsonNode cancelled = json.readTree(send("POST", base + "/api/topics/work/cancel", "{\"ids\": \"" + taskId + "\"}").body());
+            assertThat(cancelled.path("cancelled").asInt()).isZero();
+            assertThat(cancelled.path("cancelling").asInt()).isOne();
+
+            JsonNode finished = awaitTask(base, taskId, node -> node.path("finished").asBoolean());
+            assertThat(finished.path("state").asString()).isEqualTo("cancelled");
+            assertThat(finished.path("progress").isNull()).isTrue();
+        }
+    }
+
+    private JsonNode awaitTask(String base, long taskId, java.util.function.Predicate<JsonNode> done) throws Exception {
+        long until = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (true) {
+            JsonNode task = json.readTree(send("GET", base + "/api/tasks/" + taskId, null).body());
+            if (done.test(task) || System.nanoTime() - until > 0) {
+                return task;
+            }
+            Thread.sleep(20);
         }
     }
 }

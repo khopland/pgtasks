@@ -1,5 +1,7 @@
 package io.github.khopland.pgtasks;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 
 import org.jspecify.annotations.Nullable;
@@ -25,6 +27,34 @@ public interface Batch<T> {
 
     /** The value a batch resource opened for this batch. */
     <R> R resource(BatchResource<R> resource);
+
+    /**
+     * When the handler is cancelled unless it returns first: when the batch was claimed plus the
+     * topic's {@code batchDeadline}, or later if {@link #extendDeadline extended}.
+     */
+    Instant deadline();
+
+    /**
+     * Gives the batch at least {@code atLeast} more from now before its deadline; see
+     * {@link Work#extendDeadline(Duration)}.
+     *
+     * @return the deadline afterwards
+     */
+    Instant extendDeadline(Duration atLeast);
+
+    /**
+     * Reports how far one of the batch's tasks has got, for a handler that doesn't decide each task
+     * through {@link #decide}; see {@link Work#progress(double, String)}. A fraction of null reports
+     * only the message.
+     */
+    void progress(Task<T> task, @Nullable Double fraction, @Nullable String message);
+
+    /**
+     * Whether an operator asked one of the batch's tasks to stop, for a handler that doesn't decide
+     * each task through {@link #decide}; see {@link Work#cancelRequested()}. Such a handler isn't
+     * interrupted, since its thread runs other tasks too: it asks.
+     */
+    boolean cancelRequested(Task<T> task);
 
     /**
      * Decides each task in turn. An exception from the decider fails only that task.

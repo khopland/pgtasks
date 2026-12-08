@@ -284,6 +284,7 @@ deciders that wait on a remote call per task.
 | `suspended()` | Waits, out of the way of later tasks under most orderings, until it is released: by an operator (`admin().release(...)`, the endpoint or the dashboard), or by pushing it again with `REPLACE`. | no |
 | `failed(cause)` | Retried with backoff, or dead-lettered when the policy gives up. A cause the policy lists in `notCounting` doesn't count. | yes |
 | `failed(cause, atLeast)` | As `failed(cause)`, retried no sooner than `atLeast`: for an upstream's `Retry-After`. | as `failed(cause)` |
+| `cancelled(reason)` | Done, as an operator's cancel: not retried, nothing downstream. For a handler that stops on [`cancelRequested()`](#long-running-tasks), or drops a task no one needs any more. | — |
 
 A task keeps the first 65,536 characters of an output or filter reason, and the first 8,000 of a
 failure's message (and 4,000 of its stack trace). A task's payload is stored and read whole, a
@@ -299,6 +300,60 @@ handler that runs out of time before any decider starts fails every task.
 Downstream work goes through `task.push(...)` on the task, not through `Tasks`. It is committed
 together with the task's completion, and only if the task succeeds. A handler that calls
 `tasks.push(...)` gets an error saying so, or a warning if it runs in a transaction of its own.
+
+### Long-running tasks
+
+A claim has no lease to renew. A node holds its claims for as long as it heartbeats, so a task can
+run for hours without the engine reclaiming it. The only limit is the topic's `batchDeadline`
+(5 minutes by default). It cancels a handler that runs past it, as above.
+
+If every batch of a topic needs longer, **raise `batchDeadline`** on the topic. That is the right
+fix when runs are long but predictable: a nightly export that takes 40 minutes gets a deadline of
+an hour. `task.extendDeadline(atLeast)` is for a run whose length only the handler knows as it
+goes, such as an import that finds out how many pages it has, while the deadline still stops a
+handler that hangs:
+
+```java
+tasks.eachTask(IMPORT, task -> {
+    List<Page> pages = source.pages(task.payload());
+    for (int i = 0; i < pages.size(); i++) {
+        task.extendDeadline(Duration.ofMinutes(2));     // at least 2 more minutes from now
+        task.progress((double) i / pages.size(), "page " + (i + 1) + "/" + pages.size());
+        if (task.cancelRequested()) {
+            return;                                     // recorded as cancelled, not succeeded
+        }
+        store(pages.get(i));
+    }
+});
+```
+
+- **Deadline.** `extendDeadline` moves the batch's deadline to at least `atLeast` from now, by up
+  to 365 days. It never moves the deadline earlier and does nothing once the deadline has passed.
+  It returns the new deadline; `task.deadline()` reads it. The deadline belongs to the batch, so
+  one task's extension holds the whole batch, which is fine for a long run in a batch of one.
+  `batch.extendDeadline(...)` does the same from a handler that works on the whole batch. The
+  health indicator counts a claim as stuck only once it is past its extended deadline.
+- **Progress.** `task.progress(fraction, message)`, or `task.progress(message)` when there is no
+  fraction, reports how far the task has got. The fraction runs from 0 to 1, and the message keeps
+  its first 1,000 characters. Reports are cheap: the engine keeps only the latest one for each
+  task and writes the reports of every task the node runs at most once a second, in one
+  statement. Operators see the progress in `admin().find(id)`, task searches, the endpoint and the
+  dashboard while the task is active. A new claim starts without it, and a finished task doesn't
+  keep it.
+- **Cancellation.** `admin().cancelRunning(topic, ids)` or `cancelRunning(topic, query)` (the
+  endpoint's and dashboard's cancel) asks running tasks to stop. The node running a task hears
+  this over NOTIFY, or on its next heartbeat if a message is lost. It interrupts the thread that
+  decides the task with `decide` or `decideConcurrently`, and `task.cancelRequested()` returns
+  true. A task asked to stop finishes as `cancelled` whatever its handler returns, unless it was
+  decided before the request reached it; its downstream work is dropped. A handler that ignores
+  the request runs on to its end and is still recorded as cancelled. The other tasks of the batch
+  keep their own decisions. A handler that works on the whole batch is not interrupted and checks
+  `batch.cancelRequested(task)` itself. If the node dies first, the request stays with the task,
+  and the next claim cancels it before its handler runs. Completions are fenced as always: a
+  cancelled completion from a node that lost its claim is refused like any other.
+
+Workers in other languages ([docs/sql.md](sql.md#workers-in-any-language)) don't report progress
+or see requests to stop yet.
 
 ## Waiting for a result
 
@@ -401,8 +456,8 @@ Operators can search a topic's unfinished tasks by identifier, reference, group,
 value and when they were pushed, a page at a time, lowest id first (`engine.admin().tasks(...)`,
 the endpoint and the dashboard; see [operations](operations.md#unfinished-tasks)). A delayed or
 retrying task can be run now, with the attempts it took ([operations](operations.md#running-tasks-now)).
-A task that should never run can be cancelled: it finishes as `cancelled`, unless a node is running it
-([operations](operations.md#cancelling-tasks)).
+A task that should never run can be cancelled: it finishes as `cancelled`. One a node is running is
+asked to stop instead ([long-running tasks](#long-running-tasks), [operations](operations.md#cancelling-tasks)).
 
 ## Searching finished tasks
 

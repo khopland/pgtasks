@@ -25,6 +25,7 @@ import io.github.khopland.pgtasks.Retention;
 import io.github.khopland.pgtasks.admin.FinishedQuery;
 import io.github.khopland.pgtasks.admin.NodeView;
 import io.github.khopland.pgtasks.admin.QueueCounts;
+import io.github.khopland.pgtasks.admin.TaskProgress;
 import io.github.khopland.pgtasks.admin.TaskQuery;
 import io.github.khopland.pgtasks.admin.TaskSearch;
 import io.github.khopland.pgtasks.admin.TaskView;
@@ -216,6 +217,31 @@ public interface TaskStore {
      * how many it marked.
      */
     int noteError(StoreTransaction transaction, int topicId, int nodeId, List<ActiveClaim> claims, String error) throws SQLException;
+
+    /**
+     * Records how far running tasks have got, replacing what each had: only claims this node still
+     * holds active, by node and claim number as in {@link #completeMatching}, and nothing else of
+     * the task changes. The store stamps each report with its own clock. A task's progress belongs
+     * to its claim: a new claim starts without one, and a task that leaves the active state keeps
+     * none in view. Returns how many it recorded.
+     */
+    int recordProgress(StoreTransaction transaction, int nodeId, List<ProgressReport> reports) throws SQLException;
+
+    /**
+     * Asks the matching active tasks to stop, the lowest ids first, and changes nothing else: their
+     * node is told (see {@link #cancelRequests}) and its completion finishes them as
+     * {@link Outcome#CANCELLED}. A request stays with the task until it finishes, so a claim that
+     * ends without finishing it, by its node expiring or by a retry, hands it on to the next one
+     * ({@link ClaimedTask#cancelRequested()}). Only active tasks are taken, whatever states the
+     * query names; one asked before keeps the time it was first asked. Like {@link #revive}, it
+     * skips rows another transaction holds locked.
+     *
+     * @return the ids of the tasks asked, lowest first, those asked before included
+     */
+    List<Long> requestCancel(StoreTransaction transaction, int topicId, TaskQuery query, int limit) throws SQLException;
+
+    /** The tasks this node holds active that an operator asked to stop; see {@link #requestCancel}. */
+    List<Long> cancelRequests(StoreTransaction transaction, int nodeId) throws SQLException;
 
     /**
      * Makes up to {@code limit} due delayed tasks and retries ready, earliest first. Returns how
@@ -1553,6 +1579,7 @@ public interface TaskStore {
         private final @Nullable String previousOutput;
         private final @Nullable Instant expiresAt;
         private final @Nullable String group;
+        private final boolean cancelRequested;
 
         private ClaimedTask(Builder builder) {
             this.id = builder.id;
@@ -1573,6 +1600,7 @@ public interface TaskStore {
             this.previousOutput = builder.previousOutput;
             this.expiresAt = builder.expiresAt;
             this.group = builder.group;
+            this.cancelRequested = builder.cancelRequested;
         }
 
         /** Starts building a {@link ClaimedTask} with its required identity, attempt, claim number and timestamps. */
@@ -1674,6 +1702,15 @@ public interface TaskStore {
             return group;
         }
 
+        /**
+         * Whether an operator asked the task to stop while an earlier claim of it ran, and that run
+         * ended without finishing it, such as with its node: the engine then cancels it without
+         * running it.
+         */
+        public boolean cancelRequested() {
+            return cancelRequested;
+        }
+
         @Override
         public boolean equals(@Nullable Object other) {
             return other instanceof ClaimedTask that
@@ -1694,13 +1731,14 @@ public interface TaskStore {
                 && Objects.equals(firstFailedAt, that.firstFailedAt)
                 && Objects.equals(previousOutput, that.previousOutput)
                 && Objects.equals(expiresAt, that.expiresAt)
-                && Objects.equals(group, that.group);
+                && Objects.equals(group, that.group)
+                && cancelRequested == that.cancelRequested;
         }
 
         @Override
         public int hashCode() {
             return Objects.hash(id, identifier, attempt, claim, priority, payload, payloadType, reference, parentId, rootId,
-                createdAt, claimedAt, headers, failures, firstFailedAt, previousOutput, expiresAt, group);
+                createdAt, claimedAt, headers, failures, firstFailedAt, previousOutput, expiresAt, group, cancelRequested);
         }
 
         @Override
@@ -1709,7 +1747,7 @@ public interface TaskStore {
                 + ", payload=" + payload + ", payloadType=" + payloadType + ", reference=" + reference + ", parentId=" + parentId
                 + ", rootId=" + rootId + ", createdAt=" + createdAt + ", claimedAt=" + claimedAt + ", headers=" + headers
                 + ", failures=" + failures + ", firstFailedAt=" + firstFailedAt + ", previousOutput=" + previousOutput
-                + ", expiresAt=" + expiresAt + ", group=" + group + "]";
+                + ", expiresAt=" + expiresAt + ", group=" + group + ", cancelRequested=" + cancelRequested + "]";
         }
 
         /** Builds a {@link ClaimedTask}. */
@@ -1733,6 +1771,7 @@ public interface TaskStore {
             private @Nullable String previousOutput;
             private @Nullable Instant expiresAt;
             private @Nullable String group;
+            private boolean cancelRequested;
 
             private Builder(long id, String identifier, int attempt, int claim, Instant createdAt, Instant claimedAt) {
                 this.id = id;
@@ -1797,6 +1836,12 @@ public interface TaskStore {
             /** Sets the group the task was pushed in, if any. */
             public Builder group(@Nullable String group) {
                 this.group = group;
+                return this;
+            }
+
+            /** Sets whether an operator asked the task to stop while an earlier claim of it ran. */
+            public Builder cancelRequested(boolean cancelRequested) {
+                this.cancelRequested = cancelRequested;
                 return this;
             }
 
@@ -1906,7 +1951,7 @@ public interface TaskStore {
 
         /**
          * The task leaves the queue with this outcome, which a completion gives only as
-         * {@link Outcome#SUCCEEDED} or {@link Outcome#FILTERED}. When {@link #keepHistory()} is
+         * {@link Outcome#SUCCEEDED}, {@link Outcome#FILTERED} or {@link Outcome#CANCELLED}. When {@link #keepHistory()} is
          * {@code false}, the store deletes the queue row without writing a finished row to history.
          */
         final class Finished implements Resolution {
@@ -1916,8 +1961,8 @@ public interface TaskStore {
             private final boolean keepHistory;
 
             private Finished(Outcome outcome, @Nullable String output, boolean keepHistory) {
-                if (outcome != Outcome.SUCCEEDED && outcome != Outcome.FILTERED) {
-                    throw new IllegalArgumentException("A completion finishes a task as succeeded or filtered, not " + outcome);
+                if (outcome != Outcome.SUCCEEDED && outcome != Outcome.FILTERED && outcome != Outcome.CANCELLED) {
+                    throw new IllegalArgumentException("A completion finishes a task as succeeded, filtered or cancelled, not " + outcome);
                 }
                 this.outcome = outcome;
                 this.output = output;
@@ -1929,12 +1974,12 @@ public interface TaskStore {
                 return new Finished(outcome, output, true);
             }
 
-            /** The outcome, {@link Outcome#SUCCEEDED} or {@link Outcome#FILTERED}. */
+            /** The outcome, {@link Outcome#SUCCEEDED}, {@link Outcome#FILTERED} or {@link Outcome#CANCELLED}. */
             public Outcome outcome() {
                 return outcome;
             }
 
-            /** What a success keeps, or a filter's reason, or null. */
+            /** What a success keeps, or a filter's or cancellation's reason, or null. */
             public @Nullable String output() {
                 return output;
             }
@@ -2047,6 +2092,20 @@ public interface TaskStore {
         SUSPENDED,
         /** Out of attempts; waits for an operator to revive or discard it. */
         DEAD_LETTER
+    }
+
+    /**
+     * How far a running task has got; see {@link #recordProgress}.
+     *
+     * @param claim    the {@linkplain ClaimedTask#claim() claim number} the report is fenced by
+     * @param fraction how much is done, from 0 to 1, or null
+     * @param message  what it is doing, at most {@link TaskProgress#MAX_MESSAGE} characters, or null
+     */
+    record ProgressReport(long taskId, int claim, @Nullable Double fraction, @Nullable String message) {
+        public ProgressReport {
+            TaskProgress.checkFraction(fraction);
+            message = TaskProgress.storable(message);
+        }
     }
 
     /**

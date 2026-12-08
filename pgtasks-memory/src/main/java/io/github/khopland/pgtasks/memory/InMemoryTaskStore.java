@@ -44,6 +44,7 @@ import io.github.khopland.pgtasks.admin.FinishedQuery;
 import io.github.khopland.pgtasks.admin.NodeView;
 import io.github.khopland.pgtasks.admin.QueueCounts;
 import io.github.khopland.pgtasks.admin.QueueState;
+import io.github.khopland.pgtasks.admin.TaskProgress;
 import io.github.khopland.pgtasks.admin.TaskQuery;
 import io.github.khopland.pgtasks.admin.TaskSearch;
 import io.github.khopland.pgtasks.admin.TaskView;
@@ -280,7 +281,7 @@ public final class InMemoryTaskStore implements TaskStore {
             putQueued(memory, new Rows.Queued(id, topicId, task.identifier(), state, task.priority(),
                 state == QueueState.SCHEDULED ? runAt : null, 0, 0, null, null, task.dedupKey(), 0, null, 0,
                 task.reference(), task.payload(), task.payloadType(), task.parentId(), task.rootId(), task.headers(), null, now, expiresAt,
-                task.group()));
+                task.group(), null, null));
             queuedIdentifiers.add(task.identifier());
             results.add(new Pushed(task.identifier(), Pushed.Status.QUEUED, id));
         }
@@ -416,6 +417,7 @@ public final class InMemoryTaskStore implements TaskStore {
                 .previousOutput(previousOutput)
                 .expiresAt(row.expiresAt())
                 .group(row.group())
+                .cancelRequested(row.cancelRequestedAt() != null)
                 .build());
         }
         return claimed.isEmpty() && cursor == null ? Claim.EMPTY : new Claim(claimed, cursor, moreGroups);
@@ -1138,6 +1140,51 @@ public final class InMemoryTaskStore implements TaskStore {
     }
 
     @Override
+    public List<Long> requestCancel(StoreTransaction transaction, int topicId, TaskQuery query, int limit) {
+        MemoryTransaction memory = memory(transaction);
+        List<Rows.Queued> running = unfinished(topicId, query, EnumSet.of(QueueState.ACTIVE), limit);
+        Instant now = now();
+        for (Rows.Queued row : running) {
+            if (row.cancelRequestedAt() == null) {
+                memory.put(queue, row.taskId(), row.withCancelRequestedAt(now));
+            }
+        }
+        return running.stream().map(Rows.Queued::taskId).toList();
+    }
+
+    @Override
+    public List<Long> cancelRequests(StoreTransaction transaction, int nodeId) {
+        memory(transaction);
+        return queue.values().stream()
+            .filter(row -> row.state() == QueueState.ACTIVE && Objects.equals(row.nodeId(), nodeId) && row.cancelRequestedAt() != null)
+            .map(Rows.Queued::taskId)
+            .sorted()
+            .toList();
+    }
+
+    @Override
+    public int recordProgress(StoreTransaction transaction, int nodeId, List<ProgressReport> reports) {
+        MemoryTransaction memory = memory(transaction);
+        Set<Long> unique = new HashSet<>();
+        for (ProgressReport report : reports) {
+            if (!unique.add(report.taskId())) {
+                throw new IllegalArgumentException("Task " + report.taskId() + " is reported twice");
+            }
+        }
+        Instant now = now();
+        int recorded = 0;
+        for (ProgressReport report : reports) {
+            Rows.Queued row = queue.get(report.taskId());
+            if (row == null || row.state() != QueueState.ACTIVE || row.claims() != report.claim() || !Objects.equals(row.nodeId(), nodeId)) {
+                continue;
+            }
+            memory.put(queue, row.taskId(), row.withProgress(new TaskProgress(report.fraction(), report.message(), now)));
+            recorded++;
+        }
+        return recorded;
+    }
+
+    @Override
     public List<Long> runNow(StoreTransaction transaction, int topicId, TaskQuery query, int limit) {
         MemoryTransaction memory = memory(transaction);
         List<Rows.Queued> due = unfinished(topicId, query, EnumSet.of(QueueState.SCHEDULED, QueueState.RETRYING), limit);
@@ -1264,6 +1311,8 @@ public final class InMemoryTaskStore implements TaskStore {
             .headers(row.headers())
             .expiresAt(row.expiresAt())
             .group(row.group())
+            .progress(row.state() == QueueState.ACTIVE ? row.progress() : null)
+            .cancelRequestedAt(row.cancelRequestedAt())
             .build();
     }
 

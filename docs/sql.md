@@ -175,7 +175,8 @@ a topic that got ready tasks, and claim on each notification, and also every few
 notification is only a hint.
 
 **Limits:** a SQL claim knows nothing of a JVM topic's settings: it has no SINGULAR orderings, no
-fairness groups or caps, and no circuit breaker or rate limit. Give a topic either JVM handlers or
+fairness groups or caps, and no circuit breaker or rate limit. A SQL worker can't report progress
+or see an operator's request to stop a task it runs ([long-running tasks](concepts.md#long-running-tasks)). Give a topic either JVM handlers or
 SQL workers, not both. Retention, counts for the dashboard and the purge of history still need a
 JVM node's housekeeping; without one, history is kept until you delete it.
 
