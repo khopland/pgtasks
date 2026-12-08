@@ -400,9 +400,8 @@ final class CircuitBreakerTest {
 
             await("both nodes observe the cluster breaker open", Duration.ofSeconds(5),
                 () -> breakerA.isOpen(WORK) && breakerB.isOpen(WORK));
-            // Let any in-flight batches finish.
-            TaskTester.of(nodeA).awaitIdle();
-            TaskTester.of(nodeB).awaitIdle();
+            // Let any in-flight batches finish, on both nodes at once: a tester waits only for its own engines.
+            TaskTester.of(nodeA, nodeB).awaitIdle();
 
             // A newly started node loads the already-open cluster breaker on startup.
             nodeC = TaskEngine.builder()
@@ -423,8 +422,10 @@ final class CircuitBreakerTest {
             assertThat(breakerB.close(WORK)).isTrue();
             await("all nodes close after manual cluster close", Duration.ofSeconds(5),
                 () -> !breakerA.isOpen(WORK) && !breakerB.isOpen(WORK) && !breakerC.isOpen(WORK));
-            TaskTester.of(nodeA).drain(WORK);
-            assertThat(TaskTester.of(nodeA).counts(WORK).total()).isZero();
+            // Every node drains: a tester of node A alone returned while node B or C still had a
+            // task active, and counted it.
+            TaskTester cluster = TaskTester.of(nodeA, nodeB, nodeC);
+            assertThat(cluster.drain(WORK).total()).isZero();
         } finally {
             if (nodeC != null) {
                 nodeC.close();
