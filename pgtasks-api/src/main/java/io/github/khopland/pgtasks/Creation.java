@@ -235,12 +235,16 @@ public final class Creation<T> {
         return new Creation<>(identifier, payload, reference, delay, suspended, priority, dedupKey, headers, runAt, ttl, expiresAt, group);
     }
 
-    /** Adds a header, or replaces the one with this name. */
+    /**
+     * Adds a header, or replaces the one with this name. Names starting with {@code pgtasks-} or
+     * {@code pgtasks.} are reserved for pgtasks and its extensions, such as {@value #AWAITED}: one
+     * set by hand may change how the task is handled, now or in a later release.
+     */
     public Creation<T> withHeader(String name, String value) {
         return withHeaders(Map.of(name, value));
     }
 
-    /** Adds these headers, replacing any with the same names. */
+    /** Adds these headers, replacing any with the same names; see {@link #withHeader} for the reserved names. */
     public Creation<T> withHeaders(Map<String, String> headers) {
         Map<String, String> merged = new LinkedHashMap<>(this.headers);
         merged.putAll(Headers.copy(headers));

@@ -47,8 +47,23 @@ Headers are names and values stored with the task and given back on `task.header
 `task.header(name)`. Observers add their own when the task is pushed: the tracer's propagation
 headers, and the MDC keys named in `pgtasks.mdc-headers`, such as a correlation id (see
 [operations](operations.md#tracing-and-correlation)). A creation's own headers win over theirs. The
-reference is one indexed value to look a task up by; headers are context that travels with it. The
-store indexes identifiers, references and dedup keys, so each is at most 2,048 bytes of UTF-8
+reference is one indexed value to look a task up by; headers are context that travels with it.
+
+Header names starting with `pgtasks-` or `pgtasks.` are reserved for pgtasks and its extensions.
+These are in use today:
+
+| Header | Set by |
+|---|---|
+| `pgtasks-awaited` | `Creation.awaited()`: the task's completion sends a message on the engine's `result` channel |
+| `pgtasks-table`, `pgtasks-operation` | a `pgtasks.create_trigger` trigger: the table and the operation behind the task |
+| `pgtasks-feed-replay` | feeds: the replay that pushed the task again |
+| `pgtasks-flow-*` | workflows: a driver task's start, signal and cancel |
+| `pgtasks.fanin.barrier` | `FanIn.batch`: the barrier the task belongs to |
+
+Setting one of these by hand may change how the task is handled, and later releases may add more
+with the same prefixes, so keep your own headers outside them.
+
+The store indexes identifiers, references and dedup keys, so each is at most 2,048 bytes of UTF-8
 (`Creation.MAX_KEY_BYTES`); a creation with a longer one fails where it is made. Key a task by a
 hash of anything longer.
 

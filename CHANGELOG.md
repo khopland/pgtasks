@@ -134,6 +134,9 @@ applies itself.
 - `Tasks` has two new methods, `pushAndAwait(topic, creation, timeout)` and `result(taskId)`, so a
   `Tasks` implemented outside pgtasks must add them.
 - `result` is one of the engine's channels now, so an extension can't register a channel of that name.
+- Header names starting with `pgtasks-` or `pgtasks.` are now documented as reserved for pgtasks
+  and its extensions (`Creation.withHeader`, [docs/concepts.md](docs/concepts.md#tasks-and-identifiers)).
+  Setting one by hand may change how a task is handled. Nothing enforces this.
 
 ## [0.4.0] - 2026-12-07
 

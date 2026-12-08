@@ -127,6 +127,11 @@ what the handler talks to, `TASK_FAULT` for the task's own (a failure the retry 
 dead-letters at once, an undecodable payload, a task out of attempts). A breaker counts the first
 and leaves the second out. Tasks handed back without running, as on a stop, aren't reported.
 
+An extension that marks tasks with headers names them `pgtasks-<extension>-…`, as feeds
+(`pgtasks-feed-replay`) and workflows (`pgtasks-flow-start`) do. Names starting with `pgtasks-` or
+`pgtasks.` are reserved for pgtasks and its extensions, so application headers don't clash with
+them.
+
 ## Push and completion hooks
 
 The other hooks run before a claim or after a commit. These two run inside the engine's own
