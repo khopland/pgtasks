@@ -47,8 +47,23 @@ Headers are names and values stored with the task and given back on `task.header
 `task.header(name)`. Observers add their own when the task is pushed: the tracer's propagation
 headers, and the MDC keys named in `pgtasks.mdc-headers`, such as a correlation id (see
 [operations](operations.md#tracing-and-correlation)). A creation's own headers win over theirs. The
-reference is one indexed value to look a task up by; headers are context that travels with it. The
-store indexes identifiers, references and dedup keys, so each is at most 2,048 bytes of UTF-8
+reference is one indexed value to look a task up by; headers are context that travels with it.
+
+Header names starting with `pgtasks-` or `pgtasks.` are reserved for pgtasks and its extensions.
+These are in use today:
+
+| Header | Set by |
+|---|---|
+| `pgtasks-awaited` | `Creation.awaited()`: the task's completion sends a message on the engine's `result` channel |
+| `pgtasks-table`, `pgtasks-operation` | a `pgtasks.create_trigger` trigger: the table and the operation behind the task |
+| `pgtasks-feed-replay` | feeds: the replay that pushed the task again |
+| `pgtasks-flow-*` | workflows: a driver task's start, signal and cancel |
+| `pgtasks.fanin.barrier` | `FanIn.batch`: the barrier the task belongs to |
+
+Setting one of these by hand may change how the task is handled, and later releases may add more
+with the same prefixes, so keep your own headers outside them.
+
+The store indexes identifiers, references and dedup keys, so each is at most 2,048 bytes of UTF-8
 (`Creation.MAX_KEY_BYTES`); a creation with a longer one fails where it is made. Key a task by a
 hash of anything longer.
 
@@ -282,6 +297,40 @@ handler that runs out of time before any decider starts fails every task.
 Downstream work goes through `task.push(...)` on the task, not through `Tasks`. It is committed
 together with the task's completion, and only if the task succeeds. A handler that calls
 `tasks.push(...)` gets an error saying so, or a warning if it runs in a transaction of its own.
+
+## Waiting for a result
+
+`tasks.pushAndAwait(topic, identifier, payload, timeout)` pushes a task in a transaction of its own
+and blocks until it finishes on whichever node runs it. It returns the handler's output
+(`Decision.success(output)`), or null for no output or a filtered task. A retry, a delay or a
+suspension keeps it waiting. A dead letter, a cancel, a discard or an expiry throws
+`TaskFailedException`, which carries the task as it ended. A timeout throws `TimeoutException`,
+and the task still runs.
+
+```java
+String receipt = tasks.pushAndAwait(INVOICES, invoice.id(), invoice, Duration.ofSeconds(30));
+```
+
+To push in your own transaction, mark the creation `awaited()` and wait once it has committed.
+`tasks.result(id)` returns a future of the task's `TaskView` (outcome, output, error):
+
+```java
+Pushed pushed = tasks.push(INVOICES, Insertion.APPEND, Creation.of(invoice.id(), invoice).awaited());
+// after the commit:
+TaskView done = tasks.result(pushed.id()).get(30, TimeUnit.SECONDS);
+```
+
+The completion of an `awaited()` task sends its id on the engine's `result` channel, a `NOTIFY` at
+its commit, so a waiter on any node hears at once. Only awaited tasks send it, so other completions
+cost nothing extra. Every node also looks at its waiters' tasks on each heartbeat, which catches a
+lost message and a task that ends another way: cancelled by an operator, expired, or
+dead-lettered after its completion failed. `result(id)` works for a task pushed without
+`awaited()` too, and hears of it at the next heartbeat.
+
+Waiting needs the engine running on the node that waits, since that node must listen for results.
+A node that only pushes (`prepare()` without `start()`, or the starter's `pgtasks.enabled=false`)
+gets an `IllegalStateException`. Don't call it from a handler for a task on its own topic: the wait
+holds one of the topic's slots, and the task it waits for may need that slot.
 
 ## Retries and dead letters
 

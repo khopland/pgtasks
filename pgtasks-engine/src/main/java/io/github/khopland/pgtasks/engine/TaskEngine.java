@@ -115,7 +115,7 @@ public final class TaskEngine implements AutoCloseable {
     private final Map<String, OperatorView> views = new LinkedHashMap<>();
     /** The builder's observers, and those installed extensions add. */
     private TaskObserver observer;
-    /** Each extension channel's reloads, run soon on a message, a reconnect or a heartbeat. */
+    /** Each channel's reloads, the engine's {@value TaskResults#CHANNEL} and the extensions', run soon on a message, a reconnect or a heartbeat. */
     private final Map<String, List<ChannelReload>> channels = new LinkedHashMap<>();
     /** Each extension's data reloads, by extension name, run soon on a changed entry, a reconnect or a heartbeat. */
     private final Map<String, List<ChannelReload>> dataReloads = new LinkedHashMap<>();
@@ -136,11 +136,13 @@ public final class TaskEngine implements AutoCloseable {
         this.directory = new TopicDirectory(store);
         this.admin = new TaskAdmin(this, store);
         this.observer = settings.observer();
+        TaskResults results = new TaskResults(store, () -> started);
+        channels.put(TaskResults.CHANNEL, new ArrayList<>(List.of(ChannelReload.onChannel(TaskResults.CHANNEL, results::reload))));
         this.tasks = new DefaultTasks(store, directory, codecs, settings.codecs(), settings.transactions(), this::wakeById, observer,
             topicName -> {
                 Topic<?> topic = topicsByName.get(topicName);
                 return topic == null || topic.settings().keepsHistory(Outcome.REDUNDANT);
-            }, settings.maxPayloadLength());
+            }, settings.maxPayloadLength(), results);
     }
 
     /** Builds an engine from configurers, with defaults for everything they don't set. */
@@ -886,7 +888,7 @@ public final class TaskEngine implements AutoCloseable {
     private static final String JOB_CHANNEL = "job";
 
     /** The engine's own channels, which extensions' channels can't be named. */
-    private static final List<String> RESERVED_CHANNELS = List.of("ready", Notifier.TOPIC, JOB_CHANNEL, StoredData.CHANNEL);
+    private static final List<String> RESERVED_CHANNELS = List.of("ready", Notifier.TOPIC, JOB_CHANNEL, StoredData.CHANNEL, TaskResults.CHANNEL);
 
     /** Every channel and data reload of the installed extensions. */
     private List<ChannelReload> reloads() {

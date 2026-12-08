@@ -2,7 +2,7 @@ package io.github.khopland.pgtasks.flow;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -10,7 +10,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 
 import io.github.khopland.pgtasks.Creation;
 import io.github.khopland.pgtasks.Decision;
@@ -18,6 +17,7 @@ import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.TopicRef;
 import io.github.khopland.pgtasks.Work;
 import io.github.khopland.pgtasks.admin.TaskQuery;
+import io.github.khopland.pgtasks.engine.extension.Awaiters;
 import io.github.khopland.pgtasks.engine.extension.ExtensionContext;
 import io.github.khopland.pgtasks.spi.StoreTransaction;
 
@@ -38,7 +38,7 @@ final class FlowRunner {
     private volatile @Nullable FlowStore store;
     private volatile ExtensionContext.@Nullable Channel channel;
     /** Who awaits which run, by {@code <workflow>/<key>}. */
-    private final Map<String, List<CompletableFuture<RunView>>> awaiting = new ConcurrentHashMap<>();
+    private final Awaiters<String, RunView> awaiters = new Awaiters<>(this::finishedRuns);
     /** Crashes a test asked for, by {@code <workflow>/<key>}: after how many checkpoints of the run's first activation. */
     private final Map<String, Integer> crashes = new ConcurrentHashMap<>();
 
@@ -496,46 +496,27 @@ final class FlowRunner {
 
     /** A future that completes with the run once it has finished. */
     CompletableFuture<RunView> finished(String workflow, String key) {
-        CompletableFuture<RunView> future = new CompletableFuture<>();
-        String id = id(workflow, key);
-        awaiting.computeIfAbsent(id, ignored -> new CopyOnWriteArrayList<>()).add(future);
-        var _ = future.whenComplete((run, failure) -> awaiting.computeIfPresent(id, (ignored, futures) -> {
-            futures.removeIf(each -> isSame(each, future));
-            return futures.isEmpty() ? null : futures;
-        }));
-        look(Set.of(id));
-        return future;
-    }
-
-    @SuppressWarnings("ReferenceEquality") // this future, not an equal one: futures have no equality of their own
-    private static boolean isSame(CompletableFuture<RunView> one, CompletableFuture<RunView> other) {
-        return one == other;
+        return awaiters.await(id(workflow, key));
     }
 
     /** The channel's reload: runs that finished, or anything may have, when told nothing in particular. */
     void reload(Set<String> payloads) {
-        if (!awaiting.isEmpty()) {
-            look(payloads.isEmpty() || payloads.contains("") ? Set.copyOf(awaiting.keySet()) : payloads);
+        if (payloads.isEmpty() || payloads.contains("")) {
+            awaiters.lookAll();
+        } else {
+            awaiters.look(payloads);
         }
     }
 
-    private void look(Set<String> ids) {
-        List<String> wanted = new ArrayList<>(ids.stream().filter(awaiting::containsKey).toList());
-        for (String id : wanted) {
+    /** Those of the runs, by {@code <workflow>/<key>}, that have finished. */
+    private Map<String, RunView> finishedRuns(Set<String> ids) {
+        Map<String, RunView> finished = new HashMap<>();
+        for (String id : ids) {
             int slash = id.indexOf('/');
-            Optional<RunView> run;
-            try {
-                run = find(id.substring(0, slash), id.substring(slash + 1));
-            } catch (RuntimeException e) {
-                LOGGER.debug("Couldn't look at run {} for its awaiters; looking again on the next heartbeat", id, e);
-                continue;
-            }
-            run.filter(found -> found.status().finished()).ifPresent(found -> {
-                List<CompletableFuture<RunView>> futures = awaiting.get(id);
-                if (futures != null) {
-                    futures.forEach(future -> future.complete(found));
-                }
-            });
+            find(id.substring(0, slash), id.substring(slash + 1))
+                .filter(found -> found.status().finished())
+                .ifPresent(found -> finished.put(id, found));
         }
+        return finished;
     }
 }

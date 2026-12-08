@@ -22,6 +22,9 @@ public final class Creation<T> {
      */
     public static final int MAX_KEY_BYTES = 2048;
 
+    /** The header {@link #awaited()} sets. */
+    public static final String AWAITED = "pgtasks-awaited";
+
     private final String identifier;
     private final @Nullable T payload;
     private final @Nullable String reference;
@@ -232,16 +235,34 @@ public final class Creation<T> {
         return new Creation<>(identifier, payload, reference, delay, suspended, priority, dedupKey, headers, runAt, ttl, expiresAt, group);
     }
 
-    /** Adds a header, or replaces the one with this name. */
+    /**
+     * Adds a header, or replaces the one with this name. Names starting with {@code pgtasks-} or
+     * {@code pgtasks.} are reserved for pgtasks and its extensions, such as {@value #AWAITED}: one
+     * set by hand may change how the task is handled, now or in a later release.
+     */
     public Creation<T> withHeader(String name, String value) {
         return withHeaders(Map.of(name, value));
     }
 
-    /** Adds these headers, replacing any with the same names. */
+    /** Adds these headers, replacing any with the same names; see {@link #withHeader} for the reserved names. */
     public Creation<T> withHeaders(Map<String, String> headers) {
         Map<String, String> merged = new LinkedHashMap<>(this.headers);
         merged.putAll(Headers.copy(headers));
         return new Creation<>(identifier, payload, reference, delay, suspended, priority, dedupKey, merged, runAt, ttl, expiresAt, group);
+    }
+
+    /**
+     * Has the task say when it finishes, so that {@link Tasks#result} on any node hears it at once,
+     * not at that node's next heartbeat. {@link Tasks#pushAndAwait} sets it; set it on a task you
+     * push in your own transaction to await it once that commits. It is the header {@value #AWAITED}.
+     */
+    public Creation<T> awaited() {
+        return withHeader(AWAITED, "true");
+    }
+
+    /** Whether the task says when it finishes; see {@link #awaited()}. */
+    public boolean isAwaited() {
+        return headers.containsKey(AWAITED);
     }
 
     @Override

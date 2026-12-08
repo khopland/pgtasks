@@ -497,6 +497,9 @@
             <excludes>
               <!-- The Actuator read operation takes a view row's key. -->
               <exclude>io.github.khopland.pgtasks.spring.TaskEndpoint#readPart(java.lang.String,java.lang.String,java.lang.String,java.lang.Long,java.lang.Integer,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String,org.springframework.boot.actuate.endpoint.SecurityContext)</exclude>
+              <!-- Tasks gains pushAndAwait and result(id). -->
+              <exclude>io.github.khopland.pgtasks.Tasks#pushAndAwait(io.github.khopland.pgtasks.TopicRef,io.github.khopland.pgtasks.Creation,java.time.Duration)</exclude>
+              <exclude>io.github.khopland.pgtasks.Tasks#result(long)</exclude>
             </excludes>
             <!-- Methods added to interfaces only the engine implements aren't breaks; see the script. -->
             <postAnalysisScript>${maven.multiModuleProjectDirectory}/pgtasks-parent/japicmp-engine-implemented.groovy</postAnalysisScript>
