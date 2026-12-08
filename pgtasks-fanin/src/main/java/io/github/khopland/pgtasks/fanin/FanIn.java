@@ -68,13 +68,38 @@ import org.slf4j.LoggerFactory;
 public final class FanIn implements Extension {
 
     /** Header naming the barrier key when pushing a fan-out batch. */
-    public static final String BARRIER_HEADER = "pgtasks.fanin.barrier";
+    public static final String BARRIER_HEADER = "pgtasks-fanin-barrier";
 
     /** Header giving the total expected child count when opening a barrier via a push. */
-    public static final String EXPECTED_HEADER = "pgtasks.fanin.expected";
+    public static final String EXPECTED_HEADER = "pgtasks-fanin-expected";
 
     /** Optional header naming a specific rule when multiple rules watch the same child topic. */
-    public static final String RULE_HEADER = "pgtasks.fanin.rule";
+    public static final String RULE_HEADER = "pgtasks-fanin-rule";
+
+    /**
+     * The name a header had up to 0.4.0. Still read, so tasks pushed before an upgrade join their
+     * barriers, and still written by {@link #batch}, so nodes not yet upgraded in a rolling upgrade
+     * see the children that upgraded nodes push. Both go in the release after next.
+     */
+    private static String legacy(String name) {
+        return switch (name) {
+            case BARRIER_HEADER -> "pgtasks.fanin.barrier";
+            case EXPECTED_HEADER -> "pgtasks.fanin.expected";
+            case RULE_HEADER -> "pgtasks.fanin.rule";
+            default -> throw new IllegalArgumentException("Not a fan-in header: " + name);
+        };
+    }
+
+    /** A header by its name, or by the name it had up to 0.4.0. */
+    static @Nullable String header(Map<String, String> headers, String name) {
+        String value = headers.get(name);
+        return value != null ? value : headers.get(legacy(name));
+    }
+
+    /** Sets a header under its name and, for nodes not yet upgraded, under the name it had up to 0.4.0. */
+    private static <P> Creation<P> withHeader(Creation<P> creation, String name, String value) {
+        return creation.withHeader(name, value).withHeader(legacy(name), value);
+    }
 
     private static final Pattern RULE_NAME = Pattern.compile("[a-zA-Z0-9._-]+");
     private static final String BARRIER_PREFIX = "b/";
@@ -141,10 +166,10 @@ public final class FanIn implements Extension {
         List<Creation<P>> result = new ArrayList<>(items.size());
         String expected = Integer.toString(items.size());
         for (int i = 0; i < items.size(); i++) {
-            Creation<P> creation = Objects.requireNonNull(mapper.apply(items.get(i), i), "mapper returned null")
-                .withHeader(BARRIER_HEADER, barrierKey);
+            Creation<P> creation = withHeader(Objects.requireNonNull(mapper.apply(items.get(i), i), "mapper returned null"),
+                BARRIER_HEADER, barrierKey);
             if (i == 0) {
-                creation = creation.withHeader(EXPECTED_HEADER, expected);
+                creation = withHeader(creation, EXPECTED_HEADER, expected);
             }
             result.add(creation);
         }
@@ -325,7 +350,7 @@ public final class FanIn implements Extension {
     /** A join rule's options; see {@link Builder#join(String, TopicRef, TopicRef, Function, Consumer)}. */
     public static final class JoinOptions {
 
-        private Function<BatchListener.Completed, @Nullable String> barrierKeyOf = completed -> completed.headers().get(BARRIER_HEADER);
+        private Function<BatchListener.Completed, @Nullable String> barrierKeyOf = completed -> header(completed.headers(), BARRIER_HEADER);
         private FailurePolicy policy = FailurePolicy.countTerminal();
 
         private JoinOptions() {
@@ -414,8 +439,8 @@ public final class FanIn implements Extension {
                 return;
             }
             for (Creation<?> creation : push.tasks()) {
-                String barrierKey = creation.headers().get(BARRIER_HEADER);
-                String expectedRaw = creation.headers().get(EXPECTED_HEADER);
+                String barrierKey = header(creation.headers(), BARRIER_HEADER);
+                String expectedRaw = header(creation.headers(), EXPECTED_HEADER);
                 if (barrierKey == null || expectedRaw == null) {
                     continue;
                 }
@@ -424,7 +449,7 @@ public final class FanIn implements Extension {
                 if (expected < 1) {
                     throw new IllegalArgumentException(EXPECTED_HEADER + " must be at least 1, not " + expected);
                 }
-                String requestedRule = creation.headers().get(RULE_HEADER);
+                String requestedRule = header(creation.headers(), RULE_HEADER);
                 for (Rule<?> rule : rules) {
                     if (requestedRule == null || requestedRule.equals(rule.name())) {
                         openBarrier(push.transaction(), rule, barrierKey, expected);
