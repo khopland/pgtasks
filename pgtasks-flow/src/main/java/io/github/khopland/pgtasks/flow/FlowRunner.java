@@ -323,14 +323,19 @@ final class FlowRunner {
 
     // --- what operators do
 
-    /** The payload type of a signal an operator typed: text in the format of the signal's codec, not yet stored as the codec stores it. */
+    /**
+     * The payload type of a signal an operator typed: text in the format of the signal's codec, kept
+     * as the engine's codec for strings stores text (encrypted, if it encrypts), until the run takes
+     * it and journals it as the signal's own codec stores such text.
+     */
     static final String OPERATOR_SIGNAL = "operator";
 
     /** Sends a run a signal an operator typed: its payload as the signal's codec reads it, such as JSON. */
     void signal(RunView run, String name, String payload, @Nullable String dedupKey) {
         SignalRef.of(name, String.class);
         context.transact("Signalling run " + run.runId(), transaction -> {
-            store().signal(transaction, run.workflow(), run.runKey(), name, payload, OPERATOR_SIGNAL, dedupKey, now());
+            String stored = PayloadContext.of("flow." + run.workflow(), run.runKey()).call(() -> context.codec(String.class).encodeText(payload));
+            store().signal(transaction, run.workflow(), run.runKey(), name, stored, OPERATOR_SIGNAL, dedupKey, now());
             wake(transaction, run.workflow(), run.runKey());
             return null;
         });

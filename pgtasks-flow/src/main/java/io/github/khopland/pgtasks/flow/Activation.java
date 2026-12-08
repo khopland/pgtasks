@@ -481,8 +481,9 @@ final class Activation implements Flow {
             if (!FlowRunner.OPERATOR_SIGNAL.equals(received.payloadType())) {
                 return received;
             }
-            String text = PayloadContext.of("flow." + run.workflow(), run.runKey())
-                .call(() -> runner.context().codec(signal.type()).encodeText(received.payload()));
+            ExtensionContext context = runner.context();
+            String typed = context.codec(String.class).decode(received.payload());
+            String text = PayloadContext.of("flow." + run.workflow(), run.runKey()).call(() -> context.codec(signal.type()).encodeText(typed));
             return new FlowStore.Signal(text, received.payloadType());
         };
     }
