@@ -26,6 +26,7 @@ import io.github.khopland.pgtasks.admin.FinishedQuery;
 import io.github.khopland.pgtasks.admin.NodeView;
 import io.github.khopland.pgtasks.admin.QueueCounts;
 import io.github.khopland.pgtasks.admin.QueueState;
+import io.github.khopland.pgtasks.admin.TaskProgress;
 import io.github.khopland.pgtasks.admin.TaskQuery;
 import io.github.khopland.pgtasks.admin.TaskSearch;
 import io.github.khopland.pgtasks.admin.TaskView;
@@ -477,7 +478,11 @@ public final class OperatorApi {
                 switch (action) {
                     case "release" -> out.put("released", engine.admin().release(name, query));
                     case "run-now" -> out.put("madeReady", engine.admin().runNow(name, query));
-                    default -> out.put("cancelled", engine.admin().cancel(name, query));
+                    default -> {
+                        // The tasks waiting are taken out of the queue; those running are asked to stop.
+                        out.put("cancelled", engine.admin().cancel(name, query));
+                        out.put("cancelling", engine.admin().cancelRunning(name, query));
+                    }
                 }
             }
             case "pause" -> out.put("paused", engine.admin().pause(name));
@@ -1155,6 +1160,17 @@ public final class OperatorApi {
         task.put("firstFailedAt", text(view.firstFailedAt()));
         task.put("createdAt", text(view.createdAt()));
         task.put("completedAt", text(view.completedAt()));
+        TaskProgress progress = view.progress();
+        if (progress == null) {
+            task.put("progress", null);
+        } else {
+            Map<String, Object> reported = new LinkedHashMap<>();
+            reported.put("fraction", progress.fraction());
+            reported.put("message", shown || progress.message() == null ? progress.message() : HIDDEN);
+            reported.put("reportedAt", text(progress.reportedAt()));
+            task.put("progress", reported);
+        }
+        task.put("cancelRequestedAt", text(view.cancelRequestedAt()));
         Map<String, String> headers = new TreeMap<>();
         view.headers().forEach((name, value) -> headers.put(name, shown ? value : HIDDEN));
         task.put("headers", headers);

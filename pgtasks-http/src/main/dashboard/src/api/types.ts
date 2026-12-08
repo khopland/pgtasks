@@ -157,6 +157,13 @@ export interface Overview {
 }
 
 export type QueueState = "scheduled" | "retrying" | "ready" | "active" | "suspended" | "dead_letter";
+export interface TaskProgress {
+  /** From 0 to 1, or null if the handler gave only a message. */
+  fraction: number | null;
+  message: string | null;
+  reportedAt: string;
+}
+
 export type Outcome = "succeeded" | "filtered" | "failed" | "redundant" | "cancelled" | "expired";
 
 export interface StoredError {
@@ -190,6 +197,10 @@ export interface Task {
   firstFailedAt: string | null;
   createdAt: string | null;
   completedAt: string | null;
+  /** How far the running task's handler says it has got; null unless it runs and reported. */
+  progress?: TaskProgress | null;
+  /** When an operator asked the running task to stop. */
+  cancelRequestedAt?: string | null;
   headers: Record<string, string>;
 }
 

@@ -41,7 +41,8 @@ import org.springframework.boot.actuate.endpoint.web.annotation.WebEndpoint;
  *                                                        "failedFrom": "...", "failedUntil": "..."}; or {"all": "true"}
  * POST   /actuator/tasks/topics/{topic}/release            suspended tasks: {"ids": "1,2"}; or {"identifier": "order-7"}; or {"group": "tenant-a"}; or {"all": "true"}
  * POST   /actuator/tasks/topics/{topic}/run-now            delayed and retrying tasks: {"ids": "1,2"}; or {"identifier": "order-7"}; or {"group": "tenant-a"}; or {"all": "true"}
- * POST   /actuator/tasks/topics/{topic}/cancel             unfinished tasks but active ones: {"ids": "1,2"}; or {"identifier": "order-7"}; or {"group": "tenant-a"}; or {"all": "true"}
+ * POST   /actuator/tasks/topics/{topic}/cancel             unfinished tasks, and running ones asked to stop: {"ids": "1,2"}; or {"identifier": "order-7"};
+ *                                                        or {"group": "tenant-a"}; or {"all": "true"}
  * POST   /actuator/tasks/topics/{topic}/pause              no node claims from it until it is resumed: {}
  * POST   /actuator/tasks/topics/{topic}/resume             every node claims from it again: {}
  * POST   /actuator/tasks/topics/{topic}/purge              {"outcome": "succeeded", "before": "2026-01-01T00:00:00Z"}

@@ -89,16 +89,23 @@ export function useOperations() {
       result => result.madeReady ? `${plural(result.madeReady, "task")} ready to run now.` : "Nothing waited for a time any more.",
       "Run now failed"),
 
-    cancel: async (topic: string, ids: number[]) => {
+    cancel: async (topic: string, ids: number[], running = false) => {
+      const one = ids.length === 1;
       const result = await confirm({
-        title: ids.length === 1 ? `Cancel task #${ids[0]}` : `Cancel ${plural(ids.length, "task")}`,
-        message: <>Take {ids.length === 1 ? "it" : "them"} out of the queue of <strong>{topic}</strong>. A cancelled task finishes as cancelled and never runs; this can't be undone.</>,
-        action: "Cancel task",
+        title: running ? (one ? `Stop and cancel task #${ids[0]}` : `Stop and cancel ${plural(ids.length, "task")}`)
+          : one ? `Cancel task #${ids[0]}` : `Cancel ${plural(ids.length, "task")}`,
+        message: running
+          ? <>Ask {one ? "it" : "them"} to stop. The node running {one ? "it" : "them"} in <strong>{topic}</strong> interrupts the handler, and the task finishes as cancelled once the handler returns, with nothing downstream; this can't be undone.</>
+          : <>Take {one ? "it" : "them"} out of the queue of <strong>{topic}</strong>. A cancelled task finishes as cancelled and never runs; a running one is asked to stop. This can't be undone.</>,
+        action: running ? "Stop and cancel" : "Cancel task",
         danger: true,
-        run: () => api<{ cancelled: number }>("cancel", { params: { topic }, body: { ids: ids.join(",") } }),
+        run: () => api<{ cancelled: number; cancelling?: number }>("cancel", { params: { topic }, body: { ids: ids.join(",") } }),
       });
-      return confirmed(result, value => value.cancelled ? `Cancelled ${plural(value.cancelled, "task")}.` : "Not cancelled: it is running or finished.",
-        result && !result.cancelled ? "bad" : "ok");
+      return confirmed(result, value => {
+        const stopping = value.cancelling ?? 0;
+        if (!value.cancelled && !stopping) return "Not cancelled: it has finished.";
+        return [value.cancelled ? `Cancelled ${plural(value.cancelled, "task")}.` : "", stopping ? `Asked ${plural(stopping, "running task")} to stop.` : ""].filter(Boolean).join(" ");
+      }, result && !result.cancelled && !result.cancelling ? "bad" : "ok");
     },
 
     pause: async (topic: string) => confirmed(await confirm({

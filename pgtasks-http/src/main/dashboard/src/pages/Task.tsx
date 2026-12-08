@@ -6,6 +6,7 @@ import type { Task } from "../api/types";
 import { CodeBlock } from "../components/Code";
 import { Icon } from "../components/Icon";
 import { Menu, type MenuItem } from "../components/Menu";
+import { ProgressBar } from "../components/Progress";
 import { Table } from "../components/Table";
 import { When } from "../components/Time";
 import { Card, cx, Empty, Kv, Loading, Notice, PageHeader, StateBadge, Value } from "../components/ui";
@@ -48,6 +49,7 @@ export function TaskPage({ id }: { id: string }) {
     if (data.finished || dead) more.push({ label: "Replay as a new task…", onSelect: () => void operations.replay(data) });
     if (dead) more.push({ label: "Discard…", danger: true, separated: true, onSelect: () => void operations.discard(data.topic, [data.id]) });
     if (!data.finished && data.state !== "active") more.push({ label: "Cancel…", danger: true, separated: !dead, onSelect: () => void operations.cancel(data.topic, [data.id]) });
+    if (data.state === "active" && !data.cancelRequestedAt) more.push({ label: "Stop and cancel…", danger: true, onSelect: () => void operations.cancel(data.topic, [data.id], true) });
   }
   const hidden = [data.payload, data.output].includes(HIDDEN) || Object.values(data.headers ?? {}).includes(HIDDEN);
   const error = parseError(data.error);
@@ -74,6 +76,12 @@ export function TaskPage({ id }: { id: string }) {
       />
       {hidden ? <Notice tone="info" icon="lock">Payloads, outputs and error messages are hidden by <code className="mono">management.endpoint.tasks.show-values</code>. Error types are still shown.</Notice> : null}
       <Lifecycle task={data} />
+      {data.state === "active" && data.cancelRequestedAt ? (
+        <Notice tone="warn" icon="xCircle">
+          Asked to stop <When at={data.cancelRequestedAt} />. Its handler has been told; the task finishes as cancelled once the handler returns.
+        </Notice>
+      ) : null}
+      {data.state === "active" && data.progress ? <Card title="Progress"><ProgressBar progress={data.progress} /></Card> : null}
       <div className="task-grid">
         <div className="task-main">
           {error ? (
@@ -149,7 +157,8 @@ function Lifecycle({ task }: { task: Task }) {
   } else if (task.state === "dead_letter") {
     steps.push({ label: "Dead letter: waits for an operator", at: null, tone: "bad", done: true });
   } else if (task.state === "active") {
-    steps.push({ label: `Running, attempt ${task.attempt}`, at: null, tone: "accent", done: true });
+    const share = task.progress?.fraction;
+    steps.push({ label: `Running, attempt ${task.attempt}${share === null || share === undefined ? "" : `, ${Math.round(share * 100)}% done`}`, at: null, tone: "accent", done: true });
   } else if (task.state === "suspended") {
     steps.push({ label: "Suspended until released", at: null, tone: "warn", done: false });
   } else {
