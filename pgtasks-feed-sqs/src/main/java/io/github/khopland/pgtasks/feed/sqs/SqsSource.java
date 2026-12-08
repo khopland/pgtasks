@@ -75,6 +75,12 @@ public final class SqsSource<E> implements AckSource<E, String> {
         return queueUrl;
     }
 
+    /** {@code SQS queue <its URL>}. */
+    @Override
+    public String description() {
+        return "SQS queue " + queueUrl;
+    }
+
     @Override
     public List<String> partitions() {
         return IntStream.range(0, lanes).mapToObj(String::valueOf).toList();

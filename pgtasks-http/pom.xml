@@ -14,6 +14,9 @@
 
   <properties>
     <module.name>io.github.khopland.pgtasks.http</module.name>
+    <dashboard.directory>${project.basedir}/src/main/dashboard</dashboard.directory>
+    <!-- The Node the dashboard is built with, downloaded once into the local Maven repository. -->
+    <dashboard.node.version>v26.13.1</dashboard.node.version>
   </properties>
 
   <dependencies>
@@ -35,6 +38,37 @@
       <artifactId>pgtasks-memory</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- For DashboardDemo, a dashboard with every first-party view to work on. -->
+    <dependency>
+      <groupId>io.github.khopland.pgtasks</groupId>
+      <artifactId>pgtasks-feed</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.github.khopland.pgtasks</groupId>
+      <artifactId>pgtasks-feed-test</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.github.khopland.pgtasks</groupId>
+      <artifactId>pgtasks-flow</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.github.khopland.pgtasks</groupId>
+      <artifactId>pgtasks-recurring</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.github.khopland.pgtasks</groupId>
+      <artifactId>pgtasks-rollup</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.github.khopland.pgtasks</groupId>
+      <artifactId>pgtasks-circuit-breaker</artifactId>
+      <scope>test</scope>
+    </dependency>
     <dependency>
       <groupId>org.junit.jupiter</groupId>
       <artifactId>junit-jupiter</artifactId>
@@ -51,4 +85,68 @@
       <scope>test</scope>
     </dependency>
   </dependencies>
+
+  <build>
+    <plugins>
+      <!--
+        The dashboard is a React app in src/main/dashboard, built by Vite into
+        META-INF/pgtasks/dashboard under target/classes: check the source rules, type-check and
+        bundle, and its unit tests run with the others. npm run dev in that directory serves it against DashboardDemo while
+        working on it.
+      -->
+      <plugin>
+        <groupId>com.github.eirslett</groupId>
+        <artifactId>frontend-maven-plugin</artifactId>
+        <version>2.0.2</version>
+        <configuration>
+          <workingDirectory>${dashboard.directory}</workingDirectory>
+          <installDirectory>${project.build.directory}</installDirectory>
+          <nodeVersion>${dashboard.node.version}</nodeVersion>
+        </configuration>
+        <executions>
+          <execution>
+            <id>install-node</id>
+            <goals>
+              <goal>install-node-and-npm</goal>
+            </goals>
+            <phase>generate-resources</phase>
+          </execution>
+          <execution>
+            <id>npm-ci</id>
+            <goals>
+              <goal>npm</goal>
+            </goals>
+            <phase>generate-resources</phase>
+            <configuration>
+              <arguments>ci --prefer-offline --no-audit --no-fund</arguments>
+            </configuration>
+          </execution>
+          <execution>
+            <!-- In the test phase, so -DskipTests skips it too. -->
+            <id>dashboard-test</id>
+            <goals>
+              <goal>npm</goal>
+            </goals>
+            <phase>test</phase>
+            <configuration>
+              <arguments>test</arguments>
+            </configuration>
+          </execution>
+          <execution>
+            <id>dashboard-build</id>
+            <goals>
+              <goal>npm</goal>
+            </goals>
+            <phase>generate-resources</phase>
+            <configuration>
+              <arguments>run build</arguments>
+              <environmentVariables>
+                <PGTASKS_DASHBOARD_OUT>${project.build.outputDirectory}/META-INF/pgtasks/dashboard</PGTASKS_DASHBOARD_OUT>
+              </environmentVariables>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
 </project>

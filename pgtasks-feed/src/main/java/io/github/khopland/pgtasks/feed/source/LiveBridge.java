@@ -104,6 +104,12 @@ public final class LiveBridge<E> implements CursorSource<E, String> {
         return List.copyOf(listening.keySet());
     }
 
+    /** The live source's description, marked live. */
+    @Override
+    public String description() {
+        return live.description() + ", live";
+    }
+
     @Override
     public List<String> partitions() throws Exception {
         return live.partitions();

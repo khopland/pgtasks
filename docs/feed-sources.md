@@ -28,6 +28,10 @@ Each kind extends `FeedSource`:
 - `open()` and `close()`: what the source holds on a node, such as a client. Each engine it is
   installed in opens it when it starts and closes it when it stops, so a source shared by two
   engines in one JVM is opened twice and should count.
+- `description()`: what it reads, for operators, such as "Kafka topic orders" or "Feed
+  https://example.com/releases.atom". The `feeds` view and the dashboard show it as where the feed
+  reads. The class's simple name unless overridden; it leaves out secrets, so the shipped sources
+  drop a URL's user info and query.
 
 ## A cursor source
 

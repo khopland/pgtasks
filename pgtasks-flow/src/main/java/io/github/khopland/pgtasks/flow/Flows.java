@@ -10,9 +10,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 import io.github.khopland.pgtasks.Creation;
 import io.github.khopland.pgtasks.Insertion;
@@ -237,10 +239,8 @@ public final class Flows implements Extension, FlowWriter {
         });
         context.onStart(() -> runner.store().prepare());
         context.job(HousekeepingJob.leader(RETENTION_JOB, context.setting(RETENTION_INTERVAL), () -> retain(runner)));
-        FlowsView.Journal journal = new FlowsView.Journal(this);
         context.operatorView(new FlowsView(this));
-        context.operatorView(new FlowsView.Runs(this, journal));
-        context.operatorView(journal);
+        context.operatorView(new FlowsView.Runs(this));
         runners.add(runner);
     }
 
@@ -398,6 +398,14 @@ public final class Flows implements Extension, FlowWriter {
         return runner.context().transact("Reading run " + runId, transaction -> runner.store().find(transaction, runId));
     }
 
+    /** The run of the workflow with this name that was started with this key. */
+    public Optional<RunView> run(String workflow, String key) {
+        Objects.requireNonNull(workflow, "workflow");
+        Objects.requireNonNull(key, "key");
+        FlowRunner runner = runner();
+        return runner.context().transact("Reading run " + workflow + "/" + key, transaction -> runner.store().find(transaction, workflow, key));
+    }
+
     /** The runs that match, newest first, at most {@code limit}. */
     public List<RunView> runs(RunQuery query, int limit) {
         Objects.requireNonNull(query, "query");
@@ -416,6 +424,33 @@ public final class Flows implements Extension, FlowWriter {
         FlowRunner runner = runner();
         return runner.context().transact("Counting runs", transaction -> runner.store().counts(transaction)).stream()
             .map(count -> new StatusCount(count.workflow(), count.status(), count.runs(), count.oldest())).toList();
+    }
+
+    /**
+     * How many runs of each workflow registered here finished at or after a time, by how they
+     * finished and the hour they finished in: what the workflows got through. Finished runs are
+     * kept for {@link #RETENTION}, so a time further back counts only those still kept.
+     */
+    public List<FinishedCount> finished(Instant since) {
+        Objects.requireNonNull(since, "since");
+        FlowRunner runner = runner();
+        Set<String> workflows = workflows().stream().map(registration -> registration.ref().name()).collect(Collectors.toSet());
+        if (workflows.isEmpty()) {
+            return List.of();
+        }
+        return runner.context().transact("Counting finished runs", transaction -> runner.store().finished(transaction, workflows, since)).stream()
+            .map(count -> new FinishedCount(count.workflow(), count.status(), Instant.ofEpochSecond(count.hour() * 3600), count.runs())).toList();
+    }
+
+    /**
+     * How many runs of a workflow finished in a status in an hour.
+     *
+     * @param workflow the workflow's name
+     * @param status   how they finished: {@link RunStatus#finished() a final status}
+     * @param hour     the start of the hour they finished in
+     * @param runs     how many
+     */
+    public record FinishedCount(String workflow, RunStatus status, Instant hour, long runs) {
     }
 
     /**

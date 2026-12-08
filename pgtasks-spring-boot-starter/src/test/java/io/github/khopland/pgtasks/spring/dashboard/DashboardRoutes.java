@@ -6,16 +6,20 @@ import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** The ROUTES table of the dashboard's script, and a call of every route the way the page makes it. */
+/**
+ * The routes the dashboard calls, and a call of every route the way the page makes it. The page's
+ * build writes its ROUTES table (src/main/dashboard/src/api/routes.ts in pgtasks-http) to
+ * routes.json beside it.
+ */
 final class DashboardRoutes {
 
-    /** One route per line between the markers, as {@code name: ["METHOD", "/path/{param}"],}. */
-    private static final Pattern ROUTE = Pattern.compile("^\\s*(\\w+): \\[\"(GET|POST|DELETE)\", \"([^\"]*)\"],$");
+    static final String LOCATION = "META-INF/pgtasks/dashboard/";
 
     @FunctionalInterface
     interface Sender {
@@ -26,22 +30,19 @@ final class DashboardRoutes {
     private DashboardRoutes() {
     }
 
-    static String script() throws IOException {
-        try (InputStream in = DashboardRoutes.class.getClassLoader().getResourceAsStream("META-INF/pgtasks/dashboard/app.js")) {
+    /** One of the dashboard's built files. */
+    static String file(String name) throws IOException {
+        try (InputStream in = DashboardRoutes.class.getClassLoader().getResourceAsStream(LOCATION + name)) {
+            assertThat(in).as(name + " is built").isNotNull();
             return new String(in.readAllBytes(), StandardCharsets.UTF_8);
         }
     }
 
     /** Name to method and path template. */
     static Map<String, String[]> routes() throws IOException {
-        String script = script();
-        String block = script.substring(script.indexOf("// routes:begin"), script.indexOf("// routes:end"));
         Map<String, String[]> routes = new LinkedHashMap<>();
-        for (String line : block.split("\n")) {
-            Matcher matcher = ROUTE.matcher(line);
-            if (matcher.matches()) {
-                routes.put(matcher.group(1), new String[] {matcher.group(2), matcher.group(3)});
-            }
+        for (Map.Entry<String, JsonNode> route : JsonMapper.builder().build().readTree(file("routes.json")).properties()) {
+            routes.put(route.getKey(), new String[] {route.getValue().get(0).asString(), route.getValue().get(1).asString()});
         }
         return routes;
     }
@@ -49,7 +50,7 @@ final class DashboardRoutes {
     /**
      * Calls every route against an endpoint and expects success. The app has topic {@code work},
      * an empty topic {@code scratch} to delete, and the {@link ParkedTopics} extension; the task
-     * has finished. A route added to the script without an example here fails.
+     * has finished. A route added to the page without an example here fails.
      *
      * <p>Editing a payload is the one route answered otherwise: the finished task isn't a dead
      * letter (409), or the endpoint hides values, so no one may edit one (403). Either answer
@@ -79,6 +80,7 @@ final class DashboardRoutes {
         examples.put("replay", new String[] {"id=" + taskId, null, "{}"});
         Map<String, Set<Integer>> otherwise = Map.of("reviveWithPayload", Set.of(403, 409));
         examples.put("extension", new String[] {"view=parking", null, null});
+        examples.put("extensionRow", new String[] {"view=parking", "key=work", null});
         examples.put("extensionAction", new String[] {"view=parking&action=park", null, "{\"topic\": \"work\"}"});
 
         Map<String, String[]> routes = routes();

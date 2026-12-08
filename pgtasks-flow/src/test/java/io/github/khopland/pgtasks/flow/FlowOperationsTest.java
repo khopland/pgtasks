@@ -192,7 +192,7 @@ class FlowOperationsTest {
         String topic = Flows.topic(ORDER).name();
         await("the driver task to be dead-lettered", () -> !engine.admin().deadLetters(topic, TaskQuery.ALL, 10).isEmpty());
         assertThat(view("flows").topic(topic)).isEqualTo(OperatorView.TopicState.of("1 stuck"));
-        assertThat(row(view("flow-runs"), stuck).actions()).containsExactly("journal", "signal", "cancel", "terminate", "retry");
+        assertThat(row(view("flow-runs"), stuck).actions()).containsExactly("signal", "cancel", "terminate", "retry");
 
         audits = false;
         perform(view("flow-runs"), "retry", Long.toString(stuck.runId()), Map.of());
@@ -208,7 +208,7 @@ class FlowOperationsTest {
     }
 
     @EveryStore
-    void operators_signal_runs_and_read_their_journals_from_the_views(TaskStore store) throws Exception {
+    void operators_open_runs_with_their_journals_and_signal_them_from_the_views(TaskStore store) throws Exception {
         Flows flows = start(store);
         RunHandle<String> run = flows.independently().start(ORDER, "o-1", "o-1");
         RunView waiting = awaitStatus(run, RunStatus.WAITING);
@@ -220,16 +220,34 @@ class FlowOperationsTest {
             .containsEntry("topic", "flow.order"));
 
         String key = Long.toString(waiting.runId());
-        assertThat(view("flow-journal").rows()).isEmpty();
-        perform(view("flow-runs"), "journal", key, Map.of());
-        assertThat(view("flow-journal").rows()).extracting(row -> row.values().get("kind"))
+        OperatorView runs = view("flow-runs");
+        assertThat(runs.hasDetail()).isTrue();
+        OperatorView.Detail detail = runs.detail(key).orElseThrow();
+        assertThat(detail.title()).isEqualTo("Run " + key);
+        assertThat(detail.values()).containsEntry("workflow", "order").containsEntry("key", "o-1").containsEntry("status", "waiting")
+            .containsEntry("input", "o-1");
+        assertThat(detail.fields()).filteredOn(OperatorView.Column::showsPayload).extracting(OperatorView.Column::key)
+            .containsExactly("input", "output", "error");
+        assertThat(detail.actions()).containsExactly("signal", "cancel", "terminate");
+        assertThat(detail.tables()).extracting(OperatorView.Table::name).containsExactly("journal", "tasks");
+        assertThat(detail.tables().getFirst().rows()).extracting(row -> row.values().get("kind"))
             .containsExactly("step", "compensation", "step", "compensation", "await");
-        assertThat(view("flow-journal").note()).startsWith("Run " + key + ", order/o-1, waiting");
+        assertThat(detail.tables().get(1).rows()).as("the driver task that waits for the signal").singleElement()
+            .satisfies(row -> assertThat(row.values()).containsEntry("state", "succeeded").containsKey("task"));
+        assertThat(runs.detail("order/o-1")).as("by workflow and key").contains(detail);
+        assertThat(runs.detail("order/nobody")).isEmpty();
+        assertThat(runs.detail("999999")).isEmpty();
 
-        assertThatThrownBy(() -> perform(view("flow-runs"), "signal", key, Map.of("name", "no such name!", "payload", "1")))
+        assertThatThrownBy(() -> perform(runs, "signal", key, Map.of("name", "no such name!", "payload", "1")))
             .isInstanceOf(IllegalArgumentException.class);
-        perform(view("flow-runs"), "signal", key, Map.of("name", "go", "payload", "by hand"));
+        perform(runs, "signal", "order/o-1", Map.of("name", "go", "payload", "by hand"));
         assertThat(awaitStatus(run, RunStatus.COMPLETED).output()).isEqualTo("done by hand");
+
+        assertThat(view("flows").rows()).singleElement().satisfies(row -> {
+            assertThat(row.values()).containsEntry("day-completed", 1L).containsEntry("day-failed", 0L);
+            assertThat((List<?>) row.values().get("hourly")).hasSize(24).last().isEqualTo(1L);
+        });
+        assertThat(runs.detail(key).orElseThrow().actions()).as("a completed run").isEmpty();
     }
 
     @EveryStore

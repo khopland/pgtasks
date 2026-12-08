@@ -71,6 +71,12 @@ public final class LogSource<E> implements CursorSource<Framed<E>, Long>, Bounde
         return log;
     }
 
+    /** Its log's {@link ByteLog#description()}. */
+    @Override
+    public String description() {
+        return log.description();
+    }
+
     @Override
     public List<String> partitions() throws Exception {
         return log.partitions();

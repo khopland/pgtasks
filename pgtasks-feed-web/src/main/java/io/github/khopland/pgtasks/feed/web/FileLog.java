@@ -30,6 +30,11 @@ final class FileLog implements ByteLog {
     }
 
     @Override
+    public String description() {
+        return Describe.files(files.values());
+    }
+
+    @Override
     public List<String> partitions() {
         return partitions;
     }

@@ -99,6 +99,12 @@ public final class SseSource implements CursorSource<ServerSentEvent, String> {
         return stream;
     }
 
+    /** Its streams' URLs, without credentials or queries. */
+    @Override
+    public String description() {
+        return Describe.uris("Event stream", "Event streams", streams.values());
+    }
+
     @Override
     public List<String> partitions() {
         return partitions;

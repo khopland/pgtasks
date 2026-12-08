@@ -102,6 +102,12 @@ interface FlowStore {
     /** How many runs of each workflow are in each status but completed, and when the longest-waiting changed last. */
     List<StatusCount> counts(StoreTransaction transaction) throws SQLException;
 
+    /**
+     * How many runs of these workflows finished at or after a time, by status and the hour they
+     * finished in: whole hours since the epoch, so the same in every time zone.
+     */
+    List<HourCount> finished(StoreTransaction transaction, Set<String> workflows, Instant since) throws SQLException;
+
     /** Deletes up to {@code limit} runs of the workflow that finished before this time, with their journals: how many. */
     int purge(StoreTransaction transaction, String workflow, Instant before, int limit) throws SQLException;
 
@@ -122,6 +128,10 @@ interface FlowStore {
 
     /** How many runs of a workflow are in a status. */
     record StatusCount(String workflow, RunStatus status, long runs, Instant oldest) {
+    }
+
+    /** How many runs of a workflow finished in a status in an hour, counted in hours since the epoch. */
+    record HourCount(String workflow, RunStatus status, long hour, long runs) {
     }
 
     /** What {@link #insert} adds. */

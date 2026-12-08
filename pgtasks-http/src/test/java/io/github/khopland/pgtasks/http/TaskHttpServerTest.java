@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
@@ -274,6 +275,103 @@ class TaskHttpServerTest {
             assertThat(text.status()).isEqualTo(200);
             assertThat(captured.get()).containsEntry("limit", "7").containsEntry("mode", "sliding");
             assertThat(send("POST", base + "/extensions/demo/tune", "{\"key\":\"work\",\"params\":\"limit=7\"}").status()).isEqualTo(400);
+        }
+    }
+
+    @Test
+    void a_row_opens_in_full_with_its_tables_and_task_data_hidden_unless_values_are_shown() throws Exception {
+        List<String> retried = new CopyOnWriteArrayList<>();
+        Extension ext = Extension.of("runs", context -> context.operatorView(new OperatorView() {
+            @Override
+            public String name() {
+                return "runs";
+            }
+
+            @Override
+            public String title() {
+                return "Runs";
+            }
+
+            @Override
+            public List<Column> columns() {
+                return List.of(Column.of("status", "Status", Column.Kind.STATUS), Column.of("input", "Input", Column.Kind.CODE).payload());
+            }
+
+            @Override
+            public List<Row> rows() {
+                return List.of(Row.of("a/1", Map.of("status", "waiting", "input", "secret-input"), "retry"));
+            }
+
+            @Override
+            public boolean hasDetail() {
+                return true;
+            }
+
+            @Override
+            public Optional<Detail> detail(String key) {
+                if (!key.equals("a/1") && !key.equals("1")) {
+                    return Optional.empty();
+                }
+                return Optional.of(Detail.of("Run a/1", columns(), Map.of("status", "waiting", "input", "secret-input"), Set.of("retry"))
+                    .withTable(Table.of("journal", "Journal", List.of(Column.text("kind", "Kind"), Column.of("task", "Task", Column.Kind.TASK),
+                        Column.of("result", "Result", Column.Kind.CODE).payload(), Column.of("hourly", "Per hour", Column.Kind.SERIES)),
+                        List.of(Row.of("1", Map.of("kind", "step", "task", 42L, "result", "secret-result", "hourly", List.of(1L, 2L)))))
+                        .withNote("What it did")));
+            }
+
+            @Override
+            public List<Action> actions() {
+                return List.of(Action.of("retry", "Retry", null, retried::add));
+            }
+        }));
+
+        try (TaskEngine engine = TaskEngine.builder()
+                .store(new InMemoryTaskStore())
+                .extension(ext)
+                .configure("work", tasks -> tasks.eachTask(WORK, task -> { }))
+                .build()
+                .start();
+             TaskHttpServer hiding = TaskHttpServer.builder(engine).bind("127.0.0.1", 0).build().start();
+             TaskHttpServer showing = TaskHttpServer.builder(engine).bind("127.0.0.1", 0).showValues(true).build().start()) {
+
+            String base = "http://127.0.0.1:" + hiding.port() + "/pgtasks/api";
+            JsonNode view = json.readTree(send("GET", base + "/extensions/runs", null).body());
+            assertThat(view.path("detail").asBoolean()).isTrue();
+            assertThat(view.path("columns").get(0).path("kind").asString()).isEqualTo("status");
+            assertThat(view.path("columns").get(1).path("payload").asBoolean()).isTrue();
+            assertThat(view.path("rows").get(0).path("values").path("input").asString()).isEqualTo(OperatorApi.HIDDEN);
+
+            Response opened = send("GET", base + "/extensions/runs/row?key=a%2F1", null);
+            assertThat(opened.status()).isEqualTo(200);
+            JsonNode detail = json.readTree(opened.body());
+            assertThat(detail.path("title").asString()).isEqualTo("Run a/1");
+            assertThat(detail.path("key").asString()).isEqualTo("a/1");
+            assertThat(detail.path("values").path("status").asString()).isEqualTo("waiting");
+            assertThat(detail.path("values").path("input").asString()).isEqualTo(OperatorApi.HIDDEN);
+            assertThat(detail.path("actions").get(0).asString()).isEqualTo("retry");
+            assertThat(detail.path("view").path("actions").get(0).path("name").asString()).isEqualTo("retry");
+            JsonNode journal = detail.path("tables").get(0);
+            assertThat(journal.path("name").asString()).isEqualTo("journal");
+            assertThat(journal.path("note").asString()).isEqualTo("What it did");
+            JsonNode event = journal.path("rows").get(0).path("values");
+            assertThat(event.path("task").asLong()).isEqualTo(42L);
+            assertThat(event.path("result").asString()).isEqualTo(OperatorApi.HIDDEN);
+            assertThat(event.path("hourly").valueStream().map(JsonNode::asLong).toList()).containsExactly(1L, 2L);
+
+            String shown = "http://127.0.0.1:" + showing.port() + "/pgtasks/api";
+            JsonNode visible = json.readTree(send("GET", shown + "/extensions/runs/row?key=a%2F1", null).body());
+            assertThat(visible.path("values").path("input").asString()).isEqualTo("secret-input");
+            assertThat(visible.path("tables").get(0).path("rows").get(0).path("values").path("result").asString()).isEqualTo("secret-result");
+
+            assertThat(send("GET", base + "/extensions/runs/row?key=b", null).status()).isEqualTo(404);
+            assertThat(send("GET", base + "/extensions/runs/row", null).status()).isEqualTo(400);
+            assertThat(send("GET", base + "/extensions/nothing/row?key=a", null).status()).isEqualTo(404);
+            assertThat(send("GET", base + "/extensions/runs/other?key=a", null).status()).isEqualTo(404);
+
+            assertThat(send("POST", base + "/extensions/runs/retry", "{\"key\": \"1\"}").status())
+                .as("an action on a row the table names otherwise, offered on its page").isEqualTo(200);
+            assertThat(send("POST", base + "/extensions/runs/retry", "{\"key\": \"b\"}").status()).isEqualTo(404);
+            assertThat(retried).containsExactly("1");
         }
     }
 

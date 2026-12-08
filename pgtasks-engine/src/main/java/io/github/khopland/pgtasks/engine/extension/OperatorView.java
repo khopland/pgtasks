@@ -1,11 +1,13 @@
 package io.github.khopland.pgtasks.engine.extension;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -40,9 +42,14 @@ import org.jspecify.annotations.Nullable;
  * });
  * }</pre>
  *
- * Every method is called on each request, on the request's thread: keep them quick. The endpoint
- * asks {@link #topics} once per request for all the topics it shows, and {@link #rows} only when
- * a view's rows are asked for. One that throws fails only this view's part of the request: the
+ * A row can also open on a page of its own, with more than its table shows: a view that says it
+ * {@linkplain #hasDetail has detail} answers {@link #detail} with the row's fields, tables under it
+ * (such as a workflow run's journal) and its actions, at
+ * {@code GET /actuator/tasks/extensions/{name}/row?key=<row key>}.
+ *
+ * <p>Every method is called on each request, on the request's thread: keep them quick. The endpoint
+ * asks {@link #topics} once per request for all the topics it shows, {@link #rows} only when
+ * a view's rows are asked for, and {@link #detail} only for the row asked for. One that throws fails only this view's part of the request: the
  * endpoint shows the error in its place, and the rest of the page as usual.
  */
 public interface OperatorView {
@@ -69,6 +76,23 @@ public interface OperatorView {
     /** The table's rows, as they are now; none by default. */
     default List<Row> rows() {
         return List.of();
+    }
+
+    /**
+     * Whether its rows open on a page of their own, answered by {@link #detail}: the dashboard
+     * makes each row a link to it. False by default.
+     */
+    default boolean hasDetail() {
+        return false;
+    }
+
+    /**
+     * The row with this key in full, for a page of its own, or empty if there's no such row now,
+     * the default. It may be a row the table doesn't list, such as a workflow run that completed.
+     * Its actions are this view's, given the same key.
+     */
+    default Optional<Detail> detail(String key) {
+        return Optional.empty();
     }
 
     /**
@@ -167,12 +191,22 @@ public interface OperatorView {
             /** A topic name, drawn as a link to the topic. */
             TOPIC,
             /** A boolean, drawn as yes or no. */
-            FLAG
+            FLAG,
+            /**
+             * A short state in lowercase words, such as {@code failed} or {@code waiting}, drawn as a
+             * badge colored by how bad it sounds.
+             */
+            STATUS,
+            /** A task id, drawn as a link to the task. */
+            TASK,
+            /** Numbers over time, oldest first, such as runs finished per hour: drawn as a small bar chart. */
+            SERIES
         }
 
         private final String key;
         private final String label;
         private final Kind kind;
+        private final boolean payload;
 
         /**
          * Creates a column definition.
@@ -182,12 +216,31 @@ public interface OperatorView {
          * @param kind  how the dashboard renders values in this column
          */
         public Column(String key, String label, Kind kind) {
+            this(key, label, kind, false);
+        }
+
+        private Column(String key, String label, Kind kind, boolean payload) {
             this.key = Objects.requireNonNull(key, "key");
             this.label = Objects.requireNonNull(label, "label");
             this.kind = Objects.requireNonNull(kind, "kind");
+            this.payload = payload;
             if (key.isBlank()) {
                 throw new IllegalArgumentException("A column needs the key of the value it shows");
             }
+        }
+
+        /**
+         * A copy whose values are task data, such as a payload, a workflow's input or a step's
+         * result or error message: the endpoint hides them where it hides payloads
+         * ({@code management.endpoint.tasks.show-values}).
+         */
+        public Column payload() {
+            return new Column(key, label, kind, true);
+        }
+
+        /** Whether its values are task data, hidden where payloads are. */
+        public boolean showsPayload() {
+            return payload;
         }
 
         /** A column showing the rows' values under this key, drawn as the kind says. */
@@ -220,17 +273,18 @@ public interface OperatorView {
             return other instanceof Column that
                 && key.equals(that.key)
                 && label.equals(that.label)
-                && kind == that.kind;
+                && kind == that.kind
+                && payload == that.payload;
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(key, label, kind);
+            return Objects.hash(key, label, kind, payload);
         }
 
         @Override
         public String toString() {
-            return "Column[key=" + key + ", label=" + label + ", kind=" + kind + "]";
+            return "Column[key=" + key + ", label=" + label + ", kind=" + kind + (payload ? ", payload" : "") + "]";
         }
     }
 
@@ -247,8 +301,9 @@ public interface OperatorView {
          * @param key     what an action on the row is given, such as a topic's or a schedule's name;
          *                unique within the view
          * @param values  by column key: text, a number, a boolean, an {@link java.time.Instant} or
-         *                {@link java.time.Duration}; anything else is shown as text, and a column the
-         *                row has no value for shows nothing
+         *                {@link java.time.Duration}, or a list of these, such as the topics of a
+         *                {@link Column.Kind#TOPIC} column; anything else is shown as text, and a
+         *                column the row has no value for shows nothing
          * @param actions the names of the {@linkplain #actions() actions} this row offers now
          */
         public Row(String key, Map<String, Object> values, Set<String> actions) {
@@ -293,6 +348,175 @@ public interface OperatorView {
         @Override
         public String toString() {
             return "Row[key=" + key + ", values=" + values + ", actions=" + actions + "]";
+        }
+    }
+
+    /**
+     * A row opened on a page of its own ({@link #detail}): a title, its fields with their values,
+     * the actions it offers now, and tables under it.
+     */
+    final class Detail {
+
+        private final String title;
+        private final List<Column> fields;
+        private final Map<String, Object> values;
+        private final Set<String> actions;
+        private final List<Table> tables;
+
+        private Detail(String title, List<Column> fields, Map<String, Object> values, Set<String> actions, List<Table> tables) {
+            this.title = Objects.requireNonNull(title, "title");
+            this.fields = List.copyOf(Objects.requireNonNull(fields, "fields"));
+            this.values = Collections.unmodifiableMap(new LinkedHashMap<>(Objects.requireNonNull(values, "values")));
+            this.actions = Collections.unmodifiableSet(new LinkedHashSet<>(Objects.requireNonNull(actions, "actions")));
+            this.tables = List.copyOf(Objects.requireNonNull(tables, "tables"));
+        }
+
+        /**
+         * A row in full, without tables yet.
+         *
+         * @param title   the page's heading, such as "Run 4711"
+         * @param fields  which values to show, in order, with their labels and how to draw them
+         * @param values  by field key, as a {@link Row}'s values; a field without a value shows nothing
+         * @param actions the names of the view's {@linkplain OperatorView#actions() actions} it offers now
+         */
+        public static Detail of(String title, List<Column> fields, Map<String, ?> values, Set<String> actions) {
+            return new Detail(title, fields, Collections.unmodifiableMap(values), actions, List.of());
+        }
+
+        /** A copy with this table under the fields, after the ones it has. */
+        public Detail withTable(Table table) {
+            List<Table> more = new ArrayList<>(tables);
+            more.add(Objects.requireNonNull(table, "table"));
+            return new Detail(title, fields, values, actions, more);
+        }
+
+        /** The page's heading. */
+        public String title() {
+            return title;
+        }
+
+        /** The fields shown, in order. */
+        public List<Column> fields() {
+            return fields;
+        }
+
+        /** Values by field key. */
+        public Map<String, Object> values() {
+            return values;
+        }
+
+        /** Names of the actions offered on it now. */
+        public Set<String> actions() {
+            return actions;
+        }
+
+        /** The tables under its fields, in order. */
+        public List<Table> tables() {
+            return tables;
+        }
+
+        @Override
+        public boolean equals(@Nullable Object other) {
+            return other instanceof Detail that
+                && title.equals(that.title)
+                && fields.equals(that.fields)
+                && values.equals(that.values)
+                && actions.equals(that.actions)
+                && tables.equals(that.tables);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(title, fields, values, actions, tables);
+        }
+
+        @Override
+        public String toString() {
+            return "Detail[title=" + title + ", values=" + values + ", actions=" + actions + ", tables=" + tables + "]";
+        }
+    }
+
+    /** A table on a {@link Detail} page, such as a workflow run's journal. Its rows offer no actions. */
+    final class Table {
+
+        private final String name;
+        private final String title;
+        private final @Nullable String note;
+        private final List<Column> columns;
+        private final List<Row> rows;
+
+        private Table(String name, String title, @Nullable String note, List<Column> columns, List<Row> rows) {
+            this.name = Objects.requireNonNull(name, "name");
+            this.title = Objects.requireNonNull(title, "title");
+            this.note = note;
+            this.columns = List.copyOf(Objects.requireNonNull(columns, "columns"));
+            this.rows = List.copyOf(Objects.requireNonNull(rows, "rows"));
+            if (!NAME.matcher(name).matches()) {
+                throw new IllegalArgumentException("Invalid table name '" + name + "': lowercase words with hyphens, such as journal");
+            }
+        }
+
+        /**
+         * A table.
+         *
+         * @param name    lowercase words with hyphens, unique on its page, such as {@code journal}:
+         *                what a dashboard may know it by to draw it its own way
+         * @param title   its heading
+         * @param columns its columns
+         * @param rows    its rows, in order
+         */
+        public static Table of(String name, String title, List<Column> columns, List<Row> rows) {
+            return new Table(name, title, null, columns, rows);
+        }
+
+        /** A copy with a sentence under it saying what its rows mean. */
+        public Table withNote(@Nullable String note) {
+            return new Table(name, title, note, columns, rows);
+        }
+
+        /** What it is known by on its page. */
+        public String name() {
+            return name;
+        }
+
+        /** Its heading. */
+        public String title() {
+            return title;
+        }
+
+        /** A sentence under it, or null. */
+        public @Nullable String note() {
+            return note;
+        }
+
+        /** Its columns, in order. */
+        public List<Column> columns() {
+            return columns;
+        }
+
+        /** Its rows, in order. */
+        public List<Row> rows() {
+            return rows;
+        }
+
+        @Override
+        public boolean equals(@Nullable Object other) {
+            return other instanceof Table that
+                && name.equals(that.name)
+                && title.equals(that.title)
+                && Objects.equals(note, that.note)
+                && columns.equals(that.columns)
+                && rows.equals(that.rows);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(name, title, note, columns, rows);
+        }
+
+        @Override
+        public String toString() {
+            return "Table[name=" + name + ", rows=" + rows.size() + "]";
         }
     }
 

@@ -372,6 +372,24 @@ final class PostgresFlowStore implements FlowStore {
     }
 
     @Override
+    public List<HourCount> finished(StoreTransaction transaction, Set<String> workflows, Instant since) throws SQLException {
+        // flow_run_finished_idx leads with the workflow: one range of it per workflow.
+        try (PreparedStatement statement = transaction.connection().prepareStatement("SELECT workflow, status, "
+            + "floor(extract(epoch FROM finished_at) / 3600)::bigint AS hour, count(*) FROM " + run
+            + " WHERE workflow = ANY (?) AND finished_at >= ? GROUP BY workflow, status, hour ORDER BY workflow, hour, status")) {
+            statement.setArray(1, transaction.connection().createArrayOf("text", workflows.toArray()));
+            statement.setTimestamp(2, Timestamp.from(since));
+            List<HourCount> counts = new ArrayList<>();
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    counts.add(new HourCount(rows.getString(1), RunStatus.ofStored(rows.getString(2)), rows.getLong(3), rows.getLong(4)));
+                }
+            }
+            return counts;
+        }
+    }
+
+    @Override
     public int purge(StoreTransaction transaction, String workflow, Instant before, int limit) throws SQLException {
         try (PreparedStatement statement = transaction.connection().prepareStatement("DELETE FROM " + run + " WHERE run_id IN (SELECT run_id FROM "
             + run + " WHERE workflow = ? AND finished_at < ? ORDER BY finished_at LIMIT ? FOR UPDATE SKIP LOCKED)")) {

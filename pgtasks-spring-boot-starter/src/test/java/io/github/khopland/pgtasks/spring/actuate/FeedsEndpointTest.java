@@ -5,7 +5,9 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import io.github.khopland.pgtasks.Creation;
@@ -131,6 +133,10 @@ class FeedsEndpointTest {
         assertThat(row.path("values").path("cursor").asString()).isEqualTo("3");
         assertThat(row.path("values").path("lag").asLong()).isZero();
         assertThat(row.path("actions").valueStream().map(JsonNode::asString).toList()).contains("pause", "read-now", "seek", "latest");
+        assertThat(row.path("values").path("topic").asString()).isEqualTo("feed.orders");
+        assertThat(row.path("values").path("source").asString()).isEqualTo("In memory");
+        assertThat(row.path("values").path("source-type").asString()).isEqualTo("MemoryFeed");
+        assertThat(row.path("values").path("into").valueStream().map(JsonNode::asString).toList()).containsExactly("events");
 
         assertThat(send("POST", "/tasks/extensions/feeds/pause", "{\"key\": \"orders/0\"}").status()).isEqualTo(200);
         assertThat(status().paused()).isTrue();
@@ -148,6 +154,16 @@ class FeedsEndpointTest {
             .as("a seek needs a cursor").isEqualTo(400);
         assertThat(send("POST", "/tasks/extensions/feeds/seek", "{\"key\": \"orders/0\", \"params\": \"cursor=1\"}").body().path("error").asString())
             .contains("params must be a JSON object");
+    }
+
+    /** The topic a feed reads through is the feeds extension's, so the dashboard can tell it from the app's own. */
+    @Test
+    void the_feed_topic_is_owned_by_the_feeds() throws Exception {
+        Map<String, JsonNode> topics = new HashMap<>();
+        send("GET", "/tasks", null).body().path("topics").forEach(topic -> topics.put(topic.path("name").asString(), topic));
+
+        assertThat(topics.get("feed.orders").path("owner").asString()).isEqualTo("feeds");
+        assertThat(topics.get("events").hasNonNull("owner")).as("the app's own topic").isFalse();
     }
 
     @Test

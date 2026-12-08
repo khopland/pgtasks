@@ -72,6 +72,11 @@ public final class MemoryQueue<E> implements AckSource<E, Long> {
     }
 
     @Override
+    public String description() {
+        return "In-memory queue";
+    }
+
+    @Override
     public List<String> partitions() {
         return IntStream.range(0, lanes).mapToObj(String::valueOf).toList();
     }

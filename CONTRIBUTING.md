@@ -9,7 +9,9 @@ problems are reported privately: see [SECURITY.md](SECURITY.md).
 
 You need Java 25 and Maven 3.9 or later; the build checks both. Nothing else: the Postgres tests
 run on an embedded server (zonky) that the build downloads for Linux (x64 and Arm), macOS (Intel
-and Apple silicon) and Windows (x64), so there is no Docker and no database to set up.
+and Apple silicon) and Windows (x64), so there is no Docker and no database to set up. The
+dashboard is built with a Node that the build downloads into the local Maven repository the same
+way.
 
 ```sh
 mvn verify                                  # every module and every test, a few minutes
@@ -39,6 +41,24 @@ the settings its Javadoc describes; [docs/benchmarks](docs/benchmarks) has earli
 ```sh
 mvn -Pbenchmark -pl pgtasks-benchmark -am test -Dtest=NotifyBenchmark -Dsurefire.failIfNoSpecifiedTests=false
 ```
+
+### The dashboard
+
+The dashboard is a React app in
+[pgtasks-http/src/main/dashboard](pgtasks-http/src/main/dashboard), which the pgtasks-http build
+bundles with Vite into its jar. To work on it, run `DashboardDemo` (in pgtasks-http's tests) for an
+engine with topics, feeds and a workflow that keep busy, and Vite's dev server against it:
+
+```sh
+mvn install -DskipTests -pl pgtasks-http -am         # once
+mvn test-compile exec:java -pl pgtasks-http -Dexec.mainClass=io.github.khopland.pgtasks.http.DashboardDemo -Dexec.classpathScope=test
+cd pgtasks-http/src/main/dashboard && npm run dev   # in another terminal: http://localhost:5173/, reloads on save
+```
+
+`npm run build` checks the source (no HTML from strings, no `fetch` outside `src/api/client.ts`),
+type-checks and bundles it, and `npm test` runs its unit tests; the Maven build runs both. The page
+must run under the dashboard's Content-Security-Policy: no inline scripts or styles and no other
+origins.
 
 CI runs the build, Postgres 18 and 19, Fray, the model, coverage, the examples (built against the
 snapshot) and the release check on every pull request.
