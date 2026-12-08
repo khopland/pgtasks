@@ -74,8 +74,9 @@ for config in "${configs[@]}"; do
         || grep -q "^Error: Action property $expect is violated" "$log" \
         || { grep -q "^Error: Temporal properties were violated" "$log" && [[ "$(properties "$config")" == "$expect" ]]; }; then
         echo "$config: $expect violated, as expected (${took}s):"
-        grep -E '^State [0-9]+: <|^[0-9]+: (Stuttering|Back to state)' "$log" \
-            | sed -E 's/^State ([0-9]+): <Initial predicate>.*/    \1. Init/; s/^State ([0-9]+): <([A-Za-z]+).*/    \1. \2/; s/^([0-9]+): (Stuttering|Back to state.*)/    \1. \2/'
+        grep -E '^State [0-9]+: (<|Stuttering)|^Back to state' "$log" \
+            | sed -E 's/^State ([0-9]+): <Initial predicate>.*/    \1. Init/; s/^State ([0-9]+): <([A-Za-z]+).*/    \1. \2/;
+                     s/^State ([0-9]+): Stuttering.*/    \1. Stuttering, for ever/; s/^Back to state ([0-9]+).*/    Back to state \1, for ever/'
         continue
     fi
     echo "$config: expected $expect, but TLC said:" >&2
