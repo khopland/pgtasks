@@ -14,6 +14,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import io.github.khopland.pgtasks.Creation;
 import io.github.khopland.pgtasks.Decision;
 import io.github.khopland.pgtasks.Insertion;
+import io.github.khopland.pgtasks.PayloadContext;
+import io.github.khopland.pgtasks.PayloadShreddedException;
 import io.github.khopland.pgtasks.TopicRef;
 import io.github.khopland.pgtasks.Work;
 import io.github.khopland.pgtasks.admin.TaskQuery;
@@ -87,6 +89,15 @@ final class FlowRunner {
         return workflow + "/" + key;
     }
 
+    /**
+     * Encodes a value of a run (its input, output, a step's result, a signal) with the engine's
+     * codec for its type, and the run's {@link PayloadContext}: its driver topic and key, so a codec
+     * that encrypts by subject picks the same key for all of a run's values.
+     */
+    <T> String encode(Class<T> type, T value, String workflow, String key) {
+        return PayloadContext.of("flow." + workflow, key).call(() -> context.codec(type).encode(value));
+    }
+
     Optional<RunView> find(String workflow, String key) {
         return context.transact("Reading run " + id(workflow, key), transaction -> store().find(transaction, workflow, key));
     }
@@ -127,7 +138,7 @@ final class FlowRunner {
             I decoded = context.codec(ref.input()).decode(Objects.requireNonNull(run.input(), "the run's input"));
             O output = registration.workflow().run(flow, decoded);
             flow.returned();
-            encoded = output == null ? null : context.codec(ref.output()).encode(output);
+            encoded = output == null ? null : encode(ref.output(), output, ref.name(), run.runKey());
         } catch (Throwable thrown) {
             return ended(ref, flow, run, thrown);
         }
@@ -168,6 +179,13 @@ final class FlowRunner {
         }
         if (thrown instanceof Error error) {
             throw error;
+        }
+        Optional<PayloadShreddedException> shredded = PayloadShreddedException.in(thrown);
+        if (shredded.isPresent()) {
+            // Its input or what it journaled can't be read any more, now or on a retry: it ends here.
+            // Compensations would need the same values, so none run.
+            return settle(run, RunStatus.FAILED, null, "The run's data is shredded: " + shredded.get().getMessage())
+                ? Decision.success() : fenced(run);
         }
         CancelledException cancelled = flow.cancellation();
         if (cancelled != null) {
@@ -247,7 +265,7 @@ final class FlowRunner {
             return settle(run, RunStatus.FAILED, null, error) ? Decision.success() : fenced(run);
         }
         @SuppressWarnings("unchecked")
-        String encoded = context.codec((Class<Object>) ref.input()).encode(input);
+        String encoded = encode((Class<Object>) ref.input(), input, ref.name(), run.runKey());
         boolean ours = context.transact("Continuing run " + run.runId() + " as new", transaction -> {
             if (!store().restart(transaction, run.runId(), run.activation(), encoded, now())) {
                 return false;
@@ -305,11 +323,14 @@ final class FlowRunner {
 
     // --- what operators do
 
+    /** The payload type of a signal an operator typed: text in the format of the signal's codec, not yet stored as the codec stores it. */
+    static final String OPERATOR_SIGNAL = "operator";
+
     /** Sends a run a signal an operator typed: its payload as the signal's codec reads it, such as JSON. */
     void signal(RunView run, String name, String payload, @Nullable String dedupKey) {
         SignalRef.of(name, String.class);
         context.transact("Signalling run " + run.runId(), transaction -> {
-            store().signal(transaction, run.workflow(), run.runKey(), name, payload, "operator", dedupKey, now());
+            store().signal(transaction, run.workflow(), run.runKey(), name, payload, OPERATOR_SIGNAL, dedupKey, now());
             wake(transaction, run.workflow(), run.runKey());
             return null;
         });

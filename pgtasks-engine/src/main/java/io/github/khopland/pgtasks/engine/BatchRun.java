@@ -28,6 +28,7 @@ import io.github.khopland.pgtasks.Creation;
 import io.github.khopland.pgtasks.Decision;
 import io.github.khopland.pgtasks.Decisions;
 import io.github.khopland.pgtasks.Outcome;
+import io.github.khopland.pgtasks.PayloadShreddedException;
 import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.Push;
 import io.github.khopland.pgtasks.Pushed;
@@ -131,6 +132,12 @@ final class BatchRun<T> {
             @Nullable T payload;
             try {
                 payload = claim.payload() == null ? null : topic.codec().decode(claim.payload(), claim.payloadType());
+            } catch (PayloadShreddedException shredded) {
+                // Its key was deleted on purpose: nothing to run, retry or revive, so it ends here.
+                Task<T> undecoded = task(claim, null);
+                all.add(undecoded);
+                early.decide(undecoded, Decision.filtered("Its payload is shredded: key " + shredded.keyId() + " was deleted"));
+                continue;
             } catch (RuntimeException | LinkageError e) {
                 Task<T> undecoded = task(claim, null);
                 all.add(undecoded);
