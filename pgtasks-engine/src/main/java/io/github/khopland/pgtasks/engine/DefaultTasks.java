@@ -12,8 +12,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.BinaryOperator;
 import java.util.function.Function;
 import java.util.function.IntConsumer;
@@ -25,10 +29,12 @@ import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.PayloadCodec;
 import io.github.khopland.pgtasks.Pushed;
 import io.github.khopland.pgtasks.Task;
+import io.github.khopland.pgtasks.TaskFailedException;
 import io.github.khopland.pgtasks.TaskStorageException;
 import io.github.khopland.pgtasks.TaskWriter;
 import io.github.khopland.pgtasks.Tasks;
 import io.github.khopland.pgtasks.TopicRef;
+import io.github.khopland.pgtasks.admin.TaskView;
 import io.github.khopland.pgtasks.engine.extension.PushHook;
 import io.github.khopland.pgtasks.spi.AppTransaction;
 import io.github.khopland.pgtasks.spi.StoreTransaction;
@@ -68,6 +74,7 @@ final class DefaultTasks implements Tasks {
     private final Predicate<String> keepsRedundantHistory;
     private final int maxPayloadLength;
     private final ReadyNotices notices;
+    private final TaskResults results;
     /** Set again only while extensions are installed, before anything is pushed. */
     private volatile TaskObserver taskObserver;
     private volatile @Nullable PayloadCodecs fallbackCodecs;
@@ -83,9 +90,11 @@ final class DefaultTasks implements Tasks {
         IntConsumer wakeLocally,
         TaskObserver taskObserver,
         Predicate<String> keepsRedundantHistory,
-        int maxPayloadLength
+        int maxPayloadLength,
+        TaskResults results
     ) {
         this.store = store;
+        this.results = Objects.requireNonNull(results, "results");
         this.topics = topics;
         this.topicCodecs = Map.copyOf(topicCodecs);
         this.typeCodecs = Map.copyOf(typeCodecs);
@@ -252,6 +261,48 @@ final class DefaultTasks implements Tasks {
                 return results;
             }
         };
+    }
+
+    @Override
+    public <T> @Nullable String pushAndAwait(TopicRef<T> topic, Creation<T> creation, Duration timeout)
+        throws TaskFailedException, TimeoutException, InterruptedException {
+        Objects.requireNonNull(topic, "topic");
+        Objects.requireNonNull(creation, "creation");
+        Objects.requireNonNull(timeout, "timeout");
+        if (timeout.isNegative()) {
+            throw new IllegalArgumentException("timeout must not be negative: " + timeout);
+        }
+        results.requireRunning(topic + "/" + creation.identifier());
+        Pushed pushed = independently().push(topic, Insertion.APPEND, creation.awaited());
+        Long id = pushed.id();
+        if (id == null) {
+            throw new IllegalStateException("The push of " + creation.identifier() + " to " + topic + " stored no task to await ("
+                + pushed.status() + (creation.dedupKey() == null ? "" : ": an unfinished task has dedup key " + creation.dedupKey()) + ")");
+        }
+        CompletableFuture<TaskView> waiting = results.await(id);
+        TaskView done;
+        try {
+            done = waiting.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
+        } catch (TimeoutException e) {
+            waiting.cancel(false);
+            throw new TimeoutException("Task " + id + " (" + topic + "/" + creation.identifier() + ") didn't finish within " + timeout
+                + "; it still runs");
+        } catch (InterruptedException e) {
+            waiting.cancel(false);
+            throw e;
+        } catch (ExecutionException e) {
+            throw new IllegalStateException("Awaiting task " + id + " in " + topic + " failed", e.getCause());
+        }
+        return switch (done.outcome()) {
+            case SUCCEEDED -> done.output();
+            case FILTERED -> null;
+            case null, default -> throw new TaskFailedException(done);
+        };
+    }
+
+    @Override
+    public CompletableFuture<TaskView> result(long taskId) {
+        return results.await(taskId);
     }
 
     @Override

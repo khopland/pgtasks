@@ -515,6 +515,8 @@ final class BatchRun<T> {
         // What the completion hooks are given in its transaction, and the listeners once it commits.
         List<BatchListener.Completed> results = core.listeners().isEmpty() && core.completionHooks().isEmpty()
             ? List.of() : completed(completions, claims, errors::get);
+        // The tasks pushed to be awaited that are done: their waiters, on any node, hear it once this commits.
+        List<Long> awaited = awaited(completions, claims);
         Set<String> targets = new LinkedHashSet<>();
         Set<Integer> ready = new LinkedHashSet<>();
         List<Runnable> observations = new ArrayList<>();
@@ -536,6 +538,9 @@ final class BatchRun<T> {
                     for (CompletionHook hook : core.completionHooks()) {
                         hook.completing(completing);
                     }
+                }
+                if (!awaited.isEmpty()) {
+                    TaskResults.announce(core.store(), transaction, awaited);
                 }
                 Jitter.pause(Jitter.Point.COMMIT);
                 if (lost) {
@@ -812,6 +817,20 @@ final class BatchRun<T> {
                     .withOutput(output);
             })
             .toList();
+    }
+
+    /** The tasks of the completion pushed {@linkplain Creation#awaited() awaited} that it finishes or dead-letters. */
+    private static List<Long> awaited(List<Completion> completions, Map<Long, ClaimedTask> claims) {
+        List<Long> awaited = new ArrayList<>();
+        for (Completion completion : completions) {
+            boolean ends = completion.resolution() instanceof Resolution.Finished
+                || (completion.resolution() instanceof Resolution.Waiting waiting && waiting.state() == WaitState.DEAD_LETTER);
+            ClaimedTask claim = claims.get(completion.taskId());
+            if (ends && claim != null && claim.headers().containsKey(Creation.AWAITED)) {
+                awaited.add(completion.taskId());
+            }
+        }
+        return awaited;
     }
 
     /** A batch's completion, as the completion hooks see it in its transaction. */

@@ -103,6 +103,15 @@ applies itself.
   `STATUS` (a badge), `TASK` (a link to a task) and `SERIES` (numbers over time, as a bar chart).
   `Column.payload()` marks a column of task data, which the endpoint hides as `******` unless the
   caller may read values, as it hides payloads.
+- Waiting for a result ([docs/concepts.md](docs/concepts.md#waiting-for-a-result)):
+  `tasks.pushAndAwait(topic, identifier, payload, timeout)` pushes a task in a transaction of its
+  own and returns its handler's output once it finishes, on any node. A dead letter, cancel,
+  discard or expiry throws `TaskFailedException`. `Creation.awaited()` marks a task pushed in your
+  own transaction, and `tasks.result(id)` gives a future of the finished `TaskView`. An awaited
+  task's completion sends its id on the engine's `result` channel at commit. Each node also checks
+  its waiters' tasks on every heartbeat, for a lost message or a task that ends another way.
+- `Awaiters<K, V>` (`engine.extension`): waits on any node for something to finish, looked at on a
+  channel's messages and on every heartbeat. `Tasks.result` and `RunHandle.await` both use it.
 
 ### Changed
 
@@ -122,6 +131,9 @@ applies itself.
   view whose rows open shows them on a page of their own. Global search in the header, a dark theme,
   and a layout for narrow screens. The Maven build downloads Node (into the local Maven repository)
   to build it.
+- `Tasks` has two new methods, `pushAndAwait(topic, creation, timeout)` and `result(taskId)`, so a
+  `Tasks` implemented outside pgtasks must add them.
+- `result` is one of the engine's channels now, so an extension can't register a channel of that name.
 
 ## [0.4.0] - 2026-12-07
 

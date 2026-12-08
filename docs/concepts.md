@@ -283,6 +283,40 @@ Downstream work goes through `task.push(...)` on the task, not through `Tasks`. 
 together with the task's completion, and only if the task succeeds. A handler that calls
 `tasks.push(...)` gets an error saying so, or a warning if it runs in a transaction of its own.
 
+## Waiting for a result
+
+`tasks.pushAndAwait(topic, identifier, payload, timeout)` pushes a task in a transaction of its own
+and blocks until it finishes on whichever node runs it. It returns the handler's output
+(`Decision.success(output)`), or null for no output or a filtered task. A retry, a delay or a
+suspension keeps it waiting. A dead letter, a cancel, a discard or an expiry throws
+`TaskFailedException`, which carries the task as it ended. A timeout throws `TimeoutException`,
+and the task still runs.
+
+```java
+String receipt = tasks.pushAndAwait(INVOICES, invoice.id(), invoice, Duration.ofSeconds(30));
+```
+
+To push in your own transaction, mark the creation `awaited()` and wait once it has committed.
+`tasks.result(id)` returns a future of the task's `TaskView` (outcome, output, error):
+
+```java
+Pushed pushed = tasks.push(INVOICES, Insertion.APPEND, Creation.of(invoice.id(), invoice).awaited());
+// after the commit:
+TaskView done = tasks.result(pushed.id()).get(30, TimeUnit.SECONDS);
+```
+
+The completion of an `awaited()` task sends its id on the engine's `result` channel, a `NOTIFY` at
+its commit, so a waiter on any node hears at once. Only awaited tasks send it, so other completions
+cost nothing extra. Every node also looks at its waiters' tasks on each heartbeat, which catches a
+lost message and a task that ends another way: cancelled by an operator, expired, or
+dead-lettered after its completion failed. `result(id)` works for a task pushed without
+`awaited()` too, and hears of it at the next heartbeat.
+
+Waiting needs the engine running on the node that waits, since that node must listen for results.
+A node that only pushes (`prepare()` without `start()`, or the starter's `pgtasks.enabled=false`)
+gets an `IllegalStateException`. Don't call it from a handler for a task on its own topic: the wait
+holds one of the topic's slots, and the task it waits for may need that slot.
+
 ## Retries and dead letters
 
 The topic's `Retry` decides what a counted failure means:

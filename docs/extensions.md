@@ -208,7 +208,13 @@ run; an empty set means anything may have changed, and comes after a lost notifi
 connection, on every heartbeat (in case a message got lost), and when more messages came in than
 are worth listing. Requests that arrive while a reload waits are served by that one run, and none
 runs before the extensions' start actions have. `channel(name, () -> ...)` is the same without the
-payloads. `ready`, `topic`, `job` and `data` are the engine's channels.
+payloads. `ready`, `topic`, `job`, `data` and `result` are the engine's channels.
+
+`Awaiters<K, V>` lets callers wait for something to finish on any node, as `Tasks.result` waits
+for a task and `RunHandle.await` for a workflow run. Give it a finder that returns the keys that
+have finished. `await(key)` returns a future, which is checked once straight away. A channel's
+reload calls `look(keys)` for the keys its messages name, and `lookAll()` when the payload set is
+empty, so a lost message only delays a wait until the next heartbeat.
 
 ## Settings
 

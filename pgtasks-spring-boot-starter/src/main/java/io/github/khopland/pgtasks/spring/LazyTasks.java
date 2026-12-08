@@ -1,16 +1,23 @@
 package io.github.khopland.pgtasks.spring;
 
 import java.sql.Connection;
+import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeoutException;
 import java.util.function.BinaryOperator;
 import java.util.function.Supplier;
 
 import io.github.khopland.pgtasks.Creation;
 import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.Pushed;
+import io.github.khopland.pgtasks.TaskFailedException;
 import io.github.khopland.pgtasks.TaskWriter;
 import io.github.khopland.pgtasks.Tasks;
 import io.github.khopland.pgtasks.TopicRef;
+import io.github.khopland.pgtasks.admin.TaskView;
+
+import org.jspecify.annotations.Nullable;
 
 /**
  * The {@code Tasks} bean. It finds the engine on first use instead of when it is injected, so a
@@ -49,6 +56,17 @@ final class LazyTasks implements Tasks {
     @Override
     public TaskWriter independently() {
         return tasks.get().independently();
+    }
+
+    @Override
+    public <T> @Nullable String pushAndAwait(TopicRef<T> topic, Creation<T> creation, Duration timeout)
+        throws TaskFailedException, TimeoutException, InterruptedException {
+        return tasks.get().pushAndAwait(topic, creation, timeout);
+    }
+
+    @Override
+    public CompletableFuture<TaskView> result(long taskId) {
+        return tasks.get().result(taskId);
     }
 
     @Override
