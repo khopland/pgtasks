@@ -1,4 +1,4 @@
--- revision: 4
+-- revision: 5
 -- Unified view of unfinished tasks (queue), finished history (task) and archived history
 -- (task_archive). Repeatable.
 -- CREATE OR REPLACE VIEW can only add columns at the end; to drop or change one, drop the view
@@ -26,7 +26,11 @@ SELECT tp.name AS topic,
        q.error,
        q.headers,
        q.expires_at,
-       q.group_key
+       q.group_key,
+       CASE WHEN q.state = 'active' THEN q.progress END AS progress,
+       CASE WHEN q.state = 'active' THEN q.progress_message END AS progress_message,
+       CASE WHEN q.state = 'active' THEN q.progress_at END AS progress_at,
+       q.cancel_requested_at
 FROM ${pgtasks_schema}.queue q
 JOIN ${pgtasks_schema}.topic tp ON tp.id = q.topic_id
 LEFT JOIN ${pgtasks_schema}.node n ON n.id = q.node_id
@@ -52,7 +56,11 @@ SELECT tp.name AS topic,
        t.error,
        t.headers,
        NULL::timestamptz AS expires_at,
-       t.group_key
+       t.group_key,
+       NULL::double precision AS progress,
+       NULL::text AS progress_message,
+       NULL::timestamptz AS progress_at,
+       NULL::timestamptz AS cancel_requested_at
 FROM ${pgtasks_schema}.task t
 JOIN ${pgtasks_schema}.topic tp ON tp.id = t.topic_id
 UNION ALL
@@ -77,6 +85,10 @@ SELECT tp.name AS topic,
        a.error,
        a.headers,
        NULL::timestamptz AS expires_at,
-       a.group_key
+       a.group_key,
+       NULL::double precision AS progress,
+       NULL::text AS progress_message,
+       NULL::timestamptz AS progress_at,
+       NULL::timestamptz AS cancel_requested_at
 FROM ${pgtasks_schema}.task_archive a
 JOIN ${pgtasks_schema}.topic tp ON tp.id = a.topic_id;

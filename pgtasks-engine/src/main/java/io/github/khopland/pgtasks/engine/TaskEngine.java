@@ -115,6 +115,8 @@ public final class TaskEngine implements AutoCloseable {
     private final Map<String, OperatorView> views = new LinkedHashMap<>();
     /** The builder's observers, and those installed extensions add. */
     private TaskObserver observer;
+    /** The tasks whose batches run on this node now; see {@link RunningTasks}. */
+    private final RunningTasks runningTasks;
     /** Each channel's reloads, the engine's {@value TaskResults#CHANNEL} and the extensions', run soon on a message, a reconnect or a heartbeat. */
     private final Map<String, List<ChannelReload>> channels = new LinkedHashMap<>();
     /** Each extension's data reloads, by extension name, run soon on a changed entry, a reconnect or a heartbeat. */
@@ -138,6 +140,8 @@ public final class TaskEngine implements AutoCloseable {
         this.observer = settings.observer();
         TaskResults results = new TaskResults(store, () -> started);
         channels.put(TaskResults.CHANNEL, new ArrayList<>(List.of(ChannelReload.onChannel(TaskResults.CHANNEL, results::reload))));
+        this.runningTasks = new RunningTasks(store, () -> nodeId, Thread::ofVirtual);
+        channels.put(RunningTasks.CHANNEL, new ArrayList<>(List.of(ChannelReload.onChannel(RunningTasks.CHANNEL, runningTasks::reload))));
         this.tasks = new DefaultTasks(store, directory, codecs, settings.codecs(), settings.transactions(), this::wakeById, observer,
             topicName -> {
                 Topic<?> topic = topicsByName.get(topicName);
@@ -301,13 +305,14 @@ public final class TaskEngine implements AutoCloseable {
             // reloads that stop() switched off take notifications again. It registers as a new node.
             reconcileSoon.restart();
             reloads().forEach(ChannelReload::restart);
+            runningTasks.restart();
         }
         // Started before registering, which records the first heartbeat, so the fence errs early.
         HeartbeatFence fence = new HeartbeatFence(settings.heartbeat(), settings.expiry(), System::nanoTime);
         nodeId = EngineCore.transact(store, transaction -> store.registerNode(transaction, settings.nodeName(), version, settings.expiry()));
         core = new EngineCore(store, tasks, () -> nodeId, new Semaphore(settings.maxInFlightBatches()), RandomGenerator.getDefault(), this::wake,
             held, () -> !started, observer, List.copyOf(gates), List.copyOf(batchListeners), List.copyOf(completionHooks), fence::fenced,
-            Thread::ofVirtual);
+            Thread::ofVirtual, runningTasks);
         Notifier wakeUps = settings.notifier();
         notifier = wakeUps;
         housekeeper = null;
@@ -465,6 +470,11 @@ public final class TaskEngine implements AutoCloseable {
         worker.start();
     }
 
+    /** The tasks whose batches run on this node now. */
+    RunningTasks runningTasks() {
+        return runningTasks;
+    }
+
     /** Stops polling a topic; its running batches finish within the topic's batch deadline. */
     private void retire(TopicWorker<?> worker) {
         String name = worker.topic().ref().name();
@@ -508,10 +518,15 @@ public final class TaskEngine implements AutoCloseable {
         for (TaskStore.ActiveClaim claim : EngineCore.transact(store, transaction -> store.activeClaims(transaction, nodeId, Duration.ZERO))) {
             TopicWorker<?> worker = workersById.get(claim.topicId());
             Duration allowed = (worker == null ? term : worker.topic().settings().batchDeadline()).plus(settings.heartbeat());
-            Duration running = Duration.between(claim.claimedAt(), now);
-            if (running.compareTo(allowed) > 0) {
+            RunningTask run = runningTasks.get(claim.taskId());
+            if (run != null && run.claim() == claim.claim() && run.deadline().extended()) {
+                // Its handler extended the deadline: stuck only once past the extended one.
+                allowed = Duration.between(claim.claimedAt(), run.deadline().instant()).plus(settings.heartbeat());
+            }
+            Duration took = Duration.between(claim.claimedAt(), now);
+            if (took.compareTo(allowed) > 0) {
                 stuck.add(new EngineHealth.StuckClaim(worker == null ? directory.name(claim.topicId()) : worker.topic().ref().name(),
-                    claim.taskId(), claim.attempt(), claim.claimedAt(), running));
+                    claim.taskId(), claim.attempt(), claim.claimedAt(), took));
             }
         }
         return new EngineHealth(true, settings.nodeName(), nodeId, beat, beat == null ? null : Duration.between(beat, now), term,
@@ -683,6 +698,7 @@ public final class TaskEngine implements AutoCloseable {
             }
             reconcileSoon.stop(TopicWorker.PATIENCE);
             stopReloads();
+            runningTasks.stop(TopicWorker.PATIENCE);
             List<TopicWorker<?>> all = new ArrayList<>();
             List<Thread> drains;
             synchronized (topicsLock) {
@@ -888,7 +904,8 @@ public final class TaskEngine implements AutoCloseable {
     private static final String JOB_CHANNEL = "job";
 
     /** The engine's own channels, which extensions' channels can't be named. */
-    private static final List<String> RESERVED_CHANNELS = List.of("ready", Notifier.TOPIC, JOB_CHANNEL, StoredData.CHANNEL, TaskResults.CHANNEL);
+    private static final List<String> RESERVED_CHANNELS = List.of("ready", Notifier.TOPIC, JOB_CHANNEL, StoredData.CHANNEL, TaskResults.CHANNEL,
+        RunningTasks.CHANNEL);
 
     /** Every channel and data reload of the installed extensions. */
     private List<ChannelReload> reloads() {

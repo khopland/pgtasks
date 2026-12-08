@@ -418,10 +418,9 @@ public final class TaskAdmin {
      * Takes the matching unfinished tasks out of the queue, so they never run: they finish as
      * {@link Outcome#CANCELLED}, with the attempts they took, and are kept as long as the topic's
      * retention for cancelled tasks says. Ready, delayed, retrying, suspended and dead-lettered
-     * tasks are cancelled, and tasks they held back under an ordering run next. An active task is
-     * skipped and runs to its end: its node can't be stopped, so marking it cancelled would only
-     * make the record disagree with what its handler did. {@link TaskQuery#ALL} cancels every
-     * task of the topic that isn't running.
+     * tasks are cancelled, and tasks they held back under an ordering run next. A running task is
+     * skipped: its handler must be asked to stop, with {@link #cancelRunning(String, TaskQuery)}.
+     * {@link TaskQuery#ALL} cancels every task of the topic that isn't running.
      *
      * <p>It commits on its own, in batches, like the other bulk actions: it doesn't join a
      * transaction the caller has open.
@@ -431,6 +430,47 @@ public final class TaskAdmin {
     public int cancel(String topic, TaskQuery query) {
         return terminate(topic, query, EnumSet.complementOf(EnumSet.of(QueueState.ACTIVE)), "Cancelling tasks of " + topic,
             this::taskPaging, store::cancelTasks, TaskObserver.Result.CANCELLED, "Cancelled {} task(s) of {}");
+    }
+
+    /**
+     * Asks these running tasks to stop: see {@link #cancelRunning(String, TaskQuery)}. Ids that
+     * aren't running tasks of the topic are skipped.
+     *
+     * @return how many were asked
+     */
+    public int cancelRunning(String topic, Collection<Long> taskIds) {
+        return cancelRunning(topic, TaskQuery.ids(Objects.requireNonNull(taskIds, "taskIds")));
+    }
+
+    /**
+     * Asks the matching running tasks to stop, as {@link #cancel(String, TaskQuery)} can't: their
+     * nodes are told at once, and each interrupts the thread running the task's handler, whose
+     * {@link io.github.khopland.pgtasks.Work#cancelRequested()} now says so. However the handler
+     * then ends, the task finishes as {@link Outcome#CANCELLED}, with nothing downstream, unless
+     * its decision was in before the request reached its node. A handler that ignores the request
+     * runs to its end and is recorded as cancelled all the same. A run that ends without finishing
+     * the task, by its node dying or the batch being handed back, leaves the request with it, and
+     * the next claim cancels it without running it. Tasks in other states are skipped: cancel
+     * those with {@link #cancel(String, TaskQuery)}.
+     *
+     * <p>It commits on its own, in batches, like the other bulk actions: it doesn't join a
+     * transaction the caller has open.
+     *
+     * @return how many were asked, those asked before included
+     */
+    public int cancelRunning(String topic, TaskQuery query) {
+        List<Long> asked = new ArrayList<>();
+        int count = mutate(topic, query, EnumSet.of(QueueState.ACTIVE), "Asking running tasks of " + topic + " to stop", this::taskPaging,
+            (id, tx, batch, limit) -> {
+                List<Long> ids = store.requestCancel(tx, id, batch, limit);
+                RunningTasks.announce(store, tx, ids);
+                asked.addAll(ids);
+                tx.onRollback(() -> asked.subList(asked.size() - ids.size(), asked.size()).clear());
+                return ids;
+            }, "Asked {} running task(s) of {} to stop");
+        // This node without waiting for the notification, which a store without one never sends.
+        engine.runningTasks().cancel(asked);
+        return count;
     }
 
     /**

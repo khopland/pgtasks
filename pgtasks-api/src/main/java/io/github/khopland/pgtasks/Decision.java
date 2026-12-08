@@ -10,7 +10,7 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>When several sources decide on the same task (a handler and the batch resources that
  * review it), the most severe decision wins, in this order:
- * {@code failed > suspended > later > filtered > success}. Between two delays, the longer one wins;
+ * {@code cancelled > failed > suspended > later > filtered > success}. Between two delays, the longer one wins;
  * between two failures, the first, with the longer of their minimum delays.
  */
 public sealed interface Decision {
@@ -101,6 +101,17 @@ public sealed interface Decision {
         return new Failed(message, null, Objects.requireNonNull(atLeast, "atLeast"));
     }
 
+    /**
+     * Ends the task as {@link Outcome#CANCELLED}, as an operator's cancel does: not a failure, so
+     * nothing retries it, and nothing downstream runs. The reason is kept on the task. A handler
+     * returns it when it stops on {@link Work#cancelRequested()}; the engine records a task an
+     * operator asked to stop as cancelled whatever its handler returned, so this is needed only to
+     * cancel a task no one asked to stop, such as one whose order was withdrawn meanwhile.
+     */
+    static Decision cancelled(@Nullable String reason) {
+        return new Cancelled(reason);
+    }
+
     /** Whether downstream work is enqueued. */
     default boolean continues() {
         return this instanceof Success;
@@ -182,6 +193,14 @@ public sealed interface Decision {
         @Override
         public int severity() {
             return 4;
+        }
+    }
+
+    /** @param reason why the task was cancelled, kept on the task, or null */
+    record Cancelled(@Nullable String reason) implements Decision {
+        @Override
+        public int severity() {
+            return 5;
         }
     }
 }

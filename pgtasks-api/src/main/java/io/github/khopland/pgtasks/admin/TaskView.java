@@ -35,6 +35,8 @@ public final class TaskView {
     private final Map<String, String> headers;
     private final @Nullable Instant expiresAt;
     private final @Nullable String group;
+    private final @Nullable TaskProgress progress;
+    private final @Nullable Instant cancelRequestedAt;
 
     private TaskView(Builder builder) {
         this.topic = Objects.requireNonNull(builder.topic, "topic");
@@ -61,6 +63,8 @@ public final class TaskView {
         this.headers = Map.copyOf(builder.headers);
         this.expiresAt = builder.expiresAt;
         this.group = builder.group;
+        this.progress = builder.progress;
+        this.cancelRequestedAt = builder.cancelRequestedAt;
     }
 
     /** Starts building a {@link TaskView} with its required identity, state and creation time. */
@@ -201,6 +205,23 @@ public final class TaskView {
         return group;
     }
 
+    /**
+     * How far the running task's handler says it has got, or null: only a running task whose
+     * handler reported progress has one.
+     */
+    public @Nullable TaskProgress progress() {
+        return progress;
+    }
+
+    /**
+     * When an operator asked the running task to stop, or null if none did: its handler is told,
+     * and the task ends as {@link Outcome#CANCELLED} once the handler returns. See
+     * {@code TaskAdmin.cancelRunning}.
+     */
+    public @Nullable Instant cancelRequestedAt() {
+        return cancelRequestedAt;
+    }
+
     @Override
     public boolean equals(@Nullable Object other) {
         return other instanceof TaskView that
@@ -227,13 +248,16 @@ public final class TaskView {
             && Objects.equals(firstFailedAt, that.firstFailedAt)
             && headers.equals(that.headers)
             && Objects.equals(expiresAt, that.expiresAt)
-            && Objects.equals(group, that.group);
+            && Objects.equals(group, that.group)
+            && Objects.equals(progress, that.progress)
+            && Objects.equals(cancelRequestedAt, that.cancelRequestedAt);
     }
 
     @Override
     public int hashCode() {
         return Objects.hash(topic, id, identifier, state, finished, attempt, runAt, priority, nodeId, reference, parentId, rootId,
-            payload, payloadType, output, error, previousOutcome, createdAt, completedAt, failures, firstFailedAt, headers, expiresAt, group);
+            payload, payloadType, output, error, previousOutcome, createdAt, completedAt, failures, firstFailedAt, headers, expiresAt, group,
+            progress, cancelRequestedAt);
     }
 
     @Override
@@ -243,7 +267,7 @@ public final class TaskView {
             + ", parentId=" + parentId + ", rootId=" + rootId + ", payload=" + payload + ", payloadType=" + payloadType
             + ", output=" + output + ", error=" + error + ", previousOutcome=" + previousOutcome + ", createdAt=" + createdAt
             + ", completedAt=" + completedAt + ", failures=" + failures + ", firstFailedAt=" + firstFailedAt + ", headers=" + headers
-            + ", expiresAt=" + expiresAt + ", group=" + group + "]";
+            + ", expiresAt=" + expiresAt + ", group=" + group + ", progress=" + progress + ", cancelRequestedAt=" + cancelRequestedAt + "]";
     }
 
     /** Builds a {@link TaskView}. */
@@ -273,6 +297,8 @@ public final class TaskView {
         private Map<String, String> headers = Map.of();
         private @Nullable Instant expiresAt;
         private @Nullable String group;
+        private @Nullable TaskProgress progress;
+        private @Nullable Instant cancelRequestedAt;
 
         private Builder(String topic, long id, String identifier, String state, Instant createdAt) {
             this.topic = Objects.requireNonNull(topic, "topic");
@@ -393,6 +419,18 @@ public final class TaskView {
         /** Sets the group the task was pushed in. */
         public Builder group(@Nullable String group) {
             this.group = group;
+            return this;
+        }
+
+        /** Sets how far the running task's handler says it has got. */
+        public Builder progress(@Nullable TaskProgress progress) {
+            this.progress = progress;
+            return this;
+        }
+
+        /** Sets when an operator asked the running task to stop. */
+        public Builder cancelRequestedAt(@Nullable Instant cancelRequestedAt) {
+            this.cancelRequestedAt = cancelRequestedAt;
             return this;
         }
 

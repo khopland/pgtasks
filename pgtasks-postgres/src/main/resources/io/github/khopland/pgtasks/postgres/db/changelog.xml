@@ -39,6 +39,10 @@
         <sqlFile path="V004__fairness_groups.sql" relativeToChangelogFile="true" splitStatements="false"/>
     </changeSet>
 
+    <changeSet id="${pgtasks_schema}-V005" author="pgtasks">
+        <sqlFile path="V005__running_tasks.sql" relativeToChangelogFile="true" splitStatements="false"/>
+    </changeSet>
+
     <changeSet id="${pgtasks_schema}-R__create_topic" author="pgtasks" runOnChange="true">
         <sqlFile path="R__create_topic.sql" relativeToChangelogFile="true" splitStatements="false"/>
     </changeSet>

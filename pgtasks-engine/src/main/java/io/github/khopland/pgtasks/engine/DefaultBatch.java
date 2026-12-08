@@ -1,5 +1,7 @@
 package io.github.khopland.pgtasks.engine;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -13,6 +15,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -26,6 +29,8 @@ import io.github.khopland.pgtasks.Push;
 import io.github.khopland.pgtasks.Task;
 import io.github.khopland.pgtasks.TopicRef;
 import io.github.khopland.pgtasks.Work;
+
+import org.jspecify.annotations.Nullable;
 
 final class DefaultBatch<T> implements Batch<T> {
 
@@ -51,14 +56,52 @@ final class DefaultBatch<T> implements Batch<T> {
     record Progress(Map<Long, Decisions.Verdict> decided, Set<Long> started) {
     }
 
+    /** Each task's state while the batch runs, by task id: its progress and an operator's request to stop. */
+    private final Map<Long, RunningTask> runs;
+    private final BatchDeadline deadline;
+    /** Whether the whole batch is being cancelled: its deadline passed, or the node stops or is fenced. */
+    private final BooleanSupplier batchCancelled;
+
     DefaultBatch(TopicRef<T> topic, List<Task<T>> tasks, Map<BatchResource<?>, Object> resources,
                  Consumer<TopicRef<?>> targets,
-                 Function<Task<?>, TaskObserver.TaskObservation> observations) {
+                 Function<Task<?>, TaskObserver.TaskObservation> observations,
+                 Map<Long, RunningTask> runs, BatchDeadline deadline, BooleanSupplier batchCancelled) {
         this.topic = topic;
         this.tasks = List.copyOf(tasks);
         this.resources = resources;
         this.targets = targets;
         this.observations = observations;
+        this.runs = runs;
+        this.deadline = deadline;
+        this.batchCancelled = batchCancelled;
+    }
+
+    @Override
+    public Instant deadline() {
+        return deadline.instant();
+    }
+
+    @Override
+    public Instant extendDeadline(Duration atLeast) {
+        return deadline.extend(atLeast);
+    }
+
+    @Override
+    public void progress(Task<T> task, @Nullable Double fraction, @Nullable String message) {
+        run(task).report(fraction, message);
+    }
+
+    @Override
+    public boolean cancelRequested(Task<T> task) {
+        return run(task).cancelRequested();
+    }
+
+    private RunningTask run(Task<?> task) {
+        RunningTask run = runs.get(task.id());
+        if (run == null) {
+            throw new IllegalArgumentException("Task " + task.id() + " is not in this batch");
+        }
+        return run;
     }
 
     @Override
@@ -87,9 +130,9 @@ final class DefaultBatch<T> implements Batch<T> {
             if (Thread.currentThread().isInterrupted()) {
                 throw new CancellationException("Batch cancelled");
             }
-            StagedWork<T> work = new StagedWork<>(task, targets);
+            StagedWork<T> work = new StagedWork<>(task, targets, run(task), deadline);
             starting(task);
-            Decision decision = decideOne(topic.name(), decider, work, observations.apply(task));
+            Decision decision = decideOne(topic.name(), decider, work, observations.apply(task), batchCancelled);
             decided(task, decision, work.pushes);
             decisions.decide(task, decision, work.pushes);
         }
@@ -129,7 +172,7 @@ final class DefaultBatch<T> implements Batch<T> {
         if (parallelism < 1) {
             throw new IllegalArgumentException("parallelism must be at least 1");
         }
-        List<StagedWork<T>> works = tasks.stream().map(task -> new StagedWork<>(task, targets)).toList();
+        List<StagedWork<T>> works = tasks.stream().map(task -> new StagedWork<>(task, targets, run(task), deadline)).toList();
         Semaphore running = new Semaphore(parallelism);
         ExecutorService executor = Executors.newThreadPerTaskExecutor(
             Thread.ofVirtual().name("pgtasks-" + topic.name() + "-task-", 0).factory());
@@ -140,7 +183,7 @@ final class DefaultBatch<T> implements Batch<T> {
                 futures.add(executor.submit(() -> {
                     try {
                         starting(work.task);
-                        Decision decision = decideOne(topic.name(), decider, work, observations.apply(work.task));
+                        Decision decision = decideOne(topic.name(), decider, work, observations.apply(work.task), batchCancelled);
                         decided(work.task, decision, work.pushes);
                         return decision;
                     } finally {
@@ -179,22 +222,45 @@ final class DefaultBatch<T> implements Batch<T> {
 
     /**
      * One task's decision: an exception or Error from the decider fails only this task. The task's
-     * observation is current while the decider runs, and is closed when it returns.
+     * observation is current while the decider runs, and is closed when it returns. A task an
+     * operator asked to stop while its decider ran is cancelled however the decider ended, and the
+     * interrupt the request sent is cleared, unless the whole batch is being cancelled too.
      */
-    private static <T> Decision decideOne(String topic, Decider<T> decider, StagedWork<T> work, TaskObserver.TaskObservation observation) {
+    private static <T> Decision decideOne(String topic, Decider<T> decider, StagedWork<T> work, TaskObserver.TaskObservation observation,
+                                          BooleanSupplier batchCancelled) {
+        @Nullable Decision decision = null;
+        @Nullable Throwable failure = null;
+        work.run.deciding(Thread.currentThread());
         try (TaskObserver.Scope ignored = observation.open()) {
             // Each task's own thread under decideConcurrently: marked as a handler's too.
-            return Objects.requireNonNull(HandlerThread.run(topic, () -> decider.decide(work)), "decider returned null");
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new CancellationException("Batch cancelled");
-        } catch (VirtualMachineError e) {
-            observation.error(e);
-            throw e;
+            decision = Objects.requireNonNull(HandlerThread.run(topic, () -> decider.decide(work)), "decider returned null");
         } catch (Throwable e) {
-            // An Error, such as NoClassDefFoundError, fails the task like an exception does.
-            observation.error(e);
-            return Decision.failed(e);
+            failure = e;
+        }
+        boolean cancelRequested = work.run.end();
+        try {
+            if (failure instanceof VirtualMachineError fatal) {
+                observation.error(fatal);
+                throw fatal;
+            }
+            if (cancelRequested) {
+                // The request's interrupt, which nothing else should see; the batch's own stays.
+                Thread.interrupted();
+                if (!batchCancelled.getAsBoolean()) {
+                    return Decision.cancelled(RunningTask.CANCELLED);
+                }
+                Thread.currentThread().interrupt();
+            }
+            if (failure instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+                throw new CancellationException("Batch cancelled");
+            }
+            if (failure != null) {
+                // An Error, such as NoClassDefFoundError, fails the task like an exception does.
+                observation.error(failure);
+                return Decision.failed(failure);
+            }
+            return Objects.requireNonNull(decision);
         } finally {
             observation.close();
         }
@@ -204,11 +270,40 @@ final class DefaultBatch<T> implements Batch<T> {
 
         private final Task<T> task;
         private final Consumer<TopicRef<?>> targets;
+        private final RunningTask run;
+        private final BatchDeadline deadline;
         private final List<Push<?>> pushes = new ArrayList<>();
 
-        StagedWork(Task<T> task, Consumer<TopicRef<?>> targets) {
+        StagedWork(Task<T> task, Consumer<TopicRef<?>> targets, RunningTask run, BatchDeadline deadline) {
             this.task = task;
             this.targets = targets;
+            this.run = run;
+            this.deadline = deadline;
+        }
+
+        @Override
+        public void progress(double fraction, @Nullable String message) {
+            run.report(fraction, message);
+        }
+
+        @Override
+        public void progress(String message) {
+            run.report(null, Objects.requireNonNull(message, "message"));
+        }
+
+        @Override
+        public boolean cancelRequested() {
+            return run.cancelRequested();
+        }
+
+        @Override
+        public Instant deadline() {
+            return deadline.instant();
+        }
+
+        @Override
+        public Instant extendDeadline(Duration atLeast) {
+            return deadline.extend(atLeast);
         }
 
         @Override
