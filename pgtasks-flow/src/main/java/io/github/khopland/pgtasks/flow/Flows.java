@@ -347,7 +347,7 @@ public final class Flows implements Extension, FlowWriter {
             Objects.requireNonNull(signal, "signal");
             Objects.requireNonNull(payload, "payload");
             registered(workflow);
-            String encoded = runner().context().codec(signal.type()).encode(payload);
+            String encoded = runner().encode(signal.type(), payload, workflow.name(), Objects.requireNonNull(key, "key"));
             Creation<String> creation = Creation.of(Objects.requireNonNull(key, "key"), encoded).withHeader(SIGNAL, signal.name())
                 .withHeader(SIGNAL_TYPE, payload.getClass().getName());
             wake(workflow, dedupKey == null ? creation : creation.withHeader(SIGNAL_DEDUP, dedupKey));
@@ -380,7 +380,7 @@ public final class Flows implements Extension, FlowWriter {
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(input, "input");
         registered(workflow);
-        String encoded = runner.context().codec(workflow.input()).encode(input);
+        String encoded = runner.encode(workflow.input(), input, workflow.name(), key);
         writer.push(topic(workflow), Insertion.APPEND, Creation.of(key, encoded).withHeader(START, "1").withDedupKey("start:" + key));
         return new RunHandle<>(runner, workflow, key);
     }

@@ -14,10 +14,12 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 import io.github.khopland.pgtasks.Creation;
 import io.github.khopland.pgtasks.Insertion;
+import io.github.khopland.pgtasks.PayloadContext;
 import io.github.khopland.pgtasks.engine.extension.ExtensionContext;
 import io.github.khopland.pgtasks.spi.StoreTransaction;
 
@@ -452,7 +454,7 @@ final class Activation implements Flow {
     @Override
     public <T> T await(SignalRef<T> signal) {
         Objects.requireNonNull(signal, "signal");
-        return payload(signal, awaitSignal(signal.name(), null, "signal '" + signal.name() + "'").orElseThrow());
+        return payload(signal, awaitSignal(signal.name(), null, "signal '" + signal.name() + "'", typed(signal)).orElseThrow());
     }
 
     @Override
@@ -462,15 +464,32 @@ final class Activation implements Flow {
         if (timeout.isNegative()) {
             throw new IllegalArgumentException("A timeout can't be negative: " + timeout);
         }
-        return awaitSignal(signal.name(), timeout, "signal '" + signal.name() + "'").map(received -> payload(signal, received));
+        return awaitSignal(signal.name(), timeout, "signal '" + signal.name() + "'", typed(signal)).map(received -> payload(signal, received));
     }
 
     private <T> T payload(SignalRef<T> signal, FlowStore.Signal received) {
         return runner.context().codec(signal.type()).decode(received.payload());
     }
 
+    /**
+     * A signal as it is journaled: as sent, or for one an operator typed (as JSON, say), as the
+     * signal's codec stores such text ({@link io.github.khopland.pgtasks.PayloadCodec#encodeText}),
+     * encrypted if the codec encrypts.
+     */
+    private UnaryOperator<FlowStore.Signal> typed(SignalRef<?> signal) {
+        return received -> {
+            if (!FlowRunner.OPERATOR_SIGNAL.equals(received.payloadType())) {
+                return received;
+            }
+            ExtensionContext context = runner.context();
+            String typed = context.codec(String.class).decode(received.payload());
+            String text = PayloadContext.of("flow." + run.workflow(), run.runKey()).call(() -> context.codec(signal.type()).encodeText(typed));
+            return new FlowStore.Signal(text, received.payloadType());
+        };
+    }
+
     /** Waits for the oldest signal of the name, or until the timeout: empty then. */
-    private Optional<FlowStore.Signal> awaitSignal(String name, @Nullable Duration timeout, String what) {
+    private Optional<FlowStore.Signal> awaitSignal(String name, @Nullable Duration timeout, String what, UnaryOperator<FlowStore.Signal> journaled) {
         String at = guard().next();
         EventView done = replayed(at, AWAIT_KINDS, name);
         if (done != null && done.kind().equals(SIGNAL)) {
@@ -491,7 +510,7 @@ final class Activation implements Flow {
         boolean replace = done != null;
         // The oldest signal of the name, consumed in the transaction that journals it.
         Optional<FlowStore.Signal> taken = inCheckpoint("'" + name + "'", transaction -> {
-            Optional<FlowStore.Signal> found = runner.store().take(transaction, run.runId(), name, at);
+            Optional<FlowStore.Signal> found = runner.store().take(transaction, run.runId(), name, at).map(journaled);
             if (found.isPresent()) {
                 append(transaction, new EventView(at, nextOrdinal(), SIGNAL, name, found.get().payload(), found.get().payloadType(), null, null,
                     1, started, runner.now()), replace);
@@ -530,7 +549,7 @@ final class Activation implements Flow {
         String at = guard().next();
         if (replayed(at, Set.of(CHILD), name) == null) {
             beforeNewWork();
-            String encoded = runner.context().codec(workflow.input()).encode(input);
+            String encoded = runner.encode(workflow.input(), input, workflow.name(), key);
             Instant now = runner.now();
             try {
                 checkpointed("child " + name, transaction -> {
@@ -590,7 +609,8 @@ final class Activation implements Flow {
 
         @Override
         public @Nullable O result() {
-            FlowStore.Signal done = awaitSignal(childSignal(workflow.name(), key), null, "child run " + workflow.name() + "/" + key).orElseThrow();
+            FlowStore.Signal done = awaitSignal(childSignal(workflow.name(), key), null, "child run " + workflow.name() + "/" + key,
+                UnaryOperator.identity()).orElseThrow();
             return FlowRunner.childOutcome(runner.context(), workflow, key, done);
         }
     }
@@ -980,7 +1000,7 @@ final class Activation implements Flow {
             return new Encoded(null, null);
         }
         Class<Object> type = (Class<Object>) value.getClass();
-        return new Encoded(runner.context().codec(type).encode(value), type.getName());
+        return new Encoded(runner.encode(type, value, run.workflow(), run.runKey()), type.getName());
     }
 
     private @Nullable Object decode(@Nullable String text, @Nullable String type) {

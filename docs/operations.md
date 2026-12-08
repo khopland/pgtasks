@@ -552,6 +552,9 @@ letter with an edited one: `admin().reviveWithPayload(topic, id, payload)` (or w
 - The new payload must decode with the topic's `PayloadCodec`, as the payload type it will be
   stored with, and fit `maxPayloadLength`; otherwise nothing changes and the API answers 400 with
   the codec's message. So it runs on a node that processes the topic; another node refuses (409).
+  It is typed in the codec's own format, such as JSON, and stored as the codec stores its own
+  payloads (`PayloadCodec.encodeText`): compressed by `PayloadCodec.gzip`, encrypted by
+  [`pgtasks-crypto`](encryption.md#operators-and-the-dashboard).
 - Only a dead letter of that topic is taken, not a suspended task: release that one, and push it
   again with `Insertion.REPLACE` if its payload must change. Anything else answers 409.
 - The payload and the revive are one update: the task becomes ready with its attempts and failures

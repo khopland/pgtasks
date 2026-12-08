@@ -27,6 +27,8 @@ import java.util.function.Supplier;
 import io.github.khopland.pgtasks.Creation;
 import io.github.khopland.pgtasks.Insertion;
 import io.github.khopland.pgtasks.PayloadCodec;
+import io.github.khopland.pgtasks.PayloadContext;
+import io.github.khopland.pgtasks.PayloadShreddedException;
 import io.github.khopland.pgtasks.Pushed;
 import io.github.khopland.pgtasks.Task;
 import io.github.khopland.pgtasks.TaskFailedException;
@@ -486,10 +488,15 @@ final class DefaultTasks implements Tasks {
                 Map<String, String> headers = new LinkedHashMap<>();
                 boolean hasPayload = false;
                 if (existing != null && merger != null) {
-                    payload = existing.payload() == null ? null : codec.decode(existing.payload(), existing.payloadType());
+                    try {
+                        payload = existing.payload() == null ? null : codec.decode(existing.payload(), existing.payloadType());
+                        hasPayload = true;
+                    } catch (PayloadShreddedException shredded) {
+                        // Nothing left to merge with: the push's payload takes its place.
+                        payload = null;
+                    }
                     reference = existing.reference();
                     headers.putAll(existing.headers());
-                    hasPayload = true;
                 }
                 for (int index : indexes) {
                     Creation<T> creation = creations.get(index);
@@ -520,7 +527,7 @@ final class DefaultTasks implements Tasks {
                 Task<?> parent = parents == null ? null : parents.get(lastIndex);
                 @Nullable String encodedPayload = merger == null && encoded.containsKey(last)
                     ? encoded.get(last)
-                    : encodePayload(topic, codec, payload);
+                    : encodePayload(topic, codec, payload, identifier, headers);
                 TaskStore.NewTask newTask = TaskStore.NewTask.builder(identifier)
                     .payload(encodedPayload, codec.type())
                     .reference(reference)
@@ -715,14 +722,16 @@ final class DefaultTasks implements Tasks {
      * fails the whole write there, so it fails here for every store alike.
      */
     private <T> @Nullable String encode(TopicRef<T> topic, PayloadCodec<T> codec, Creation<T> creation) {
-        return encodePayload(topic, codec, creation.payload());
+        return encodePayload(topic, codec, creation.payload(), creation.identifier(), creation.headers());
     }
 
-    private <T> @Nullable String encodePayload(TopicRef<T> topic, PayloadCodec<T> codec, @Nullable T payload) {
+    /** Encodes a payload with its task's {@link PayloadContext}, for a codec that picks its key by it. */
+    private <T> @Nullable String encodePayload(TopicRef<T> topic, PayloadCodec<T> codec, @Nullable T payload, String identifier,
+                                               Map<String, String> headers) {
         if (payload == null) {
             return null;
         }
-        String encoded = codec.encode(payload);
+        String encoded = new PayloadContext(topic.name(), identifier, headers).call(() -> codec.encode(payload));
         if (encoded != null) {
             checkStorable(topic.toString(), encoded);
         }
