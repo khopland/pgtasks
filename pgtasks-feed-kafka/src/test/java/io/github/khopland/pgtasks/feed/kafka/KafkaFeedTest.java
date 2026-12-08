@@ -18,23 +18,19 @@ import io.github.khopland.pgtasks.memory.InMemoryTaskStore;
 
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /** Engines on two nodes read a Kafka topic through a feed. */
+@ExtendWith(Broker.class)
 class KafkaFeedTest {
 
     private static final TopicRef<String> RECORDS = TopicRef.of("records", String.class);
 
     private final List<TaskEngine> engines = new ArrayList<>();
     private final List<String> received = new CopyOnWriteArrayList<>();
-
-    @BeforeAll
-    static void startBroker() throws Exception {
-        Broker.start();
-    }
 
     @AfterEach
     void stop() {

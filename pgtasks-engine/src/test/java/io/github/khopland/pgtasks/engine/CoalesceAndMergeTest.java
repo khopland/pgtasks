@@ -376,18 +376,27 @@ class CoalesceAndMergeTest {
             .heartbeat(Duration.ofMillis(100), Duration.ofSeconds(2))
             .configure(tasks -> tasks.topic(SYNC, batch -> batch.decide(task -> {
                 nodeAStarted.countDown();
-                // Simulate a stale handler that ignores interruption until released.
-                try {
-                    nodeAUnblocked.await(15, TimeUnit.SECONDS);
-                } catch (InterruptedException e) {
+                // A stale handler that ignores every interrupt until released, so its task stays
+                // claimed and only expiry hands it to node B. Catching one interrupt and waiting
+                // again isn't enough: the fence interrupts more than once, and when the interrupts
+                // land together the handler returned early, node A handed the task back, and the
+                // test passed without expiry or, on a slow runner, timed out behind a 30 s backoff.
+                boolean interrupted = false;
+                long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+                while (nodeAUnblocked.getCount() > 0 && System.nanoTime() < until) {
                     try {
-                        nodeAUnblocked.await(15, TimeUnit.SECONDS);
-                    } catch (InterruptedException ignored) {
-                        Thread.currentThread().interrupt();
+                        nodeAUnblocked.await(until - System.nanoTime(), TimeUnit.NANOSECONDS);
+                    } catch (InterruptedException e) {
+                        interrupted = true;
                     }
+                }
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
                 }
                 return Decision.success("stale-a");
             }), options -> options.ordering(Ordering.SINGULAR_BY_IDENTIFIER).keepLastOutput(true)))
+            // The expired task is ready again at once, not after the default 30 s backoff.
+            .globals(globals -> globals.housekeeping(housekeeping -> housekeeping.expiries(3, Duration.ZERO)))
             .build();
         TaskEngine nodeB = TaskEngine.builder()
             .dataSource(fixture.database.dataSource())
@@ -397,6 +406,7 @@ class CoalesceAndMergeTest {
                 nodeBProcessed.add(task.payload() + "|prev=" + task.findPreviousOutput().orElse("none"));
                 return Decision.success("from-b:" + task.payload());
             }), options -> options.ordering(Ordering.SINGULAR_BY_IDENTIFIER).keepLastOutput(true)))
+            .globals(globals -> globals.housekeeping(housekeeping -> housekeeping.expiries(3, Duration.ZERO)))
             .build();
         try {
             nodeA.start();

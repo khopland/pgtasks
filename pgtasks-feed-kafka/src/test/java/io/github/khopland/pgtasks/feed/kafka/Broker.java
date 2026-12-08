@@ -18,21 +18,40 @@ import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.apache.kafka.common.test.KafkaClusterTestKit;
 import org.apache.kafka.common.test.TestKitNodes;
+import org.junit.jupiter.api.extension.BeforeAllCallback;
+import org.junit.jupiter.api.extension.ExtensionContext;
 
-/** A Kafka broker in this JVM, in KRaft mode, for the tests: one node, started once. */
-final class Broker {
+/**
+ * A Kafka broker in this JVM, in KRaft mode, for the tests: one node, started once by the first
+ * test class that extends with it, and closed when the test run ends.
+ *
+ * <p>Closed by JUnit, not in a shutdown hook: the test kit deletes its log directories in a
+ * shutdown hook of its own, and the JVM runs hooks at the same time. A broker still running as its
+ * directory went away failed its log directory, and Kafka then halted the JVM, so surefire
+ * reported the fork as crashed although every test had passed.
+ */
+final class Broker implements BeforeAllCallback {
 
     private static KafkaClusterTestKit cluster;
     private static Admin admin;
     private static KafkaProducer<String, String> producer;
 
-    private Broker() {
+    Broker() {
     }
 
-    static synchronized void start() throws Exception {
-        if (cluster != null) {
-            return;
+    @Override
+    public void beforeAll(ExtensionContext context) throws Exception {
+        synchronized (Broker.class) {
+            if (cluster != null) {
+                return;
+            }
+            start();
+            // The root store closes what it holds once every test has run, before the JVM exits.
+            context.getRoot().getStore(ExtensionContext.Namespace.create(Broker.class)).put("broker", (AutoCloseable) Broker::stop);
         }
+    }
+
+    private static void start() throws Exception {
         cluster = new KafkaClusterTestKit.Builder(new TestKitNodes.Builder()
                 .setCombined(true)
                 .setNumBrokerNodes(1)
@@ -45,15 +64,14 @@ final class Broker {
         admin = cluster.admin();
         producer = new KafkaProducer<>(Map.of(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, cluster.bootstrapServers(),
             ProducerConfig.LINGER_MS_CONFIG, 0), new StringSerializer(), new StringSerializer());
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            try {
-                producer.close();
-                admin.close();
-                cluster.close();
-            } catch (Exception e) {
-                // The JVM is going anyway.
-            }
-        }));
+    }
+
+    private static synchronized void stop() throws Exception {
+        try (KafkaClusterTestKit closing = cluster; Admin closingAdmin = admin; KafkaProducer<String, String> closingProducer = producer) {
+            cluster = null;
+            admin = null;
+            producer = null;
+        }
     }
 
     /** A new topic with this many partitions. */

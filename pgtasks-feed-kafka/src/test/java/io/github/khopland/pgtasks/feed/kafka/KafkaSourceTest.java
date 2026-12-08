@@ -9,21 +9,17 @@ import io.github.khopland.pgtasks.feed.source.CursorSource;
 import io.github.khopland.pgtasks.feed.test.CursorSourceTck;
 
 import org.apache.kafka.clients.consumer.ConsumerRecord;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** A Kafka topic, on a broker in this JVM, passes the TCK. */
+@ExtendWith(Broker.class)
 class KafkaSourceTest extends CursorSourceTck<ConsumerRecord<String, String>, Long> {
 
     private final AtomicInteger next = new AtomicInteger();
-
-    @BeforeAll
-    static void startBroker() throws Exception {
-        Broker.start();
-    }
 
     @Override
     protected CursorSource<ConsumerRecord<String, String>, Long> newSource() throws Exception {
