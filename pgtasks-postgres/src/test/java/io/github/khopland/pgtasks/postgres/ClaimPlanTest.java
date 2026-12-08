@@ -30,6 +30,13 @@ class ClaimPlanTest {
     @RegisterExtension
     static PostgresExtension postgres = PostgresStoreFixture.extension();
 
+    /**
+     * A drain takes about a second on a laptop and up to nine on a busy CI runner, where an
+     * 8-second limit failed a plan that was fine. A bad plan costs about 30 times as much, so
+     * this still catches it on either.
+     */
+    private static final Duration SLOW = Duration.ofSeconds(20);
+
     @ParameterizedTest
     @EnumSource(value = Ordering.class, names = {"FIFO", "SINGULAR_BY_IDENTIFIER"})
     void claims_stay_fast_after_a_topic_sat_idle(Ordering ordering, PostgresDatabase database) throws SQLException {
@@ -56,7 +63,7 @@ class ClaimPlanTest {
         }
         Duration elapsed = Duration.ofNanos(System.nanoTime() - started);
 
-        assertThat(elapsed).as("draining 10,000 tasks after 500 idle polls").isLessThan(Duration.ofSeconds(8));
+        assertThat(elapsed).as("draining 10,000 tasks after 500 idle polls").isLessThan(SLOW);
     }
 
     /**
@@ -84,7 +91,7 @@ class ClaimPlanTest {
         drain(fixture, topic, node, ordering, 20_000);
         Duration elapsed = Duration.ofNanos(System.nanoTime() - started);
 
-        assertThat(elapsed).as("draining 20,000 tasks for 5,000 identifiers on a queue analyzed while empty").isLessThan(Duration.ofSeconds(8));
+        assertThat(elapsed).as("draining 20,000 tasks for 5,000 identifiers on a queue analyzed while empty").isLessThan(SLOW);
     }
 
     /**
@@ -122,7 +129,7 @@ class ClaimPlanTest {
         }
         Duration elapsed = Duration.ofNanos(System.nanoTime() - started);
 
-        assertThat(elapsed).as("draining 20,000 tasks of 2,001 groups on a queue analyzed while empty").isLessThan(Duration.ofSeconds(8));
+        assertThat(elapsed).as("draining 20,000 tasks of 2,001 groups on a queue analyzed while empty").isLessThan(SLOW);
     }
 
     private static void drain(PostgresStoreFixture fixture, int topic, int node, Ordering ordering, int count) throws SQLException {
