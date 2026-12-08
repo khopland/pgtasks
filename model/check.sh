@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Model-checks PgTasks.tla with TLC, one run per configuration (all *.cfg here, or those named).
-# Each configuration says what it expects on its "\* expect:" line: "pass", or the invariant
-# TLC must find violated. Prints the steps of each counterexample, and exits non-zero if any
+# Model-checks the specs here with TLC, one run per configuration (all *.cfg here, or those named).
+# Each configuration says what it expects on its "\* expect:" line: "pass", or the invariant or
+# property TLC must find violated; and, on a "\* module:" line, which module it checks
+# (MCPgTasks if it has none). Prints the steps of each counterexample, and exits non-zero if any
 # configuration doesn't get what it expects.
 #
 # Needs Java 11 or later. Downloads tla2tools.jar once, checked against its SHA-256, into
@@ -38,18 +39,30 @@ if [[ $# -gt 0 ]]; then configs=("$@"); else configs=(*.cfg); fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+# The names a configuration lists under PROPERTIES.
+properties() {
+    awk '/^[A-Z_]+$/ { section = $1; next } section == "PROPERTIES" && NF { print $1 }' "$1"
+}
+
 failed=0
 for config in "${configs[@]}"; do
     expect=$(sed -n 's/^\\\* expect: *//p' "$config")
+    module=$(sed -n 's/^\\\* module: *//p' "$config")
+    module=${module:-MCPgTasks}
     if [[ -z "$expect" ]]; then
         echo "$config: no \"\\* expect:\" line" >&2
         failed=1
         continue
     fi
-    log="$work/${config%.cfg}.log"
+    name=${config%.cfg}
+    name=${name//\//_}
+    log="$work/$name.log"
+    # One worker for an expected violation: TLC's breadth-first search then finds the shortest
+    # counterexample, the same one each run.
+    if [[ "$expect" == pass ]]; then workers=auto; else workers=1; fi
     started=$SECONDS
-    java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers auto -metadir "$work/${config%.cfg}" \
-        -config "$config" MCPgTasks >"$log" 2>&1 || true
+    java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers "$workers" -metadir "$work/$name" \
+        -config "$config" "$module" >"$log" 2>&1 || true
     took=$((SECONDS - started))
     states=$(sed -n 's/^\([0-9]*\) states generated, \([0-9]*\) distinct states found.*/\2 distinct states/p' "$log" | tail -1)
     if [[ "$expect" == pass ]]; then
@@ -57,9 +70,12 @@ for config in "${configs[@]}"; do
             echo "$config: passed ($states, ${took}s)"
             continue
         fi
-    elif grep -q "^Error: Invariant $expect is violated" "$log"; then
+    elif grep -q "^Error: Invariant $expect is violated" "$log" \
+        || grep -q "^Error: Action property $expect is violated" "$log" \
+        || { grep -q "^Error: Temporal properties were violated" "$log" && [[ "$(properties "$config")" == "$expect" ]]; }; then
         echo "$config: $expect violated, as expected (${took}s):"
-        grep -E '^State [0-9]+: <' "$log" | sed -E 's/^State ([0-9]+): <Initial predicate>.*/    \1. Init/; s/^State ([0-9]+): <([A-Za-z]+).*/    \1. \2/'
+        grep -E '^State [0-9]+: <|^[0-9]+: (Stuttering|Back to state)' "$log" \
+            | sed -E 's/^State ([0-9]+): <Initial predicate>.*/    \1. Init/; s/^State ([0-9]+): <([A-Za-z]+).*/    \1. \2/; s/^([0-9]+): (Stuttering|Back to state.*)/    \1. \2/'
         continue
     fi
     echo "$config: expected $expect, but TLC said:" >&2
