@@ -188,7 +188,7 @@ GET    /actuator/tasks/topics/{topic}/finished?cursor=&order=newest&limit=&ident
 POST   /actuator/tasks/topics/{topic}/revive | discard   {"ids": "1,2"}, or any TaskQuery filter (identifier, reference, header, createdFrom/Until, error, failedFrom/Until), or {"all": "true"}
 POST   /actuator/tasks/topics/{topic}/release            suspended tasks: {"ids": "1,2"}, or {"identifier": "order-7"}, or {"group": "tenant-a"}, or {"all": "true"}
 POST   /actuator/tasks/topics/{topic}/run-now            delayed and retrying tasks: {"ids": "1,2"}, or {"identifier": "order-7"}, or {"group": "tenant-a"}, or {"all": "true"}
-POST   /actuator/tasks/topics/{topic}/cancel             unfinished tasks but active ones: {"ids": "1,2"}, or {"identifier": "order-7"}, or {"group": "tenant-a"}, or {"all": "true"}
+POST   /actuator/tasks/topics/{topic}/cancel             unfinished tasks; running ones are asked to stop: {"ids": "1,2"}, or {"identifier": "order-7"}, or {"group": "tenant-a"}, or {"all": "true"}
 POST   /actuator/tasks/topics/{topic}/pause | resume     no node claims from it until it is resumed: {}
 POST   /actuator/tasks/topics/{topic}/purge              {"outcome": "succeeded", "before": "2026-01-01T00:00:00Z"}
 DELETE /actuator/tasks/topics/{topic}                    a topic no longer used, with its history
@@ -311,8 +311,9 @@ Then open `http://<host>/pgtasks/`. It has:
 - **Workflows**: each workflow's runs by status, the stuck, failed and unfinished runs with retry
   and terminate, and a run's journal.
 - **Task**: what happened to it (pushed, failed, finished), its error and stack trace, payload,
-  output and headers, and the flow it is part of. Run it now if it is delayed or retrying, and
-  cancel it if it hasn't finished and isn't running. A dead letter has "Edit payload and
+  output and headers, and the flow it is part of, and, while it runs, the progress its handler
+  reports. Run it now if it is delayed or retrying, cancel it if it hasn't finished, and "Stop and
+  cancel…" it while it runs. A dead letter has "Edit payload and
   revive…", which opens its payload in an editor and shows the server's error there if the topic's
   codec refuses it; it is hidden when payloads are hidden from you. A finished task or a dead
   letter has "Replay as a new task…".
@@ -652,9 +653,13 @@ admin.cancel("reports", TaskQuery.ALL.withGroup("tenant-a"));         // every r
 - Ready, delayed, retrying, suspended and dead-lettered tasks are cancelled. They finish as
   `cancelled`, keep the attempts and the last error they had, and are kept for the topic's
   retention of cancelled tasks (30 days by default). Tasks they held back under an ordering run next.
-- An active task is left to run to its end and isn't counted: its node can't be stopped from
-  here, and a cancelled record would disagree with what its handler did. Cancel it again once it is
-  back in the queue, or let it finish.
+- An active task is left to its node: `admin().cancelRunning(topic, ids)` (or a query) asks it to
+  stop. The endpoint's `cancel` and the dashboard do both and answer with `cancelled` (taken out of
+  the queue) and `cancelling` (asked to stop). The node interrupts the task's decider, its handler
+  sees `cancelRequested()`, and the task finishes as `cancelled` with the reason "Cancelled by an
+  operator while it ran", unless it was decided before the request arrived. A task whose node dies
+  first is cancelled at its next claim, before its handler runs. See
+  [long-running tasks](concepts.md#long-running-tasks).
 - A cancel commits on its own, in batches of 1,000, like the other bulk actions. It doesn't join a
   transaction the caller has open, so it can't be undone by a rollback.
 - Nothing cancels every task of a topic without `"all": "true"` (`TaskQuery.ALL` in code).

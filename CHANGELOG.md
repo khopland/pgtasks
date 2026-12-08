@@ -13,6 +13,12 @@ applies itself.
 > `FanIn.batch` writes both names, so in a rolling upgrade, nodes still on 0.4.0 count the children
 > that upgraded nodes push. The release after this one drops the old names: upgrade every node,
 > and let barriers opened under 0.4.0 complete, before moving on to it.
+>
+> The schema moves to version 5 (`V005__running_tasks.sql`): four nullable columns on
+> `pgtasks.queue` (`progress`, `progress_message`, `progress_at`, `cancel_requested_at`) and a
+> small partial index, applied by the store at start. It records `compatible_from = 4`, so 0.4.0
+> nodes keep running beside upgraded ones during a rolling upgrade. They don't report progress
+> and don't act on a request to stop, which waits for the task's next claim by an upgraded node.
 
 ### Added
 
@@ -32,8 +38,7 @@ applies itself.
   workers past their expiry and promotes due tasks itself, so workers need no JVM node. Claims are
   FIFO by priority, without SINGULAR orderings or fairness groups. A Python worker in
   `examples/python-worker`.
-- Repeatable schema files `R__push.sql`, `R__push_trigger.sql` and `R__worker.sql`; the schema
-  version stays 4.
+- Repeatable schema files `R__push.sql`, `R__push_trigger.sql` and `R__worker.sql`.
 - Durable workflows (incubating): new module `pgtasks-flow`. A `Workflow<I, O>` is plain Java run
   with a `Flow`, whose calls are journaled in Postgres (`flow_run`, `flow_event`, applied as the
   extension schema `flow`) or in memory, so a run survives crashes and restarts and resumes from its
@@ -120,8 +125,44 @@ applies itself.
 - `Awaiters<K, V>` (`engine.extension`): waits on any node for something to finish, looked at on a
   channel's messages and on every heartbeat. `Tasks.result` and `RunHandle.await` both use it.
 
+- Long-running tasks ([docs/concepts.md](docs/concepts.md#long-running-tasks)). Claims have no
+  lease to renew; the topic's `batchDeadline` is the only limit, and the docs now say when to raise
+  it.
+  - `Work.extendDeadline(atLeast)` and `Batch.extendDeadline(atLeast)` move the batch's deadline
+    later, by up to 365 days, from inside the handler; `deadline()` reads it. It never moves
+    earlier, and can't be extended once it has passed. Health counts a claim as stuck only past
+    its extended deadline.
+  - `Work.progress(fraction, message)`, `progress(message)` and `Batch.progress(task, ...)` report
+    how far a task has got. The engine keeps the latest report of each task and writes those of
+    every task a node runs at most once a second, in one statement. `TaskView.progress()`
+    (`TaskProgress`: fraction, message, reportedAt) shows it while the task is active, in
+    `admin()`, the endpoint (`progress` on a task) and the dashboard (a progress bar on the task
+    page and in a topic's queue).
+  - `TaskAdmin.cancelRunning(topic, ids)` and `cancelRunning(topic, query)` ask running tasks to
+    stop. The request reaches the task's node over NOTIFY on the engine's new `cancel` channel, or
+    on its next heartbeat, and interrupts the task's decider. `Work.cancelRequested()` and
+    `Batch.cancelRequested(task)` let handlers check it. A task asked to stop finishes as
+    `cancelled` whatever its handler returns, unless it was decided first. One whose node dies is
+    cancelled at its next claim, before it runs. `TaskView.cancelRequestedAt()` shows the request.
+  - `Decision.cancelled(reason)`: a handler ends a task as `cancelled` itself.
+  - The endpoint's and dashboard's cancel also asks running tasks to stop, and answers with
+    `cancelling` beside `cancelled`. The dashboard has "Stop and cancel…" on running tasks.
+  - TCK: `RunningTaskTck`, for the store's side of all three.
+
 ### Changed
 
+- Breaking, for long-running tasks:
+  - `Work` and `Batch` have new abstract methods (`progress`, `cancelRequested`, `deadline`,
+    `extendDeadline`), so implementations outside pgtasks must add them.
+  - `Decision` has a new subtype, `Decision.Cancelled`: a `switch` over decisions needs a case for
+    it. Decisions merge by severity, cancelled first.
+  - The `TaskStore` SPI has three new methods, `recordProgress`, `requestCancel` and
+    `cancelRequests`, and a `ProgressReport` record. `ClaimedTask` has `cancelRequested()`, and
+    `Resolution.Finished` also takes `Outcome.CANCELLED`.
+  - `TaskView` has `progress()` and `cancelRequestedAt()`. `EngineCore` has a new component.
+  - `cancel` is one of the engine's channels now, so an extension can't register a channel of that
+    name.
+  - The schema version is 5; the repeatable view `R__task_view.sql` is at revision 5.
 - `TaskEndpoint.readPart`, the Actuator read operation, takes one more query parameter, `key`, for
   `extensions/{view}/row?key=`. Spring calls it; code that called it directly passes one more
   `null`.
