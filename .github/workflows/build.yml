@@ -344,8 +344,9 @@ jobs:
           retention-days: 7
 
   model:
-    # Model-checks the TLA+ spec of claims, fencing and completion (model/PgTasks.tla) with TLC:
-    # every configuration must get what its "expect:" line says, a pass or a known violation.
+    # Model-checks the TLA+ specs in model/ (claims, fencing and completion, and the core-rethink
+    # plan's lanes, release, coalescing and groups) with TLC: every configuration must get what its
+    # "expect:" line says, a pass or a known violation. The slower ones in model/deep/ aren't run.
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
