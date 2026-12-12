@@ -1,5 +1,13 @@
 # pgtasks
 
+> [!WARNING]
+> **pgtasks is deprecated and no longer maintained.** Its successor is
+> [Varde](https://github.com/khopland/varde), a Postgres-native durable task queue for Java 25 and
+> Spring Boot 4. Use Varde for new projects. Varde is not a drop-in replacement: its API, schema
+> and modules are different, so moving an application over means porting its topics and handlers.
+> The released pgtasks versions (up to 0.4.0) stay on Maven Central, but they will get no fixes,
+> including security fixes.
+
 A task queue in the Postgres database you already run. You push a task in the same transaction
 as the data change it reacts to, so there is no outbox table and no two-phase commit. Workers on
 any number of nodes claim batches with `SKIP LOCKED`, and the engine takes care of retries, dead
