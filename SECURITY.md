@@ -10,13 +10,13 @@ and you are credited in the advisory unless you'd rather not be.
 
 ## Supported versions
 
-pgtasks is before 1.0: fixes go into the latest minor release only, so upgrading to it is how to
-get them.
+pgtasks is deprecated in favour of [Varde](https://github.com/khopland/varde), and no version gets
+security fixes any more. Reports are still welcome, so that users can be warned, but the fix is to
+move to Varde.
 
 | Version | Security fixes |
 |---|---|
-| Latest 0.x | Yes |
-| Older 0.x | No: upgrade to the latest |
+| All | No: move to [Varde](https://github.com/khopland/varde) |
 
 ## What counts
 
